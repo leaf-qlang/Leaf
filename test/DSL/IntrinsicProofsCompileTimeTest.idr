@@ -11,10 +11,10 @@ module DSL.IntrinsicProofsCompileTimeTest
 import Data.Fin
 import Data.Vect
 import DSL.Circuit
-import DSL.CircuitBuilder
+import DSL.CircuitFunctionalStyle
+import DSL.CircuitMonadicStyle
 import DSL.Control
 import DSL.Core
-import DSL.GateHelpers
 import DSL.Gates
 import DSL.Helper
 
@@ -52,29 +52,29 @@ lastWireInRegister = X 2
 
 -- Rejects a measurement on a wire outside the register.
 failing "Can't find an implementation for So"
-  measurementWireOutOfBounds : Gate 2
+  measurementWireOutOfBounds : Circuit [] 2 2 BitType
   measurementWireOutOfBounds = Measure 2
 
 -- Accepts a measurement on the last wire inside the register.
-measurementOnLastWire : Gate 2
+measurementOnLastWire : Circuit [] 2 2 BitType
 measurementOnLastWire = Measure 1
 
 -- Rejects a reset on a wire outside the register.
 failing "Can't find an implementation for So"
-  resetWireOutOfBounds : Gate 2
+  resetWireOutOfBounds : Circuit [] 2 2 UnitType
   resetWireOutOfBounds = Reset 2
 
 -- Accepts a reset on the last wire inside the register.
-resetOnLastWire : Gate 2
+resetOnLastWire : Circuit [] 2 2 UnitType
 resetOnLastWire = Reset 1
 
 -- Rejects a discard on a wire outside the register.
 failing "Can't find an implementation for So"
-  discardWireOutOfBounds : Circuit 2 1
+  discardWireOutOfBounds : Circuit [] 2 1 UnitType
   discardWireOutOfBounds = DiscardQubit 2
 
 -- Accepts a discard on the last wire inside the register.
-discardOnLastWire : Circuit 2 1
+discardOnLastWire : Circuit [] 2 1 UnitType
 discardOnLastWire = DiscardQubit 1
 
 -- Rejects a control wire outside the register even when the target is valid.
@@ -355,11 +355,11 @@ swapWithDistinctNonzeroWires : List (UnitaryGate 5)
 swapWithDistinctNonzeroWires = [SWAP 3 4, SWAP 4 3]
 
 -- Accepts the builder versions of cnot and swap on nonzero and reversed wires.
-nonzeroTwoWireBuilderCalls : Circuit 4 4
-nonzeroTwoWireBuilderCalls = build $ do
-  DSL.CircuitBuilder.cnot 1 2
-  DSL.CircuitBuilder.cnot 3 1
-  DSL.CircuitBuilder.swap 2 3
+nonzeroTwoWireBuilderCalls : Circuit [] 4 4 UnitType
+nonzeroTwoWireBuilderCalls = do
+  DSL.CircuitMonadicStyle.cnot 1 2
+  DSL.CircuitMonadicStyle.cnot 3 1
+  DSL.CircuitMonadicStyle.swap 2 3
 
 -- Isolate each pairwise inequality of the three-wire primitives. The remaining
 -- pairs have explicit proofs, leaving only one obligation for search.
@@ -407,12 +407,12 @@ toffoliWirePermutations =
   [CCX 0 1 2, CCX 0 2 1, CCX 1 0 2, CCX 1 2 0, CCX 2 0 1, CCX 2 1 0]
 
 -- Accepts the circuit helper toffoli with its inequalities inferred.
-automaticToffoliCircuitHelper : Circuit 3 3
-automaticToffoliCircuitHelper = DSL.GateHelpers.toffoli 0 1 2 EmptyCircuit
+automaticToffoliCircuitHelper : Circuit [] 3 3 UnitType
+automaticToffoliCircuitHelper = DSL.CircuitFunctionalStyle.toffoli 0 1 2 EmptyCircuit
 
 -- Accepts the builder toffoli with its inequalities inferred.
-automaticToffoliBuilder : Builder 3 ()
-automaticToffoliBuilder = DSL.CircuitBuilder.toffoli 0 1 2
+automaticToffoliBuilder : Circuit [] 3 3 UnitType
+automaticToffoliBuilder = DSL.CircuitMonadicStyle.toffoli 0 1 2
 
 -- Rejects a Fredkin gate that swaps a wire with itself.
 failing "Can't find an implementation for Void"
@@ -457,12 +457,12 @@ fredkinWirePermutations =
   [CSWAP 0 1 2, CSWAP 0 2 1, CSWAP 1 0 2, CSWAP 1 2 0, CSWAP 2 0 1, CSWAP 2 1 0]
 
 -- Accepts the circuit helper fredkin with its inequalities inferred.
-automaticFredkinCircuitHelper : Circuit 3 3
-automaticFredkinCircuitHelper = DSL.GateHelpers.fredkin 2 1 0 EmptyCircuit
+automaticFredkinCircuitHelper : Circuit [] 3 3 UnitType
+automaticFredkinCircuitHelper = DSL.CircuitFunctionalStyle.fredkin 2 1 0 EmptyCircuit
 
 -- Accepts the builder fredkin with its inequalities inferred.
-automaticFredkinBuilder : Builder 3 ()
-automaticFredkinBuilder = DSL.CircuitBuilder.fredkin 2 1 0
+automaticFredkinBuilder : Circuit [] 3 3 UnitType
+automaticFredkinBuilder = DSL.CircuitMonadicStyle.fredkin 2 1 0
 
 -- Generic controls must be unique and disjoint from every inner wire.
 
@@ -637,196 +637,384 @@ failing "Mismatch between"
 
 -- Rejects the circuit helper ctrl with a repeated control wire.
 failing "Can't find an implementation for AllDistinct"
-  circuitHelperDuplicateControls : Circuit 2 2
-  circuitHelperDuplicateControls = DSL.GateHelpers.ctrl [0, 0] [One, Zero] (X 1) EmptyCircuit
+  circuitHelperDuplicateControls : Circuit [] 2 2 UnitType
+  circuitHelperDuplicateControls = DSL.CircuitFunctionalStyle.ctrl [0, 0] [One, Zero] (X 1) EmptyCircuit
 
 -- Accepts the circuit helper ctrl with two different control wires.
-circuitHelperDistinctControls : Circuit 3 3
-circuitHelperDistinctControls = DSL.GateHelpers.ctrl [0, 1] [One, Zero] (X 2) EmptyCircuit
+circuitHelperDistinctControls : Circuit [] 3 3 UnitType
+circuitHelperDistinctControls = DSL.CircuitFunctionalStyle.ctrl [0, 1] [One, Zero] (X 2) EmptyCircuit
 
 -- Rejects the circuit helper ctrl with a control on the target wire.
 failing "Can't find an implementation for All ("
-  circuitHelperControlOverlapsTarget : Circuit 1 1
-  circuitHelperControlOverlapsTarget = DSL.GateHelpers.ctrl [0] [One] singleWireGate EmptyCircuit
+  circuitHelperControlOverlapsTarget : Circuit [] 1 1 UnitType
+  circuitHelperControlOverlapsTarget = DSL.CircuitFunctionalStyle.ctrl [0] [One] singleWireGate EmptyCircuit
 
 -- Accepts the circuit helper ctrl with a control separate from the target.
-circuitHelperControlDisjointFromTarget : Circuit 2 2
-circuitHelperControlDisjointFromTarget = DSL.GateHelpers.ctrl [0] [One] (X 1) EmptyCircuit
+circuitHelperControlDisjointFromTarget : Circuit [] 2 2 UnitType
+circuitHelperControlDisjointFromTarget = DSL.CircuitFunctionalStyle.ctrl [0] [One] (X 1) EmptyCircuit
 
 -- Rejects the builder ctrl with a repeated control wire.
 failing "Can't find an implementation for AllDistinct"
-  builderDuplicateControls : Builder 2 ()
-  builderDuplicateControls = DSL.CircuitBuilder.ctrl [0, 0] [One, Zero] (X 1)
+  builderDuplicateControls : Circuit [] 2 2 UnitType
+  builderDuplicateControls = DSL.CircuitMonadicStyle.ctrl [0, 0] [One, Zero] (X 1)
 
 -- Accepts the builder ctrl with two different control wires.
-builderDistinctControls : Builder 3 ()
-builderDistinctControls = DSL.CircuitBuilder.ctrl [0, 1] [One, Zero] (X 2)
+builderDistinctControls : Circuit [] 3 3 UnitType
+builderDistinctControls = DSL.CircuitMonadicStyle.ctrl [0, 1] [One, Zero] (X 2)
 
 -- Rejects the builder ctrl with a control on the target wire.
 failing "Can't find an implementation for All ("
-  builderControlOverlapsTarget : Builder 1 ()
-  builderControlOverlapsTarget = DSL.CircuitBuilder.ctrl [0] [One] singleWireGate
+  builderControlOverlapsTarget : Circuit [] 1 1 UnitType
+  builderControlOverlapsTarget = DSL.CircuitMonadicStyle.ctrl [0] [One] singleWireGate
 
 -- Accepts the builder ctrl with a control separate from the target.
-builderControlDisjointFromTarget : Builder 2 ()
-builderControlDisjointFromTarget = DSL.CircuitBuilder.ctrl [0] [One] (X 1)
+builderControlDisjointFromTarget : Circuit [] 2 2 UnitType
+builderControlDisjointFromTarget = DSL.CircuitMonadicStyle.ctrl [0] [One] (X 1)
 
 -- Circuit indices enforce gate widths, sequential connections, parallel sums
 -- and the number of wires introduced by initialization or removed by discard.
 
--- Rejects wrapping a unitary gate into a Gate of a different register width.
+-- Rejects a single-gate circuit whose gate has a different register width.
 failing "Mismatch between"
-  unitaryGateWithDifferentRegisterWidth : Gate 1
-  unitaryGateWithDifferentRegisterWidth = UGate innerCnot
+  singleGateWithDifferentRegisterWidth : Circuit [] 1 1 UnitType
+  singleGateWithDifferentRegisterWidth = SingleGate innerCnot
 
--- Accepts wrapping a unitary gate into a Gate of the same register width.
-unitaryGateWithSameRegisterWidth : Gate 2
-unitaryGateWithSameRegisterWidth = UGate innerCnot
+-- Accepts a single-gate circuit whose gate has the same register width.
+singleGateWithSameRegisterWidth : Circuit [] 2 2 UnitType
+singleGateWithSameRegisterWidth = SingleGate innerCnot
 
 -- Rejects an empty circuit whose output width differs from its input width.
 failing "Mismatch between"
-  identityChangesWidth : Circuit 1 2
+  identityChangesWidth : Circuit [] 1 2 UnitType
   identityChangesWidth = EmptyCircuit
 
 -- Accepts an empty circuit with equal input and output widths.
-identityPreservesWidth : Circuit 1 1
+identityPreservesWidth : Circuit [] 1 1 UnitType
 identityPreservesWidth = EmptyCircuit
 
 -- Accepts an empty circuit on an empty register.
-zeroWireCircuit : Circuit 0 0
+zeroWireCircuit : Circuit [] 0 0 UnitType
 zeroWireCircuit = EmptyCircuit
 
 -- Rejects a gate application that claims to change the circuit width.
 failing "Mismatch between"
-  gateApplicationChangesWidth : Circuit 1 2
-  gateApplicationChangesWidth = SingleGate (UGate singleWireGate)
+  gateApplicationChangesWidth : Circuit [] 1 2 UnitType
+  gateApplicationChangesWidth = SingleGate singleWireGate
 
 -- Accepts a gate application that keeps the circuit width.
-gateApplicationPreservesWidth : Circuit 1 1
-gateApplicationPreservesWidth = SingleGate (UGate singleWireGate)
+gateApplicationPreservesWidth : Circuit [] 1 1 UnitType
+gateApplicationPreservesWidth = SingleGate singleWireGate
 
 -- Rejects sequencing circuits whose intermediate widths do not connect.
 failing "Mismatch between"
-  sequentialWidthsDoNotMatch : Circuit 1 2
+  sequentialWidthsDoNotMatch : Circuit [] 1 2 UnitType
   sequentialWidthsDoNotMatch = Sequence oneWireCircuit twoWireCircuit
 
 -- Rejects a sequence whose second circuit ignores a wire added by the first.
 failing "Mismatch between"
-  sequenceIgnoresInitializedWire : Circuit 1 1
+  sequenceIgnoresInitializedWire : Circuit [] 1 1 UnitType
   sequenceIgnoresInitializedWire = Sequence initializeOneWire oneWireCircuit
 
 -- Accepts a sequence whose second circuit uses the wire added by the first.
-sequentialAllocation : Circuit 1 2
+sequentialAllocation : Circuit [] 1 2 UnitType
 sequentialAllocation = Sequence initializeOneWire twoWireCircuit
 
 -- Rejects a parallel composition whose input width is not the sum of its parts.
 failing "Mismatch between"
-  parallelInputWidthIsNotSum : Circuit 1 2
+  parallelInputWidthIsNotSum : Circuit [] 1 2 UnitType
   parallelInputWidthIsNotSum = Parallel oneWireCircuit oneWireCircuit
 
 -- Rejects a parallel composition whose output width is not the sum of its parts.
 failing "Mismatch between"
-  parallelOutputWidthIsNotSum : Circuit 2 3
+  parallelOutputWidthIsNotSum : Circuit [] 2 3 UnitType
   parallelOutputWidthIsNotSum = Parallel oneWireCircuit oneWireCircuit
 
 -- Accepts a parallel composition whose widths are the sums of its parts.
-localWiresInParallel : Circuit 2 2
+localWiresInParallel : Circuit [] 2 2 UnitType
 localWiresInParallel = Parallel oneWireCircuit oneWireCircuit
 
 -- Rejects a parallel composition that drops a wire allocated by one side.
 failing "Mismatch between"
-  parallelAllocationOmitsOutput : Circuit 2 3
+  parallelAllocationOmitsOutput : Circuit [] 2 3 UnitType
   parallelAllocationOmitsOutput = Parallel initializeOneWire initializeOneWire
 
 -- Accepts a parallel composition that keeps the wires allocated by both sides.
-parallelAllocation : Circuit 2 4
+parallelAllocation : Circuit [] 2 4 UnitType
 parallelAllocation = Parallel initializeOneWire initializeOneWire
 
 -- Rejects an initialization whose output omits the newly allocated wire.
 failing "Mismatch between"
-  initializationOmitsOutput : Circuit 1 1
+  initializationOmitsOutput : Circuit [] 1 1 UnitType
   initializationOmitsOutput = AllocateQubits [Zero]
 
 -- Rejects an initialization that claims more new wires than it allocates.
 failing "Mismatch between"
-  initializationAddsExtraOutput : Circuit 1 3
+  initializationAddsExtraOutput : Circuit [] 1 3 UnitType
   initializationAddsExtraOutput = AllocateQubits [Zero]
 
 -- Accepts an initialization that adds exactly one wire per initial state.
-initializationAddsOneOutput : Circuit 1 2
+initializationAddsOneOutput : Circuit [] 1 2 UnitType
 initializationAddsOneOutput = AllocateQubits [Zero]
 
 -- Rejects an empty initialization that claims to remove a wire.
 failing "Mismatch between"
-  initializationRemovesWire : Circuit 2 1
+  initializationRemovesWire : Circuit [] 2 1 UnitType
   initializationRemovesWire = AllocateQubits []
 
 -- Accepts an empty initialization that keeps the width unchanged.
-emptyInitialization : Circuit 1 1
+emptyInitialization : Circuit [] 1 1 UnitType
 emptyInitialization = AllocateQubits []
 
 -- Rejects a discard that claims to keep the circuit width.
 failing "Mismatch between"
-  discardKeepsWidth : Circuit 2 2
+  discardKeepsWidth : Circuit [] 2 2 UnitType
   discardKeepsWidth = DiscardQubit 0
 
 -- Accepts a discard that removes exactly one wire.
-discardRemovesOneWire : Circuit 2 1
+discardRemovesOneWire : Circuit [] 2 1 UnitType
 discardRemovesOneWire = DiscardQubit 0
 
 -- Rejects a gate after a discard on a wire index that no longer exists.
 failing "Can't find an implementation for So"
-  gateAfterDiscardUsesRemovedWire : Circuit 2 1
-  gateAfterDiscardUsesRemovedWire = Sequence (DiscardQubit 1) (SingleGate (UGate (X 1)))
+  gateAfterDiscardUsesRemovedWire : Circuit [] 2 1 UnitType
+  gateAfterDiscardUsesRemovedWire = Sequence (DiscardQubit 1) (SingleGate (X 1))
 
 -- Accepts a gate after a discard on a wire that remains.
-gateAfterDiscardUsesRemainingWire : Circuit 2 1
-gateAfterDiscardUsesRemainingWire = Sequence (DiscardQubit 1) (SingleGate (UGate (X 0)))
+gateAfterDiscardUsesRemainingWire : Circuit [] 2 1 UnitType
+gateAfterDiscardUsesRemainingWire = Sequence (DiscardQubit 1) (SingleGate (X 0))
 
 -- Accepts discarding a freshly allocated wire, which restores the original width.
-discardAfterAllocation : Circuit 1 1
+discardAfterAllocation : Circuit [] 1 1 UnitType
 discardAfterAllocation = Sequence initializeOneWire (DiscardQubit 1)
 
 -- Rejects repeating a circuit that changes the register width.
 failing "Mismatch between"
-  repeatCircuitThatChangesWidth : Circuit 1 1
+  repeatCircuitThatChangesWidth : Circuit [] 1 1 UnitType
   repeatCircuitThatChangesWidth = pow 2 initializeOneWire
 
 -- Accepts repeating a circuit that keeps the register width.
-repeatedCircuit : Circuit 1 1
+repeatedCircuit : Circuit [] 1 1 UnitType
 repeatedCircuit = pow 2 oneWireCircuit
 
--- Rejects appending a circuit that changes the register width.
+-- Rejects a do block whose last line changes the width its type keeps.
 failing "Mismatch between"
-  appendCircuitThatChangesWidth : Builder 1 ()
-  appendCircuitThatChangesWidth = append initializeOneWire
+  doBlockChangesDeclaredWidth : Circuit [] 1 1 UnitType
+  doBlockChangesDeclaredWidth = do
+    DSL.CircuitMonadicStyle.hadamard 0
+    initializeOneWire
 
--- Rejects appending a circuit built for a different register width.
+-- Rejects a do block line built for a different register width.
 failing "Mismatch between"
-  appendCircuitWithDifferentRegisterWidth : Builder 1 ()
-  appendCircuitWithDifferentRegisterWidth = append twoWireCircuit
+  doBlockLineWithDifferentRegisterWidth : Circuit [] 1 1 UnitType
+  doBlockLineWithDifferentRegisterWidth = do
+    twoWireCircuit
+    DSL.CircuitMonadicStyle.hadamard 0
 
--- Accepts appending a circuit with the builder's register width.
-appendedCircuit : Circuit 1 1
-appendedCircuit = build (append oneWireCircuit)
+-- Accepts a do block that allocates a wire and declares the wider output.
+doBlockAllocatesWire : Circuit [] 1 2 UnitType
+doBlockAllocatesWire = do
+  DSL.CircuitMonadicStyle.hadamard 0
+  initializeOneWire
+  DSL.CircuitMonadicStyle.cnot 0 1
+
+-- Rejects a closed circuit as a line after a binding: after `outcome <-`, the
+-- following lines run in a context extended by the fresh binding.
+failing "Mismatch between: [] and [entry]"
+  closedCircuitAfterMeasurement : Circuit [] 1 1 BitType
+  closedCircuitAfterMeasurement = do
+    outcome <- DSL.CircuitMonadicStyle.measure 0
+    oneWireCircuit
+    Return outcome
+
+-- Accepts the same closed circuit as a line before any binding.
+closedCircuitBeforeMeasurement : Circuit [] 1 1 BitType
+closedCircuitBeforeMeasurement = do
+  oneWireCircuit
+  DSL.CircuitMonadicStyle.measure 0
+
+-- A reusable circuit written for any classical context.
+oneWireCircuitInAnyContext : {0 ctx : ClassicalContext} -> Circuit ctx 1 1 UnitType
+oneWireCircuitInAnyContext = SingleGate singleWireGate
+
+-- Accepts a context-polymorphic circuit as a line after a binding.
+contextPolymorphicCircuitAfterMeasurement : Circuit [] 1 1 BitType
+contextPolymorphicCircuitAfterMeasurement = do
+  outcome <- DSL.CircuitMonadicStyle.measure 0
+  oneWireCircuitInAnyContext
+  Return outcome
+
+-- Measurement results are typed and well scoped.
+
+-- Rejects returning a variable when none is in scope.
+failing "Mismatch between"
+  returnWithNoVariableInScope : Circuit [] 1 1 BitType
+  returnWithNoVariableInScope = Return Here
+
+-- Accepts returning the innermost variable of a context that holds a bit.
+returnOfBitInScope : Circuit [BitType] 1 1 BitType
+returnOfBitInScope = Return Here
+
+-- Rejects returning a bit from a circuit whose result is unit.
+failing "Mismatch between: BitType and UnitType"
+  returnOfBitAsUnit : Circuit [BitType] 1 1 UnitType
+  returnOfBitAsUnit = Return Here
+
+-- Rejects a measurement where no result is expected.
+failing "Mismatch between: BitType and UnitType"
+  measurementWithoutResultType : Circuit [] 1 1 UnitType
+  measurementWithoutResultType = Measure 0
+
+-- Rejects a measurement as the first circuit of a Sequence, which would drop its outcome.
+failing "Mismatch between: BitType and UnitType"
+  sequenceDropsOutcome : Circuit [] 1 1 UnitType
+  sequenceDropsOutcome = Sequence (Measure 0) EmptyCircuit
+
+-- Accepts binding the outcome and continuing, which is how an outcome is dropped.
+bindDropsOutcome : Circuit [] 1 1 UnitType
+bindDropsOutcome = Bind (Measure 0) EmptyCircuit
+
+-- Accepts measuring, flipping another wire, and returning the outcome.
+measureThenFlipOther : Circuit [] 2 2 BitType
+measureThenFlipOther = Bind (Measure 0) (Sequence (SingleGate (X 1)) (Return Here))
+
+-- Accepts measuring two wires and returning the first outcome.
+measureTwiceReturnFirst : Circuit [] 2 2 BitType
+measureTwiceReturnFirst = Bind (Measure 0) (Bind (Measure 1) (Return (There Here)))
+
+-- Rejects a measurement line without `<-` before another line of a do block.
+failing "Mismatch between: BitType and UnitType"
+  doBlockUnboundMeasurement : Circuit [] 1 1 UnitType
+  doBlockUnboundMeasurement = do
+    DSL.CircuitMonadicStyle.measure 0
+    DSL.CircuitMonadicStyle.hadamard 0
+
+-- Accepts the same do block with the outcome bound.
+doBlockBoundMeasurement : Circuit [] 1 1 UnitType
+doBlockBoundMeasurement = do
+  outcome <- DSL.CircuitMonadicStyle.measure 0
+  DSL.CircuitMonadicStyle.hadamard 0
+
+-- Rejects returning a bound outcome from a do block whose result is unit.
+failing "Mismatch between: BitType and UnitType"
+  doBlockReturnsBitAsUnit : Circuit [] 1 1 UnitType
+  doBlockReturnsBitAsUnit = do
+    outcome <- DSL.CircuitMonadicStyle.measure 0
+    Return outcome
+
+-- Rejects returning the unit result of a gate as a bit.
+failing "Mismatch between: UnitType and BitType"
+  doBlockReturnsUnitAsBit : Circuit [] 1 1 BitType
+  doBlockReturnsUnitAsBit = do
+    gateResult <- DSL.CircuitMonadicStyle.hadamard 0
+    Return gateResult
+
+-- Accepts returning an earlier outcome after later measurements and gates.
+doBlockReturnsEarlierOutcome : Circuit [] 2 2 BitType
+doBlockReturnsEarlierOutcome = do
+  first <- DSL.CircuitMonadicStyle.measure 0
+  DSL.CircuitMonadicStyle.hadamard 1
+  second <- DSL.CircuitMonadicStyle.measure 1
+  Return first
+
+-- Arrays of measurement results, and tuples and arrays of bits in scope.
+
+-- Rejects an array measurement that names the same wire twice.
+failing "Can't find an implementation for AllDistinct"
+  arrayMeasurementWithRepeatedWire : Circuit [] 3 3 (BitArrayType 3)
+  arrayMeasurementWithRepeatedWire = MeasureArray [0, 1, 1]
+
+-- Accepts an array measurement of distinct wires, in any order.
+arrayMeasurementWithDistinctWires : Circuit [] 3 3 (BitArrayType 3)
+arrayMeasurementWithDistinctWires = MeasureArray [2, 0, 1]
+
+-- Rejects an array measurement on a wire outside the register.
+failing "Can't find an implementation for So"
+  arrayMeasurementWireOutOfBounds : Circuit [] 2 2 (BitArrayType 2)
+  arrayMeasurementWireOutOfBounds = MeasureArray [0, 2]
+
+-- Rejects an array measurement of three wires where two outcomes are expected.
+failing "Mismatch between"
+  arrayMeasurementWithWrongLength : Circuit [] 3 3 (BitArrayType 2)
+  arrayMeasurementWithWrongLength = DSL.CircuitMonadicStyle.measureArray [0, 1, 2]
+
+-- Rejects the circuit helper measureArray with a repeated wire.
+failing "Can't find an implementation for AllDistinct"
+  arrayHelperWithRepeatedWire : Circuit [] 2 2 (BitArrayType 2)
+  arrayHelperWithRepeatedWire = DSL.CircuitFunctionalStyle.measureArray [1, 1] EmptyCircuit
+
+-- Rejects an array of outcomes where a tuple of bits is expected.
+failing "Mismatch between: BitArrayType ?k and BitTupleType 2"
+  arrayWhereTupleExpected : Circuit [] 2 2 (BitTupleType 2)
+  arrayWhereTupleExpected = DSL.CircuitMonadicStyle.measureArray [0, 1]
+
+-- Rejects returning a tuple of bits when no variable is in scope.
+failing "Mismatch between"
+  tupleReturnWithNoVariableInScope : Circuit [] 1 1 (BitTupleType 1)
+  tupleReturnWithNoVariableInScope = ReturnBitTuple [Here]
+
+-- Accepts returning bits in scope as a tuple, the same bit more than once.
+tupleReturnOfBitsInScope : Circuit [BitType, BitType] 1 1 (BitTupleType 3)
+tupleReturnOfBitsInScope = ReturnBitTuple [There Here, Here, Here]
+
+-- Rejects putting an array variable where a bit is expected.
+failing "Mismatch between: BitArrayType 2 and BitType"
+  arrayVariableInsideTuple : Circuit [] 2 2 (BitTupleType 1)
+  arrayVariableInsideTuple = do
+    outcomes <- DSL.CircuitMonadicStyle.measureArray [0, 1]
+    ReturnBitTuple [outcomes]
+
+-- Rejects an unbound array measurement before another line of a do block.
+failing "Mismatch between: BitArrayType ?k and UnitType"
+  doBlockUnboundArrayMeasurement : Circuit [] 2 2 UnitType
+  doBlockUnboundArrayMeasurement = do
+    DSL.CircuitMonadicStyle.measureArray [0, 1]
+    DSL.CircuitMonadicStyle.hadamard 0
+
+-- Accepts measuring single wires and returning their bits as a tuple.
+doBlockReturnsBitsAsTuple : Circuit [] 2 2 (BitTupleType 2)
+doBlockReturnsBitsAsTuple = do
+  b0 <- DSL.CircuitMonadicStyle.measure 0
+  DSL.CircuitMonadicStyle.hadamard 1
+  b1 <- DSL.CircuitMonadicStyle.measure 1
+  ReturnBitTuple [b0, b1]
+
+-- Accepts measuring single wires and returning their bits as an array.
+doBlockReturnsBitsAsArray : Circuit [] 2 2 (BitArrayType 2)
+doBlockReturnsBitsAsArray = do
+  b0 <- DSL.CircuitMonadicStyle.measure 0
+  b1 <- DSL.CircuitMonadicStyle.measure 1
+  ReturnBitArray [b0, b1]
 
 -- Circuit helpers and builder operations keep no register width at run time,
 -- so functions that erase the width can call them.
 
 -- Accepts the circuit helper hadamard in a function whose output width is erased.
-hadamardHelperWithErasedWidth : {0 width : Nat} -> Fin width -> Circuit 0 width -> Circuit 0 width
-hadamardHelperWithErasedWidth wire circuit = DSL.GateHelpers.hadamard wire circuit
+hadamardHelperWithErasedWidth : {0 width : Nat} -> Fin width -> Circuit [] 0 width UnitType -> Circuit [] 0 width UnitType
+hadamardHelperWithErasedWidth wire circuit = DSL.CircuitFunctionalStyle.hadamard wire circuit
 
 -- Accepts the circuit helper cnot with an erased width, given that its wires differ.
 cnotHelperWithErasedWidth : {0 width : Nat} -> (control, target : Fin width) ->
   {auto 0 controlDiffersFromTarget : Not (control = target)} ->
-  Circuit 0 width -> Circuit 0 width
-cnotHelperWithErasedWidth control target circuit = DSL.GateHelpers.cnot control target circuit
+  Circuit [] 0 width UnitType -> Circuit [] 0 width UnitType
+cnotHelperWithErasedWidth control target circuit = DSL.CircuitFunctionalStyle.cnot control target circuit
 
 -- Accepts the builder hadamard in a function whose register width is erased.
-hadamardBuilderWithErasedWidth : {0 width : Nat} -> Fin width -> Builder width ()
-hadamardBuilderWithErasedWidth wire = DSL.CircuitBuilder.hadamard wire
+hadamardBuilderWithErasedWidth : {0 width : Nat} -> Fin width -> Circuit [] width width UnitType
+hadamardBuilderWithErasedWidth wire = DSL.CircuitMonadicStyle.hadamard wire
 
--- Accepts building a circuit in a function whose register width is erased.
-builtHadamardWithErasedWidth : {0 width : Nat} -> Fin width -> Circuit width width
-builtHadamardWithErasedWidth wire = build (DSL.CircuitBuilder.hadamard wire)
+-- Accepts a do block of gates in a function whose register width is erased.
+doBlockWithErasedWidth : {0 width : Nat} -> (control, target : Fin width) ->
+  {auto 0 controlDiffersFromTarget : Not (control = target)} ->
+  Circuit [] width width UnitType
+doBlockWithErasedWidth control target = do
+  DSL.CircuitMonadicStyle.hadamard control
+  DSL.CircuitMonadicStyle.cnot control target
+
+-- Accepts measuring and returning an outcome when both the register width and
+-- the classical context are erased.
+measurementWithErasedWidthAndContext : {0 ctx : ClassicalContext} -> {0 width : Nat} -> Fin width ->
+  Circuit ctx width width BitType
+measurementWithErasedWidthAndContext wire = do
+  outcome <- DSL.CircuitMonadicStyle.measure wire
+  DSL.CircuitMonadicStyle.hadamard wire
+  Return outcome

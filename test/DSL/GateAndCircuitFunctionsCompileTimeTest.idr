@@ -9,9 +9,9 @@ import Data.Fin
 import Data.Vect
 import DSL.Adjoint
 import DSL.Circuit
-import DSL.CircuitBuilder
+import DSL.CircuitFunctionalStyle
+import DSL.CircuitMonadicStyle
 import DSL.Core
-import DSL.GateHelpers
 import DSL.Gates
 
 %default total
@@ -133,16 +133,24 @@ adjointOfLiteralRotationsReduces :
   )
 adjointOfLiteralRotationsReduces = (Refl, Refl, Refl)
 
--- U2(φ, λ)† = U2(-λ - π, -φ + π), exact including the OpenQASM 3 global phase.
-adjointOfU2IsU2 : {n : Nat} -> (phi, lambda : Radians) -> (q : Fin n) ->
-  adjointUnitary (U2 phi lambda q) = U2 (-lambda - DSL.Core.pi) (-phi + DSL.Core.pi) q
-adjointOfU2IsU2 phi lambda q = Refl
+-- OpenQASM's U2 is U3 with first angle π/2. Both representations have the same adjoint.
+adjointOfU2MatchesU3 : {n : Nat} -> (phi, lambda : Radians) -> (q : Fin n) ->
+  adjointUnitary (U2 phi lambda q) = adjointUnitary (U3 (MkRadians (DSL.AngleConstants.onePi / 2)) phi lambda q)
+adjointOfU2MatchesU3 phi lambda q = Refl
 
--- CU2 uses the same formula on the same wires.
-adjointOfCU2IsCU2 : {n : Nat} -> (phi, lambda : Radians) -> (c, t : Fin n) ->
+-- The controlled form retains both wires and the U3 phase convention.
+adjointOfCU2MatchesCU3 : {n : Nat} -> (phi, lambda : Radians) -> (c, t : Fin n) ->
   {auto 0 neq : Not (c = t)} ->
-  adjointUnitary (CU2 phi lambda c t) = CU2 (-lambda - DSL.Core.pi) (-phi + DSL.Core.pi) c t
-adjointOfCU2IsCU2 phi lambda c t = Refl
+  adjointUnitary (CU2 phi lambda c t) = adjointUnitary (CU3 (MkRadians (DSL.AngleConstants.onePi / 2)) phi lambda c t)
+adjointOfCU2MatchesCU3 phi lambda c t = Refl
+
+-- The input phase 1e-16 survives the first adjoint for both gate forms.
+smallU2PhaseIsPreserved :
+  ( adjointUnitary (U2 {n = 1} (MkRadians 1.0e-16) (MkRadians 0.0) 0) =
+    U3 (MkRadians (Prelude.negate (DSL.AngleConstants.onePi / 2))) (MkRadians 0.0) (MkRadians (-1.0e-16)) 0
+  , adjointUnitary (CU2 {n = 2} (MkRadians 1.0e-16) (MkRadians 0.0) 0 1) =
+    CU3 (MkRadians (Prelude.negate (DSL.AngleConstants.onePi / 2))) (MkRadians 0.0) (MkRadians (-1.0e-16)) 0 1 )
+smallU2PhaseIsPreserved = (Refl, Refl)
 
 -- Self-adjoint two-wire gates keep their operands in order.
 adjointOfSelfAdjointTwoWireGates : {n : Nat} -> (c, t : Fin n) ->
@@ -196,24 +204,16 @@ failing "Mismatch between"
     adjointUnitary (the (UnitaryGate 2) (Controlled [0] [One] (S 1))) = SDG 1
   adjointOfControlledGateDropsControls = Refl
 
--- adjointGate and inv decide which gates and circuits have an inverse.
+-- inv decides which circuits have an inverse.
 
--- A unitary gate has an adjoint.
-adjointOfUnitaryGateExists : {n : Nat} -> (q : Fin n) ->
-  adjointGate (UGate (T q)) = Just (UGate (TDG q))
-adjointOfUnitaryGateExists q = Refl
+-- Resetting a wire cannot be inverted.
+inverseOfResetIsNothing : {n : Nat} -> (q : Fin n) -> inv (Reset {ctx = []} q) = Nothing
+inverseOfResetIsNothing q = Refl
 
--- Measurement and reset have no adjoint.
-nonunitaryGatesHaveNoAdjoint : {n : Nat} -> (q : Fin n) ->
-  ( adjointGate (Measure q) = Nothing
-  , adjointGate (Reset q) = Nothing
-  )
-nonunitaryGatesHaveNoAdjoint q = (Refl, Refl)
-
--- Rejects an equation claiming that a measurement is its own adjoint.
-failing "Mismatch between"
-  measurementIsSelfAdjoint : adjointGate (Measure {n = 1} 0) = Just (Measure 0)
-  measurementIsSelfAdjoint = Refl
+-- Rejects inverting a measurement: inv takes only circuits without a result.
+failing "Mismatch between: BitType and UnitType"
+  measurementHasNoInverse : Maybe (Circuit [] 1 1 UnitType)
+  measurementHasNoInverse = inv (Measure {ctx = []} {n = 1} 0)
 
 -- The empty circuit is its own inverse.
 inverseOfIdentityIsIdentity : inv (EmptyCircuit {n = 1}) = Just EmptyCircuit
@@ -221,27 +221,40 @@ inverseOfIdentityIsIdentity = Refl
 
 -- Inverting a sequence reverses its order and takes each gate's adjoint.
 inverseReversesSequence : {n : Nat} -> (q : Fin n) ->
-  inv (Sequence (SingleGate (UGate (S q))) (SingleGate (UGate (T q))))
-    = Just (Sequence (SingleGate (UGate (TDG q))) (SingleGate (UGate (SDG q))))
+  inv (Sequence (SingleGate (S q)) (SingleGate (T q)))
+    = Just (Sequence (SingleGate (TDG q)) (SingleGate (SDG q)))
 inverseReversesSequence q = Refl
 
 -- Rejects an equation in which inverting a sequence keeps its original order.
 failing "Mismatch between"
   inverseKeepsSequenceOrder :
-    inv (Sequence (SingleGate (UGate (S {n = 1} 0))) (SingleGate (UGate (T 0))))
-      = Just (Sequence (SingleGate (UGate (SDG 0))) (SingleGate (UGate (TDG 0))))
+    inv (Sequence (SingleGate (S {n = 1} 0)) (SingleGate (T 0)))
+      = Just (Sequence (SingleGate (SDG 0)) (SingleGate (TDG 0)))
   inverseKeepsSequenceOrder = Refl
 
 -- Inverting a parallel composition inverts each side in place.
 inverseOfParallelInvertsEachSide :
-  inv (Parallel (SingleGate (UGate (S {n = 1} 0))) (SingleGate (UGate (T {n = 1} 0))))
-    = Just (Parallel (SingleGate (UGate (SDG {n = 1} 0))) (SingleGate (UGate (TDG {n = 1} 0))))
+  inv (Parallel (SingleGate (S {n = 1} 0)) (SingleGate (T {n = 1} 0)))
+    = Just (Parallel (SingleGate (SDG {n = 1} 0)) (SingleGate (TDG {n = 1} 0)))
 inverseOfParallelInvertsEachSide = Refl
 
 -- A circuit that measures has no inverse, even when its other gates do.
 inverseOfSequenceWithMeasurementIsNothing : {n : Nat} -> (q : Fin n) ->
-  inv (Sequence (SingleGate (UGate (H q))) (SingleGate (Measure q))) = Nothing
+  inv (Sequence {ctx = []} (SingleGate (H q)) (Bind (Measure q) EmptyCircuit)) = Nothing
 inverseOfSequenceWithMeasurementIsNothing q = Refl
+
+-- Binding a measurement outcome cannot be inverted.
+inverseOfBoundMeasurementIsNothing : inv (Bind {ctx = []} (Measure {n = 1} 0) EmptyCircuit) = Nothing
+inverseOfBoundMeasurementIsNothing = Refl
+
+-- Returning a variable has no quantum effect, so its inverse is the empty circuit.
+inverseOfReturnIsIdentity : inv (Return {ctx = [UnitType]} {n = 1} Here) = Just EmptyCircuit
+inverseOfReturnIsIdentity = Refl
+
+-- Rejects inverting an array measurement, which has an array result.
+failing "Mismatch between: BitArrayType ?k and UnitType"
+  arrayMeasurementHasNoInverse : Maybe (Circuit [] 2 2 UnitType)
+  arrayMeasurementHasNoInverse = inv (MeasureArray {ctx = []} [0, 1])
 
 -- Allocating at least one wire cannot be inverted.
 inverseOfInitializationIsNothing : inv (AllocateQubits {n = 1} [Zero]) = Nothing
@@ -254,8 +267,8 @@ inverseOfEmptyAllocationIsIdentity = Refl
 -- An empty allocation inside a sequence does not prevent inverting the sequence:
 -- the inverse of "allocate nothing, then H" is "H, then the empty circuit".
 inverseOfEmptyAllocationBeforeHadamard :
-  inv (Sequence (AllocateQubits {n = 1} []) (SingleGate (UGate (H 0))))
-    = Just (Sequence (SingleGate (UGate (H 0))) EmptyCircuit)
+  inv (Sequence (AllocateQubits {n = 1} []) (SingleGate (H 0)))
+    = Just (Sequence (SingleGate (H 0)) EmptyCircuit)
 inverseOfEmptyAllocationBeforeHadamard = Refl
 
 -- Discarding a wire cannot be inverted.
@@ -265,59 +278,85 @@ inverseOfDiscardIsNothing = Refl
 -- pow unfolds by recursion on its literal count, for any circuit.
 
 -- Repeating a circuit zero times gives the empty circuit.
-powerZeroIsIdentity : {n : Nat} -> (circuit : Circuit n n) -> pow 0 circuit = EmptyCircuit
+powerZeroIsIdentity : {n : Nat} -> (circuit : Circuit [] n n UnitType) -> pow 0 circuit = EmptyCircuit
 powerZeroIsIdentity circuit = Refl
 
 -- Repeating a circuit twice gives two copies in sequence.
-powerTwoUnfoldsToTwoCopies : {n : Nat} -> (circuit : Circuit n n) ->
+powerTwoUnfoldsToTwoCopies : {n : Nat} -> (circuit : Circuit [] n n UnitType) ->
   pow 2 circuit = Sequence circuit (Sequence circuit EmptyCircuit)
 powerTwoUnfoldsToTwoCopies circuit = Refl
 
 -- Rejects an equation in which repeating a circuit twice gives one copy.
 failing "Mismatch between"
-  powerTwoUnfoldsToOneCopy : (circuit : Circuit 1 1) -> pow 2 circuit = Sequence circuit EmptyCircuit
+  powerTwoUnfoldsToOneCopy : (circuit : Circuit [] 1 1 UnitType) -> pow 2 circuit = Sequence circuit EmptyCircuit
   powerTwoUnfoldsToOneCopy circuit = Refl
 
--- Circuit helpers and the builder append gates in call order.
+-- Circuit helpers and do blocks run gates in call order.
 
 -- The circuit helpers append each gate after the circuit built so far.
 circuitHelpersAppendGatesInOrder : {n : Nat} -> (c, t : Fin n) ->
   {auto 0 neq : Not (c = t)} ->
-  DSL.GateHelpers.cnot c t (DSL.GateHelpers.hadamard c EmptyCircuit)
-    = Sequence (Sequence EmptyCircuit (SingleGate (UGate (H c)))) (SingleGate (UGate (CX c t)))
+  DSL.CircuitFunctionalStyle.cnot c t (DSL.CircuitFunctionalStyle.hadamard c EmptyCircuit)
+    = Sequence (Sequence EmptyCircuit (SingleGate (H c))) (SingleGate (CX c t))
 circuitHelpersAppendGatesInOrder c t = Refl
 
 -- The identity helper appends an Id gate like any other single-wire helper.
 identityHelperAppendsIdGate : {n : Nat} -> (q : Fin n) ->
-  DSL.GateHelpers.identity q EmptyCircuit = Sequence EmptyCircuit (SingleGate (UGate (Id q)))
+  DSL.CircuitFunctionalStyle.identity q EmptyCircuit = Sequence EmptyCircuit (SingleGate (Id q))
 identityHelperAppendsIdGate q = Refl
 
 -- A circuit helper acts on the output wires of the circuit it extends, so it
 -- accepts a circuit that allocates wires.
 hadamardHelperAppendsToAllocation :
-  DSL.GateHelpers.hadamard 0 (AllocateQubits {n = 0} [Zero])
-    = Sequence (AllocateQubits [Zero]) (SingleGate (UGate (H 0)))
+  DSL.CircuitFunctionalStyle.hadamard 0 (AllocateQubits {n = 0} [Zero])
+    = Sequence (AllocateQubits [Zero]) (SingleGate (H 0))
 hadamardHelperAppendsToAllocation = Refl
 
 cnotHelperAppendsToAllocation :
-  DSL.GateHelpers.cnot 0 1 (AllocateQubits {n = 0} [Zero, One])
-    = Sequence (AllocateQubits [Zero, One]) (SingleGate (UGate (CX 0 1)))
+  DSL.CircuitFunctionalStyle.cnot 0 1 (AllocateQubits {n = 0} [Zero, One])
+    = Sequence (AllocateQubits [Zero, One]) (SingleGate (CX 0 1))
 cnotHelperAppendsToAllocation = Refl
 
--- Building a builder that does nothing gives the empty circuit.
-buildingEmptyBuilderGivesIdentity : build {n = 1} (pure ()) = EmptyCircuit
-buildingEmptyBuilderGivesIdentity = Refl
+-- The reset helper appends a reset of its wire.
+resetHelperAppendsReset : {n : Nat} -> (q : Fin n) ->
+  DSL.CircuitFunctionalStyle.reset q (EmptyCircuit {ctx = []}) = Sequence EmptyCircuit (Reset q)
+resetHelperAppendsReset q = Refl
 
--- Appending a circuit to a builder sequences it after the empty circuit.
-buildingAppendedCircuitSequencesIt : {n : Nat} -> (circuit : Circuit n n) ->
-  build (append circuit) = Sequence EmptyCircuit circuit
-buildingAppendedCircuitSequencesIt circuit = Refl
+-- The discard helper appends a discard of its wire, and the output width shrinks by one.
+discardHelperAppendsDiscard : {n : Nat} -> (q : Fin (S n)) ->
+  DSL.CircuitFunctionalStyle.discard q (EmptyCircuit {ctx = []}) = Sequence EmptyCircuit (DiscardQubit q)
+discardHelperAppendsDiscard q = Refl
 
--- The builder records gates in the order its steps run.
-builderAppendsGatesInOrder :
-  build {n = 2} (do DSL.CircuitBuilder.hadamard 0; DSL.CircuitBuilder.cnot 0 1)
-    = Sequence (Sequence EmptyCircuit (SingleGate (UGate (H 0)))) (SingleGate (UGate (CX 0 1)))
-builderAppendsGatesInOrder = Refl
+-- A chain can measure a wire after discarding another one.
+discardThenMeasure :
+  DSL.CircuitFunctionalStyle.measure 0 (DSL.CircuitFunctionalStyle.discard 1 (EmptyCircuit {ctx = []} {n = 2}))
+    = Sequence (Sequence EmptyCircuit (DiscardQubit 1)) (Bind (Measure 0) (Return Here))
+discardThenMeasure = Refl
+
+-- The measure helper ends the chain by binding the outcome and returning it.
+measureHelperEndsWithMeasurement :
+  DSL.CircuitFunctionalStyle.measure 0 (DSL.CircuitFunctionalStyle.hadamard {ctx = []} {inputWidth = 1} 0 EmptyCircuit)
+    = Sequence (Sequence EmptyCircuit (SingleGate (H 0))) (Bind (Measure 0) (Return Here))
+measureHelperEndsWithMeasurement = Refl
+
+-- The measureArray helper ends the chain by binding one measurement of all its
+-- wires and returning the array of outcomes.
+measureArrayHelperEndsWithMeasurement :
+  DSL.CircuitFunctionalStyle.measureArray [1, 0] (DSL.CircuitFunctionalStyle.hadamard {ctx = []} {inputWidth = 2} 0 EmptyCircuit)
+    = Sequence (Sequence EmptyCircuit (SingleGate (H 0))) (Bind (MeasureArray [1, 0]) (Return Here))
+measureArrayHelperEndsWithMeasurement = Refl
+
+-- A do block runs its lines in order.
+doBlockRunsGatesInOrder :
+  the (Circuit [] 2 2 UnitType) (do DSL.CircuitMonadicStyle.hadamard 0; DSL.CircuitMonadicStyle.cnot 0 1)
+    = Sequence (SingleGate (H 0)) (SingleGate (CX 0 1))
+doBlockRunsGatesInOrder = Refl
+
+-- A circuit can be a line of a do block, and its wires are those of the block.
+doBlockRunsCircuitLine : {n : Nat} -> (circuit : Circuit [] n n UnitType) -> (q : Fin n) ->
+  the (Circuit [] n n UnitType) (do circuit; DSL.CircuitMonadicStyle.hadamard q)
+    = Sequence circuit (SingleGate (H q))
+doBlockRunsCircuitLine circuit q = Refl
 
 -- Wire literals and inequality decisions reduce to concrete values.
 

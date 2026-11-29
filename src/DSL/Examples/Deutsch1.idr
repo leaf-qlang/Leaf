@@ -4,7 +4,7 @@ import Data.Fin
 
 import DSL.Circuit
 import DSL.Core
-import DSL.GateHelpers
+import DSL.CircuitFunctionalStyle
 
 %default total
 

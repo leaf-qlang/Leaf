@@ -1,5 +1,6 @@
 module DSL.ReduceModulo4PiTest
 
+import Data.Maybe
 import DSL.AngleConstants
 import DSL.Core
 import DSL.ReduceModulo4Pi
@@ -10,9 +11,29 @@ import TestFramework
 offset : Double
 offset = 1.0e-9
 
+-- The reduction of an arbitrary finite binary64 input is in range: the reduced
+-- angle is a BoundedRemainder, whose type carries the range bound.
+0 allFiniteInputsHaveABoundedReduction : (angle : Double) -> (finite : So (isFiniteAngle angle)) ->
+  So (inBounds (reduceFiniteAngle angle finite).fst)
+allFiniteInputsHaveABoundedReduction angle finite = (reduceFiniteAngle angle finite).snd
+
 export
 runReduceModulo4PiTests : IO Bool
 runReduceModulo4PiTests = runTests $ Test.do
+  -- Force the independent path used if a platform reduction produces NaN.
+  -- The reference for the largest Double was computed with 395 decimal digits of π.
+  test "fixed-point reduction recovers the phase of the largest finite input" $
+    (certifyAngleReduction (0.0 / 0.0) (referenceSignedRemainder 1.7976931348623157e308 Oh)).fst
+      `shouldBe` 3.136630678439006
+
+  -- Bisection also reaches subnormals, and rounds the upper cutoff to the negative endpoint.
+  test "reference rounding covers subnormal angles and the circular endpoint" $
+    ((referenceSignedRemainder (-1.0e-320) Oh).fst, (referenceSignedRemainder twoPi Oh).fst)
+      `shouldBe` (-1.0e-320, negate twoPi)
+
+  -- Nonfinite inputs still have no Radians representation.
+  test "angle import rejects both infinities and NaN" $
+    map (isNothing . radiansFromDouble) [1.0 / 0.0, -1.0 / 0.0, 0.0 / 0.0] `shouldBe` [True, True, True]
   test "angles inside the signed range keep their value" $
     map reduceIntoSignedTwoPiRange [negate twoPi, -6.0, negate pi, 0.0, pi, 6.0]
       `shouldBe` [negate twoPi, -6.0, negate pi, 0.0, pi, 6.0]
@@ -83,7 +104,7 @@ runReduceModulo4PiTests = runTests $ Test.do
         abs (negativeResult + 5.2630079146204995) < 1.0e-14 &&
         abs (nearDoubleLimit + 3.6121649926171213) < 1.0e-14) `shouldBe` True
 
-  test "every finite angle reduces into the signed range [-2π, 2π)" $
+  test "the finite boundary and magnitude samples reduce into the signed range [-2π, 2π)" $
     -- The value tests above allow a tolerance, so they cannot catch a result
     -- just outside the range. radiansFromDouble relies on the range exactly.
     let finiteAngles : List Double

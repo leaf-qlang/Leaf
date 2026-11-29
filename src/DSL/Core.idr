@@ -1,5 +1,6 @@
 module DSL.Core
 
+import Data.Maybe
 import public Data.So
 
 import public DSL.AngleConstants
@@ -7,27 +8,40 @@ import public DSL.ReduceModulo4Pi
 
 %default total
 
+||| In [-2π, 2π) and not -0.0, so that every angle has one representation.
 public export
 inBounds : Double -> Bool
-inBounds angle = negate twoPi <= angle && angle < twoPi
+inBounds = inCanonicalSignedTwoPiRange
 
 public export
 data Radians : Type where
   MkRadians : (angle : Double) -> {auto 0 prf : So (inBounds angle)} -> Radians
 
 public export
-radiansFromDouble : Double -> Maybe Radians
-radiansFromDouble angle with (reduceIntoSignedTwoPiRange angle)
-  radiansFromDouble angle | reducedAngle
-      with (inBounds reducedAngle) proof 0 reducedAngleIsInBounds
-    radiansFromDouble angle | reducedAngle | True = Just (MkRadians reducedAngle {prf = rewrite reducedAngleIsInBounds in Oh})
-    radiansFromDouble angle | reducedAngle | False = Nothing
+radiansFromRemainder : BoundedRemainder -> Radians
+radiansFromRemainder (Element angle bounds) = MkRadians angle {prf = bounds}
 
--- Arithmetic on angles in [-2π, 2π) produces values in [-4π, 4π] after rounding.
--- Reduce these results by removing at most one period. The period is the stored
--- fourPi, so the reduction is exact, -2π + -2π is 0, and a + negate a equals a - a.
--- Caveat: arithmetic is modulo the stored fourPi, not the exact 4π used by
--- radiansFromDouble, so each reduction is off by about 4.9e-16 from the exact angle.
+public export
+radiansFromDouble : Double -> Maybe Radians
+radiansFromDouble angle with (isFiniteAngle angle) proof finite
+  radiansFromDouble angle | True = Just (radiansFromRemainder (reduceFiniteAngle angle (rewrite finite in Oh)))
+  radiansFromDouble angle | False = Nothing
+
+export
+0 finiteAngleImportSucceeds : (angle : Double) -> So (isFiniteAngle angle) -> IsJust (radiansFromDouble angle)
+finiteAngleImportSucceeds angle valid with (isFiniteAngle angle)
+  finiteAngleImportSucceeds angle Oh | True = ItIsJust
+
+||| The converse: NaN and the infinities are rejected.
+export
+0 nonFiniteAngleImportFails : (angle : Double) -> So (not (isFiniteAngle angle)) -> radiansFromDouble angle = Nothing
+nonFiniteAngleImportFails angle notFinite with (isFiniteAngle angle) proof finite
+  nonFiniteAngleImportFails angle Oh | False = Refl
+
+-- Binary64 arithmetic on bounded inputs produces values in [-4π, 4π].
+-- test/DSL/RadiansRange.smt2 proves that one fold by the stored fourPi
+-- brings every rounded result into [-2π, 2π). The stored period differs
+-- from mathematical 4π by about 4.9e-16.
 public export
 reduceByOnePeriodIntoSignedTwoPiRange : Double -> Double
 reduceByOnePeriodIntoSignedTwoPiRange angle =
@@ -35,35 +49,24 @@ reduceByOnePeriodIntoSignedTwoPiRange angle =
   else if angle < negate twoPi then angle + fourPi
   else angle
 
--- Direct Boolean matches keep the bounds checks reducible in client proofs;
--- Data.So.choose is opaque outside its module. Radians inputs are bounded, so
--- the failed checks are unreachable.
+-- Preserve native binary64 rounding on the fast path. On a range failure
+-- recompute the phase from the operands in fixed-point units of 2^-1152.
+public export
+reduceArithmeticResult : Double -> Lazy Integer -> Radians
+reduceArithmeticResult raw exactTicks =
+  radiansFromRemainder (certifyStoredPeriodReduction (reduceByOnePeriodIntoSignedTwoPiRange raw) exactTicks)
+
 public export
 (+) : Radians -> Radians -> Radians
-(MkRadians leftAngle) + (MkRadians rightAngle)
-    with (inBounds (reduceByOnePeriodIntoSignedTwoPiRange (leftAngle + rightAngle))) proof 0 boundsCheck
-  (MkRadians leftAngle) + (MkRadians rightAngle) | True =
-    MkRadians (reduceByOnePeriodIntoSignedTwoPiRange (leftAngle + rightAngle)) {prf = rewrite boundsCheck in Oh}
-  (MkRadians leftAngle) + (MkRadians rightAngle) | False = assert_total $ idris_crash
-    "DSL/Core.idr, (+): internal error: angle sum did not reduce into [-2π, 2π)."
+(MkRadians x) + (MkRadians y) = reduceArithmeticResult (x + y) (angleTicks x + angleTicks y)
 
 public export
 (-) : Radians -> Radians -> Radians
-(MkRadians leftAngle) - (MkRadians rightAngle)
-    with (inBounds (reduceByOnePeriodIntoSignedTwoPiRange (leftAngle - rightAngle))) proof 0 boundsCheck
-  (MkRadians leftAngle) - (MkRadians rightAngle) | True =
-    MkRadians (reduceByOnePeriodIntoSignedTwoPiRange (leftAngle - rightAngle)) {prf = rewrite boundsCheck in Oh}
-  (MkRadians leftAngle) - (MkRadians rightAngle) | False = assert_total $ idris_crash
-    "DSL/Core.idr, (-): internal error: angle difference did not reduce into [-2π, 2π)."
+(MkRadians x) - (MkRadians y) = reduceArithmeticResult (x - y) (angleTicks x - angleTicks y)
 
 public export
 negate : Radians -> Radians
-negate (MkRadians angle)
-    with (inBounds (reduceByOnePeriodIntoSignedTwoPiRange (Prelude.negate angle))) proof 0 boundsCheck
-  negate (MkRadians angle) | True =
-    MkRadians (reduceByOnePeriodIntoSignedTwoPiRange (Prelude.negate angle)) {prf = rewrite boundsCheck in Oh}
-  negate (MkRadians angle) | False = assert_total $ idris_crash
-    "DSL/Core.idr, negate: internal error: negated angle did not reduce into [-2π, 2π)."
+negate (MkRadians x) = reduceArithmeticResult (Prelude.negate x) (Prelude.negate (angleTicks x))
 
 public export
 Eq Radians where

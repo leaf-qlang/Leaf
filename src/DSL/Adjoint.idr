@@ -37,17 +37,10 @@ mutual
   adjointUnitary (U1 lambda q) =
     U1 (-lambda) q
 
-  -- U2(φ, λ)† = U2(-λ - π, -φ + π) holds exactly, including the global phase
-  -- of the OpenQASM 3 definition of U2, so the same formula is also correct for
-  -- CU2 below, where control turns that phase into a relative phase.
-  -- Note: this adjoint is not involutive. Applying it twice gives
-  -- U2(φ - 2π, λ - 2π), the same operator as U2(φ, λ) but a different term.
-  -- No other U2 formula avoids this: the matrix and the global phase together
-  -- force both angles to move by 2π. Rounding in the Double arithmetic of the
-  -- ±π terms also changes the last digits. Compare such gates as operators,
-  -- not as terms.
+  -- OpenQASM defines U2(φ, λ) as U3(π/2, φ, λ), including its phase.
+  -- Using the U3 adjoint keeps a small input angle intact when negated.
   adjointUnitary (U2 phi lambda q) =
-    U2 (-lambda - pi) (-phi + pi) q
+    U3 (MkRadians (Prelude.negate (onePi / 2))) (-lambda) (-phi) q
 
   adjointUnitary (U3 theta phi lambda q) =
     U3 (-theta) (-lambda) (-phi) q
@@ -74,7 +67,7 @@ mutual
   adjointUnitary (CU1 lambda c t {neq}) =
     CU1 (-lambda) c t {neq = neq}
   adjointUnitary (CU2 phi lambda c t {neq}) =
-    CU2 (-lambda - pi) (-phi + pi) c t {neq = neq}
+    CU3 (MkRadians (Prelude.negate (onePi / 2))) (-lambda) (-phi) c t {neq = neq}
   adjointUnitary (CU3 theta phi lambda c t {neq}) =
     CU3 (-theta) (-lambda) (-phi) c t {neq = neq}
 
@@ -101,7 +94,7 @@ mutual
 
   ||| Taking an adjoint preserves every operand, including nested controls.
   public export
-  adjointUnitaryPreservesWires : (gate : UnitaryGate n) ->
+  0 adjointUnitaryPreservesWires : (gate : UnitaryGate n) ->
     wiresUnitary (adjointUnitary gate) = wiresUnitary gate
   adjointUnitaryPreservesWires (Id q) = Refl
   adjointUnitaryPreservesWires (X q) = Refl
@@ -146,8 +139,3 @@ mutual
   adjointUnitaryPreservesWires (CSWAP c a b {ab} {ca} {cb}) = Refl
   adjointUnitaryPreservesWires (Controlled cs bs inner) =
     cong (prependControlWiresToInnerWires cs) (adjointUnitaryPreservesWires inner)
-
-public export
-adjointGate : Gate n -> Maybe (Gate n)
-adjointGate (UGate u) = Just (UGate (adjointUnitary u))
-adjointGate (Reset _) = Nothing      -- not unitary

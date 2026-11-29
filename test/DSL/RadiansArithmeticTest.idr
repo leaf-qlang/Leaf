@@ -12,6 +12,10 @@ minusTwoPi = MkRadians (Prelude.negate twoPi)
 zeroRadians : Radians
 zeroRadians = MkRadians 0.0
 
+-- shouldBe compares with ==, which cannot see the sign of zero.
+angleIsNegativeZero : Radians -> Bool
+angleIsNegativeZero (MkRadians angle) = isNegativeZero angle
+
 -- The angles one unit in the last place (ulp) inside the two endpoints. Near
 -- 2π one ulp is 2^-50, about 8.88e-16.
 justAboveMinusTwoPi : Radians
@@ -27,6 +31,17 @@ twoUlpsNearTwoPi = 1.7763568394002505e-15
 export
 runRadiansArithmeticTests : IO Bool
 runRadiansArithmeticTests = runTests $ Test.do
+
+  -- Force a failed native candidate and recover the wrapped sum from the two original operands.
+  test "the arithmetic fallback retains the sum modulo the stored period" $
+    let ticks = angleTicks 4.0 + angleTicks 4.0
+    in reduceArithmeticResult (0.0 / 0.0) ticks `shouldBe` MkRadians (8.0 - fourPi)
+
+  test "negating zero gives 0.0, not -0.0" $
+    angleIsNegativeZero (DSL.Core.negate zeroRadians) `shouldBe` False
+
+  test "importing -0.0 gives 0.0" $
+    map angleIsNegativeZero (radiansFromDouble (-0.0)) `shouldBe` Just False
 
   test "pi plus pi is stored as minus two pi" $
     (DSL.Core.pi + DSL.Core.pi) `shouldBe` minusTwoPi

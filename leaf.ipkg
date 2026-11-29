@@ -67,15 +67,20 @@ modules = Main,
           DSL.Adjoint,
           DSL.AngleConstants,
           DSL.Circuit,
-          DSL.CircuitBuilder,
+          DSL.CircuitFunctionalStyle,
+          DSL.CircuitInverse,
+          DSL.CircuitMonadicStyle,
+          DSL.CircuitRenaming,
+          DSL.CircuitWireLayout,
           DSL.Classical,
           DSL.Control,
           DSL.Core,
           DSL.Examples.Deutsch1,
           DSL.Examples.Deutsch2,
-          DSL.GateHelpers,
+          DSL.GateRenaming,
           DSL.Gates,
-	  DSL.ReduceModulo4Pi
+          DSL.ReduceModulo4Pi,
+          DSL.WireMapping
 
 main = Main
 executable = leaf

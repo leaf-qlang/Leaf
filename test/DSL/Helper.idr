@@ -50,13 +50,13 @@ innerFredkin : UnitaryGate 3
 innerFredkin = CSWAP 0 1 2
 
 public export
-oneWireCircuit : Circuit 1 1
-oneWireCircuit = SingleGate (UGate singleWireGate)
+oneWireCircuit : Circuit [] 1 1 UnitType
+oneWireCircuit = SingleGate singleWireGate
 
 public export
-twoWireCircuit : Circuit 2 2
-twoWireCircuit = SingleGate (UGate innerCnot)
+twoWireCircuit : Circuit [] 2 2 UnitType
+twoWireCircuit = SingleGate innerCnot
 
 public export
-initializeOneWire : Circuit 1 2
+initializeOneWire : Circuit [] 1 2 UnitType
 initializeOneWire = AllocateQubits [Zero]

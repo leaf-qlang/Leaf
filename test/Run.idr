@@ -4,13 +4,20 @@ import Data.String
 import System
 
 import Backend.OpenQasm3SerializerTest
-import DSL.CircuitBuilderCompileTimeTest
 import DSL.CircuitInverseCompileTimeTest
+import DSL.CircuitInverseSupportCompileTimeTest
+import DSL.CircuitInverseSupportTest
+import DSL.CircuitMonadicStyleCompileTimeTest
+import DSL.CircuitRenamingCompileTimeTest
+import DSL.CircuitRenamingTest
 import DSL.GateAndCircuitFunctionsCompileTimeTest
 import DSL.IntrinsicProofsCompileTimeTest
 import DSL.RadiansArithmeticTest
 import DSL.RadiansCompileTimeTest
+import DSL.RadiansTest
 import DSL.ReduceModulo4PiTest
+import DSL.WireProofsCompileTimeTest
+import DSL.WireProofsTest
 import Examples.CompileCodeExamples
 import Examples.CompileCodeExamplesTest
 import Desugarer.DesugaringTest
