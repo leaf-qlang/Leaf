@@ -1,5 +1,10 @@
 module DSL.CircuitInverseSupportCompileTimeTest
 
+-- Compile-time checks for DSL.CircuitInverse: SupportsInverse lists the circuit
+-- forms that inv accepts, invertWithSupport needs evidence for them while the
+-- module type checks, and repetition inherits the support of its body. A broken
+-- check stops the test package from compiling; nothing runs at test time.
+
 import Data.Fin
 import Data.Maybe
 import DSL.CircuitInverse
@@ -39,16 +44,6 @@ unitBindingIsUnsupported supported = absurd (supportedCircuitHasInverse supporte
   Not (SupportsInverse (Sequence {ctx = []} (AllocateQubits {n = 0} [Zero]) (DiscardQubit 0)))
 balancedAllocationAndDiscardAreUnsupported supported = absurd (supportedCircuitHasInverse supported)
 
--- For arbitrary indices, an observed successful inversion rules out different input and output widths.
-0 differentWidthsRuleOutInverse : (circuit : Circuit ctx n m UnitType) -> Not (n = m) ->
-  (candidate : Circuit ctx m n UnitType) -> Not (inv circuit = Just candidate)
-differentWidthsRuleOutInverse circuit different candidate success = different (successfulInversePreservesWidth circuit success)
-
--- The returned inverse can itself be inverted, even when the original normalizes a unit return.
-0 inverseCanBeInvertedAgain : (circuit : Circuit ctx n m UnitType) -> inv circuit = Just result -> IsJust (inv result)
-inverseCanBeInvertedAgain circuit success =
-  supportedCircuitHasInverse (successfulInverseIsSupported circuit success)
-
 -- The result relation fixes sequence order, parallel sides and each gate's adjoint.
 0 nestedInverseShape :
   StructuralInverse (Sequence {ctx = []} (Parallel (SingleGate (S {n = 1} 0)) (SingleGate (T {n = 1} 0)))
@@ -70,19 +65,6 @@ supportedBodySupportsPositivePower count body = powerSupportsInverse (S count)
 zeroAndOneReset :
   (inv (pow 0 (Reset {ctx = []} {n = 1} 0)) = Just EmptyCircuit, inv (pow 1 (Reset {ctx = []} {n = 1} 0)) = Nothing)
 zeroAndOneReset = (Refl, Refl)
-
--- A discard after an unknown circuit blocks inversion, although inv of that circuit does not evaluate.
-0 discardAfterUnknownCircuitHasNoInverse : (circuit : Circuit ctx n (S m) UnitType) ->
-  inv (Sequence circuit (DiscardQubit 0)) = Nothing
-discardAfterUnknownCircuitHasNoInverse circuit =
-  discardingOrBindingPreventsInverse (Sequence circuit (DiscardQubit 0)) (InSecondOfSequence DiscardsWire)
-
--- A measurement bound in the right branch, beside an unknown left branch, blocks inversion.
-0 measurementBesideUnknownBranchHasNoInverse : {leftInput, leftOutput : Nat} ->
-  (left : Circuit ctx leftInput leftOutput UnitType) ->
-  inv (Parallel left (Bind (Measure {n = 1} 0) (SingleGate (X 0)))) = Nothing
-measurementBesideUnknownBranchHasNoInverse left =
-  discardingOrBindingPreventsInverse (Parallel left (Bind (Measure 0) (SingleGate (X 0)))) (InRightBranch BindsResult)
 
 -- invertWithSupport checks support for inversion while this module type checks.
 
@@ -125,3 +107,9 @@ failing "Can't find an implementation for SupportsInverse"
   invertedAroundUnknownOracle : (oracle : Circuit [] 2 2 UnitType) -> Circuit [] 2 2 UnitType
   invertedAroundUnknownOracle oracle =
     invertWithSupport (Sequence (SingleGate (H 0)) (Sequence oracle (SingleGate (H 0))))
+
+-- Positive repetition requires a supported body. A positive power unfolds to a
+-- Sequence, whose only evidence of support carries the evidence for the body.
+0 supportedPositivePowerHasSupportedBody : (count : Nat) -> (body : Circuit ctx n n UnitType) ->
+  SupportsInverse (pow (S count) body) -> SupportsInverse body
+supportedPositivePowerHasSupportedBody count body (InvertSequence bodySupported _) = bodySupported

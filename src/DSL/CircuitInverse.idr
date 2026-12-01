@@ -74,22 +74,6 @@ inverseSuccessImpliesSupport (Reset _) ItIsJust impossible
 inverseSuccessImpliesSupport (Bind _ _) ItIsJust impossible
 inverseSuccessImpliesSupport (Return _) _ = InvertUnitReturn
 
-0 supportedCircuitPreservesWidth : {circuit : Circuit ctx n m UnitType} -> SupportsInverse circuit -> n = m
-supportedCircuitPreservesWidth InvertEmptyCircuit = Refl
-supportedCircuitPreservesWidth InvertSingleGate = Refl
-supportedCircuitPreservesWidth (InvertSequence first second) =
-  trans (supportedCircuitPreservesWidth first) (supportedCircuitPreservesWidth second)
-supportedCircuitPreservesWidth (InvertParallel left right) =
-  cong2 (+) (supportedCircuitPreservesWidth left) (supportedCircuitPreservesWidth right)
-supportedCircuitPreservesWidth InvertEmptyAllocation = sym (plusZeroRightNeutral _)
-supportedCircuitPreservesWidth InvertUnitReturn = Refl
-
-export
-0 successfulInversePreservesWidth : (circuit : Circuit ctx n m UnitType) ->
-  inv circuit = Just inverse -> n = m
-successfulInversePreservesWidth circuit success =
-  supportedCircuitPreservesWidth (inverseSuccessImpliesSupport circuit (replace {p = IsJust} (sym success) ItIsJust))
-
 ||| The structural result of inversion, including the two forms that normalize to the empty circuit.
 public export
 data StructuralInverse : Circuit ctx n m UnitType -> Circuit ctx m n UnitType -> Type where
@@ -145,10 +129,6 @@ inverseResultIsSupported (EmptyAllocationInvertsToEmpty {n}) = emptyAtEqualWidth
 inverseResultIsSupported UnitReturnInvertsToEmpty = InvertEmptyCircuit
 
 export
-0 successfulInverseIsSupported : (circuit : Circuit ctx n m UnitType) -> inv circuit = Just result -> SupportsInverse result
-successfulInverseIsSupported circuit success = inverseResultIsSupported (successfulInverseHasStructure circuit success)
-
-export
 0 powerSupportsInverse : (count : Nat) -> SupportsInverse circuit -> SupportsInverse (pow count circuit)
 powerSupportsInverse Z supported = InvertEmptyCircuit
 powerSupportsInverse (S count) supported = InvertSequence supported (powerSupportsInverse count supported)
@@ -191,37 +171,3 @@ renamingCommutesWithInverse rename (DiscardQubit _) = Refl
 renamingCommutesWithInverse rename (Reset _) = Refl
 renamingCommutesWithInverse rename (Bind _ _) = Refl
 renamingCommutesWithInverse rename (Return _) = Refl
-
-||| The circuit discards a wire or binds a result somewhere, at any depth. A
-||| measurement has a result, so the type of a circuit without a result admits
-||| a measurement only inside a Bind.
-public export
-data DiscardsOrBinds : Circuit ctx n m t -> Type where
-  DiscardsWire : DiscardsOrBinds (DiscardQubit q)
-  BindsResult : DiscardsOrBinds (Bind value body)
-  InFirstOfSequence : DiscardsOrBinds first -> DiscardsOrBinds (Sequence first second)
-  InSecondOfSequence : DiscardsOrBinds second -> DiscardsOrBinds (Sequence first second)
-  InLeftBranch : DiscardsOrBinds left -> DiscardsOrBinds (Parallel left right)
-  InRightBranch : DiscardsOrBinds right -> DiscardsOrBinds (Parallel left right)
-
--- A failure of the second recursive inversion makes the combination fail too.
-0 failedSecondInverseFails : (combine : a -> b -> c) -> (first : Maybe a) ->
-  (do x <- first; y <- the (Maybe b) Nothing; pure (combine x y)) = Nothing
-failedSecondInverseFails combine Nothing = Refl
-failedSecondInverseFails combine (Just _) = Refl
-
-||| A circuit that discards a wire or binds a result anywhere has no inverse.
-||| This covers every measurement, since a measurement occurs only inside a Bind.
-export
-0 discardingOrBindingPreventsInverse : (circuit : Circuit ctx n m UnitType) ->
-  DiscardsOrBinds circuit -> inv circuit = Nothing
-discardingOrBindingPreventsInverse _ DiscardsWire = Refl
-discardingOrBindingPreventsInverse _ BindsResult = Refl
-discardingOrBindingPreventsInverse _ (InFirstOfSequence {first} found) =
-  rewrite discardingOrBindingPreventsInverse first found in Refl
-discardingOrBindingPreventsInverse _ (InSecondOfSequence {first, second} found) =
-  rewrite discardingOrBindingPreventsInverse second found in failedSecondInverseFails (flip Sequence) (inv first)
-discardingOrBindingPreventsInverse _ (InLeftBranch {left} found) =
-  rewrite discardingOrBindingPreventsInverse left found in Refl
-discardingOrBindingPreventsInverse _ (InRightBranch {left, right} found) =
-  rewrite discardingOrBindingPreventsInverse right found in failedSecondInverseFails Parallel (inv left)

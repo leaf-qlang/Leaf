@@ -178,7 +178,8 @@ export
 0 inverseRestoresLayout : (circuit : Circuit ctx n m UnitType) -> inv circuit = Just inverse ->
   (layout : Vect n (Maybe label)) -> wireLayoutAfter inverse (wireLayoutAfter circuit layout) = layout
 inverseRestoresLayout circuit success layout =
-  transitivelyEqual (supportedCircuitKeepsLayout (successfulInverseIsSupported circuit success) (wireLayoutAfter circuit layout))
+  transitivelyEqual (supportedCircuitKeepsLayout (inverseResultIsSupported (successfulInverseHasStructure circuit success))
+                                                 (wireLayoutAfter circuit layout))
         (supportedCircuitKeepsLayout (inverseSuccessImpliesSupport circuit (replace {p = IsJust} (sym success) ItIsJust)) layout)
 
 --------------------------------------------------------------------------------

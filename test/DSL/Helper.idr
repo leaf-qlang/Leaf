@@ -1,5 +1,8 @@
 module DSL.Helper
 
+-- Shared proofs and fixtures for the compile-time tests in test/DSL. Nothing here
+-- is run; a broken fixture stops the test package from compiling.
+
 import Data.Fin
 import Data.Vect
 import DSL.Circuit

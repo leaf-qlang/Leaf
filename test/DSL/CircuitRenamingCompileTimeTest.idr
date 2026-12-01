@@ -1,5 +1,11 @@
 module DSL.CircuitRenamingCompileTimeTest
 
+-- Compile-time checks for DSL.CircuitRenaming and DSL.Classical: a bound variable
+-- keeps its position under context extension, renaming and weakening leave the
+-- circuit's own bindings in place, and a context extension is fixed by its two
+-- contexts. A broken check stops the test package from compiling; nothing runs at
+-- test time.
+
 import Data.Fin
 import Data.Vect
 import DSL.CircuitMonadicStyle
@@ -53,8 +59,9 @@ reuseClosedCircuitAfterBinding = do
   weakenCircuit (ExtendedByOneMoreVariable ExtendedByNothing) allocateAndFlip
   Return saved
 
--- A local closed block cannot use the enclosing measurement's handle, even
--- when its own measurement has the same result type and context depth.
+-- Rejects a local closed block that uses the enclosing measurement's handle, even
+-- when its own measurement has the same result type and context depth. The accepted
+-- counterpart is outerMeasurementKeepsItsBinding below.
 failing "ContextExtension"
   capturedByIndependentMeasurement : (outerWire, innerWire : Fin n) -> Circuit [] n n BitType
   capturedByIndependentMeasurement outerWire innerWire = do
@@ -72,10 +79,10 @@ failing "ContextExtension"
     Bind (Measure outerWire) (Bind (Measure innerWire) (Return (There Here)))
 outerMeasurementKeepsItsBinding outerWire innerWire = Refl
 
--- Identity renaming and empty weakening both recover an arbitrary circuit, including its result.
-0 circuitIdentityLaws : (circuit : Circuit ctx n m resultType) ->
-  (renameCircuitVariables Prelude.id circuit = circuit, weakenCircuit ExtendedByNothing circuit = circuit)
-circuitIdentityLaws circuit = (renameCircuitIdentity circuit, weakenCircuitIdentity circuit)
+-- Identity renaming recovers an arbitrary circuit, including its result.
+0 identityRenamingRecoversCircuit : (circuit : Circuit ctx n m resultType) ->
+  renameCircuitVariables Prelude.id circuit = circuit
+identityRenamingRecoversCircuit circuit = renameCircuitIdentity circuit
 
 -- Composing two arbitrary renamings before traversing the circuit agrees with traversing it twice.
 0 successiveRenamings : (first : VariableRenaming a b) -> (second : VariableRenaming b c) ->
@@ -83,8 +90,18 @@ circuitIdentityLaws circuit = (renameCircuitIdentity circuit, weakenCircuitIdent
   renameCircuitVariables second (renameCircuitVariables first circuit) = renameCircuitVariables (second . first) circuit
 successiveRenamings first second circuit = sym (renameCircuitComposition first second circuit)
 
--- Combining extension proofs before weakening agrees with applying the two extensions in turn.
-0 successiveWeakenings : (first : ContextExtension a b) -> (second : ContextExtension b c) ->
-  (circuit : Circuit a n m resultType) ->
-  weakenCircuit second (weakenCircuit first circuit) = weakenCircuit (composeContextExtensions first second) circuit
-successiveWeakenings first second circuit = sym (weakenCircuitComposition first second circuit)
+-- The two contexts determine the extension, so automatic search cannot pick a
+-- wrong one. Only one value fits these contexts, even though BitType repeats.
+0 onlyExtensionBetweenContexts : (extension : ContextExtension [BitType] [BitType, BitType]) ->
+  extension = ExtendedByOneMoreVariable ExtendedByNothing
+onlyExtensionBetweenContexts (ExtendedByOneMoreVariable ExtendedByNothing) = Refl
+
+-- Rejects an extension with more layers than the two contexts differ in length. Its
+-- counterpart is onlyExtensionBetweenContexts.
+failing "Mismatch between"
+  extensionWithTooManyLayers : ContextExtension [BitType] [UnitType, BitType]
+  extensionWithTooManyLayers = ExtendedByOneMoreVariable (ExtendedByOneMoreVariable ExtendedByNothing)
+
+-- An empty extension leaves every variable where it is, by evaluation alone.
+emptyExtensionKeepsVariable : (variable : Elem t ctx) -> variableInExtendedContext ExtendedByNothing variable = variable
+emptyExtensionKeepsVariable variable = Refl

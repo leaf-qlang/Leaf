@@ -4,21 +4,20 @@ import Data.String
 import System
 
 import Backend.OpenQasm3SerializerTest
-import DSL.CircuitInverseCompileTimeTest
+import DSL.AdjointCompileTimeTest
+import DSL.CircuitCompileTimeTest
+import DSL.CircuitFunctionalStyleCompileTimeTest
 import DSL.CircuitInverseSupportCompileTimeTest
-import DSL.CircuitInverseSupportTest
 import DSL.CircuitMonadicStyleCompileTimeTest
 import DSL.CircuitRenamingCompileTimeTest
-import DSL.CircuitRenamingTest
-import DSL.GateAndCircuitFunctionsCompileTimeTest
+import DSL.CircuitWireLayoutCompileTimeTest
+import DSL.ControlCompileTimeTest
+import DSL.GateRenamingCompileTimeTest
 import DSL.GatesCompileTimeTest
-import DSL.IntrinsicProofsCompileTimeTest
-import DSL.RadiansArithmeticTest
 import DSL.RadiansCompileTimeTest
 import DSL.RadiansTest
 import DSL.ReduceModulo4PiTest
-import DSL.WireProofsCompileTimeTest
-import DSL.WireProofsTest
+import DSL.WireMappingCompileTimeTest
 import Examples.CompileCodeExamples
 import Examples.CompileCodeExamplesTest
 import Desugarer.DesugaringTest
@@ -46,7 +45,7 @@ suites =
   , ("Lexer.UnicodeNormalizationTest", runUnicodeNormalizationTests)
   , ("Backend.OpenQasm3SerializerTest", runSerializerTests)
   , ("DSL.ReduceModulo4PiTest", runReduceModulo4PiTests)
-  , ("DSL.RadiansArithmeticTest", runRadiansArithmeticTests)
+  , ("DSL.RadiansTest", runRadiansTests)
   , ("Parser.ExpressionParseTest", runExpressionParseTests)
   , ("Utils.ASTDebugPrinterTest", runASTDebugPrinterTests)
   , ("Utils.ASTPrettyPrinterTest", runASTPrettyPrinterTests)

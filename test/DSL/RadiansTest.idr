@@ -1,23 +1,25 @@
 module DSL.RadiansTest
 
--- Compile-time checks of facts that the Radians type in DSL.Core already
--- enforces, so no proof in src/DSL states them. A broken check stops the test
--- package from compiling; nothing runs at test time.
+-- Run-time checks for Radians: the facts that Idris does not evaluate while a
+-- module type checks, namely the sign of -0.0 and the fallback of the arithmetic.
+-- Facts that Idris does evaluate are checked in DSL.RadiansCompileTimeTest.
 
 import DSL.Core
+import TestFramework
 
 %default total
 
-angleOf : Radians -> Double
-angleOf (MkRadians angle) = angle
+-- shouldBe compares with ==, which cannot see the sign of zero.
+angleIsNegativeZero : Radians -> Bool
+angleIsNegativeZero (MkRadians angle) = isNegativeZero angle
 
--- Every Radians value carries the range proof of its angle, so code that
--- unpacks one, such as the Radians arithmetic, needs no further range check.
-0 everyAngleIsInRange : (value : Radians) -> So (inBounds (angleOf value))
-everyAngleIsInRange (MkRadians angle {prf}) = prf
+export
+runRadiansTests : IO Bool
+runRadiansTests = runTests $ Test.do
+  -- Force a failed native candidate and recover the wrapped sum from the two original operands.
+  test "the arithmetic fallback retains the sum modulo the stored period" $
+    let ticks = angleTicks 4.0 + angleTicks 4.0
+    in reduceArithmeticResult (0.0 / 0.0) ticks `shouldBe` MkRadians (8.0 - fourPi)
 
--- A Radians value is determined by its angle: the range proof has a single
--- constructor, so two proofs for the same angle give the same value.
-0 rangeProofsForTheSameAngleAgree : (first, second : So (inBounds 0.25)) ->
-  MkRadians 0.25 {prf = first} = MkRadians 0.25 {prf = second}
-rangeProofsForTheSameAngleAgree Oh Oh = Refl
+  test "importing -0.0 gives 0.0" $
+    map angleIsNegativeZero (radiansFromDouble (-0.0)) `shouldBe` Just False

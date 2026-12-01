@@ -33,22 +33,6 @@ contextExtensionDepth : ContextExtension original extended -> Nat
 contextExtensionDepth ExtendedByNothing = 0
 contextExtensionDepth (ExtendedByOneMoreVariable extension) = S (contextExtensionDepth extension)
 
-public export
-composeContextExtensions : ContextExtension original middle -> ContextExtension middle extended ->
-                           ContextExtension original extended
-composeContextExtensions earlier ExtendedByNothing = earlier
-composeContextExtensions earlier (ExtendedByOneMoreVariable later) =
-  ExtendedByOneMoreVariable (composeContextExtensions earlier later)
-
-export
-0 variableExtensionRespectsComposition : (earlier : ContextExtension original middle) ->
-  (later : ContextExtension middle extended) -> (variable : Elem t original) ->
-  variableInExtendedContext (composeContextExtensions earlier later) variable =
-    variableInExtendedContext later (variableInExtendedContext earlier variable)
-variableExtensionRespectsComposition earlier ExtendedByNothing variable = Refl
-variableExtensionRespectsComposition earlier (ExtendedByOneMoreVariable later) variable =
-  cong There (variableExtensionRespectsComposition earlier later variable)
-
 export
 0 variableExtensionIsInjective : (extension : ContextExtension original extended) ->
   (left, right : Elem t original) ->

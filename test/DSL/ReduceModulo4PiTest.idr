@@ -1,6 +1,10 @@
 module DSL.ReduceModulo4PiTest
 
-import Data.Maybe
+-- Run-time checks for the reduction of angles modulo 4π. Idris does not evaluate
+-- the floating-point and fixed-point reductions while a module type checks, so
+-- their results are compared at run time. Compile-time facts about Radians are
+-- in DSL.RadiansCompileTimeTest.
+
 import DSL.AngleConstants
 import DSL.Core
 import DSL.ReduceModulo4Pi
@@ -10,12 +14,6 @@ import TestFramework
 
 offset : Double
 offset = 1.0e-9
-
--- The reduction of an arbitrary finite binary64 input is in range: the reduced
--- angle is a BoundedRemainder, whose type carries the range bound.
-0 allFiniteInputsHaveABoundedReduction : (angle : Double) -> (finite : So (isFiniteAngle angle)) ->
-  So (inBounds (reduceFiniteAngle angle finite).fst)
-allFiniteInputsHaveABoundedReduction angle finite = (reduceFiniteAngle angle finite).snd
 
 export
 runReduceModulo4PiTests : IO Bool
@@ -31,9 +29,6 @@ runReduceModulo4PiTests = runTests $ Test.do
     ((referenceSignedRemainder (-1.0e-320) Oh).fst, (referenceSignedRemainder twoPi Oh).fst)
       `shouldBe` (-1.0e-320, negate twoPi)
 
-  -- Nonfinite inputs still have no Radians representation.
-  test "angle import rejects both infinities and NaN" $
-    map (isNothing . radiansFromDouble) [1.0 / 0.0, -1.0 / 0.0, 0.0 / 0.0] `shouldBe` [True, True, True]
   test "angles inside the signed range keep their value" $
     map reduceIntoSignedTwoPiRange [negate twoPi, -6.0, negate pi, 0.0, pi, 6.0]
       `shouldBe` [negate twoPi, -6.0, negate pi, 0.0, pi, 6.0]

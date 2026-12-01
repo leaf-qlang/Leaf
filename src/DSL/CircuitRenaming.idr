@@ -130,15 +130,3 @@ export
   (second : VariableRenaming middle target) -> (circuit : Circuit source n m t) ->
   renameCircuitVariables (second . first) circuit = renameCircuitVariables second (renameCircuitVariables first circuit)
 renameCircuitComposition first second = renameCircuitInTwoSteps first second (second . first) (\v => Refl)
-
-export
-0 weakenCircuitIdentity : (circuit : Circuit ctx n m t) -> weakenCircuit ExtendedByNothing circuit = circuit
-weakenCircuitIdentity = renamingThatFixesVariablesFixesCircuit (variableInExtendedContext ExtendedByNothing) (\v => Refl)
-
-export
-0 weakenCircuitComposition : (first : ContextExtension source middle) ->
-  (second : ContextExtension middle target) -> (circuit : Circuit source n m t) ->
-  weakenCircuit (composeContextExtensions first second) circuit = weakenCircuit second (weakenCircuit first circuit)
-weakenCircuitComposition first second =
-  renameCircuitInTwoSteps (variableInExtendedContext first) (variableInExtendedContext second)
-    (variableInExtendedContext (composeContextExtensions first second)) (variableExtensionRespectsComposition first second)

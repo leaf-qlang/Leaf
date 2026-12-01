@@ -77,12 +77,14 @@ mutual
           -> {auto 0 cb  : Not (c = b)}
           -> UnitaryGate n
 
-    -- Generic controlled wrapper
+    -- Generic controlled wrapper, with at least one control, so that a gate
+    -- without controls has a single form: the gate itself.
     Controlled :
       {k : Nat} ->
       (cs : Vect k (Fin n)) ->           -- control wires
       (bs : Vect k QState) ->            -- control wires polarities: 0, 1, +, -, +i, -i
       (inner : UnitaryGate n) ->         -- original gate
+      {auto 0 hasControls : IsSucc k} ->
       {auto 0 distinct : AllDistinct cs} ->
       {auto 0 disjoint : Disjoint cs (snd (wiresUnitary inner))} ->
       UnitaryGate n
@@ -161,17 +163,18 @@ public export
 data ControlView : UnitaryGate n -> Type where
   IsControlled : {controlCount : Nat} -> (controls : Vect controlCount (Fin n)) ->
                  (states : Vect controlCount QState) -> (inner : UnitaryGate n) ->
+                 {0 hasControls : IsSucc controlCount} ->
                  {0 distinct : AllDistinct controls} ->
                  {0 disjoint : Disjoint controls (snd (wiresUnitary inner))} ->
-                 ControlView (Controlled controls states inner {distinct} {disjoint})
+                 ControlView (Controlled controls states inner {hasControls} {distinct} {disjoint})
   IsPrimitive : (0 notControlled : So (not (isControlledGate gate))) ->
                 (0 primitiveIsFlat : ControlLayersAreFlat gate) ->
                 ControlView gate
 
 public export
 controlView : (gate : UnitaryGate n) -> ControlView gate
-controlView (Controlled controls states inner {distinct} {disjoint}) =
-  IsControlled controls states inner {distinct} {disjoint}
+controlView (Controlled controls states inner {hasControls} {distinct} {disjoint}) =
+  IsControlled controls states inner {hasControls} {distinct} {disjoint}
 controlView (Id _)             = IsPrimitive Oh ()
 controlView (X _)              = IsPrimitive Oh ()
 controlView (Y _)              = IsPrimitive Oh ()
@@ -226,19 +229,25 @@ controlView (CSWAP _ _ _)      = IsPrimitive Oh ()
 -- Controlled pattern and split on the gate, and the primitive case would again
 -- not reduce on a gate variable.
 
+||| Appending more controls to a list that has at least one keeps it non-empty.
+export
+0 appendingKeepsControlsNonEmpty : IsSucc k -> IsSucc (k + j)
+appendingKeepsControlsNonEmpty ItIsSucc = ItIsSucc
+
 ||| Move the controls of every nested layer below `outer` into one layer. Each
 ||| step separates the existing disjointness evidence and keeps the states in
 ||| the same order as the wires.
 public export
 gatherControlLayers : {k : Nat} -> (outer : Vect k (Fin n)) -> Vect k QState ->
-  (gate : UnitaryGate n) -> (0 distinct : AllDistinct outer) ->
+  (gate : UnitaryGate n) -> (0 hasControls : IsSucc k) -> (0 distinct : AllDistinct outer) ->
   (0 disjoint : Disjoint outer (snd (wiresUnitary gate))) -> UnitaryGate n
-gatherControlLayers outer outerStates gate distinct disjoint with (controlView gate)
-  gatherControlLayers outer outerStates gate distinct disjoint | IsPrimitive _ _ =
-    Controlled outer outerStates gate {distinct} {disjoint}
-  gatherControlLayers outer outerStates _ outerDistinct outerDisjoint
+gatherControlLayers outer outerStates gate hasControls distinct disjoint with (controlView gate)
+  gatherControlLayers outer outerStates gate hasControls distinct disjoint | IsPrimitive _ _ =
+    Controlled outer outerStates gate {hasControls} {distinct} {disjoint}
+  gatherControlLayers outer outerStates _ outerHasControls outerDistinct outerDisjoint
     | IsControlled more moreStates gate {distinct = moreDistinct} {disjoint = moreDisjoint} =
       gatherControlLayers (outer ++ more) (outerStates ++ moreStates) gate
+        (appendingKeepsControlsNonEmpty outerHasControls)
         (allDistinctAppend outerDistinct moreDistinct (fst (splitDisjointOnAppend more outerDisjoint)))
         (snd (splitDisjointOnAppend more outerDisjoint) ++ moreDisjoint)
 
@@ -247,8 +256,8 @@ public export
 flattenUnitaryControls : UnitaryGate n -> UnitaryGate n
 flattenUnitaryControls gate with (controlView gate)
   flattenUnitaryControls gate | IsPrimitive _ _ = gate
-  flattenUnitaryControls _ | IsControlled controls states inner {distinct} {disjoint} =
-    gatherControlLayers controls states inner distinct disjoint
+  flattenUnitaryControls _ | IsControlled controls states inner {hasControls} {distinct} {disjoint} =
+    gatherControlLayers controls states inner hasControls distinct disjoint
 
 0 consPreservesEquality : {0 first : a} -> {rest : Vect n a} -> {other : Vect m a} ->
   rest ~=~ other -> first :: rest ~=~ first :: other
@@ -274,14 +283,15 @@ prependingControlsTwice outer more (count ** wires) = wireListsEqual (appendIsAs
 ||| then the nested controls, then the primitive gate's operands.
 export
 0 gatheringControlsPreservesWires : {k : Nat} -> (outer : Vect k (Fin n)) -> (states : Vect k QState) ->
-  (gate : UnitaryGate n) -> (0 distinct : AllDistinct outer) -> (0 disjoint : Disjoint outer (snd (wiresUnitary gate))) ->
-  wiresUnitary (gatherControlLayers outer states gate distinct disjoint) =
+  (gate : UnitaryGate n) -> (0 hasControls : IsSucc k) -> (0 distinct : AllDistinct outer) ->
+  (0 disjoint : Disjoint outer (snd (wiresUnitary gate))) ->
+  wiresUnitary (gatherControlLayers outer states gate hasControls distinct disjoint) =
     prependControlWiresToInnerWires outer (wiresUnitary gate)
-gatheringControlsPreservesWires outer states gate distinct disjoint with (controlView gate)
-  gatheringControlsPreservesWires outer states gate distinct disjoint | IsPrimitive _ _ = Refl
-  gatheringControlsPreservesWires outer states _ outerDistinct outerDisjoint
+gatheringControlsPreservesWires outer states gate hasControls distinct disjoint with (controlView gate)
+  gatheringControlsPreservesWires outer states gate hasControls distinct disjoint | IsPrimitive _ _ = Refl
+  gatheringControlsPreservesWires outer states _ outerHasControls outerDistinct outerDisjoint
     | IsControlled more moreStates gate {distinct = moreDistinct} {disjoint = moreDisjoint} =
-      trans (gatheringControlsPreservesWires (outer ++ more) (states ++ moreStates) gate _ _)
+      trans (gatheringControlsPreservesWires (outer ++ more) (states ++ moreStates) gate _ _ _)
             (prependingControlsTwice outer more (wiresUnitary gate))
 
 ||| Flattening changes how controls are grouped, never which wires a gate uses.
@@ -289,22 +299,23 @@ export
 0 flatteningControlsPreservesWires : (gate : UnitaryGate n) -> wiresUnitary (flattenUnitaryControls gate) = wiresUnitary gate
 flatteningControlsPreservesWires gate with (controlView gate)
   flatteningControlsPreservesWires gate | IsPrimitive _ _ = Refl
-  flatteningControlsPreservesWires _ | IsControlled controls states inner {distinct} {disjoint} =
-    gatheringControlsPreservesWires controls states inner distinct disjoint
+  flatteningControlsPreservesWires _ | IsControlled controls states inner {hasControls} {distinct} {disjoint} =
+    gatheringControlsPreservesWires controls states inner hasControls distinct disjoint
 
 export
 0 gatheredControlsAreFlat : {k : Nat} -> (outer : Vect k (Fin n)) -> (states : Vect k QState) ->
-  (gate : UnitaryGate n) -> (0 distinct : AllDistinct outer) -> (0 disjoint : Disjoint outer (snd (wiresUnitary gate))) ->
-  ControlLayersAreFlat (gatherControlLayers outer states gate distinct disjoint)
-gatheredControlsAreFlat outer states gate distinct disjoint with (controlView gate)
-  gatheredControlsAreFlat outer states gate distinct disjoint | IsPrimitive notControlled _ = notControlled
-  gatheredControlsAreFlat outer states _ _ _ | IsControlled more moreStates gate =
-    gatheredControlsAreFlat (outer ++ more) (states ++ moreStates) gate _ _
+  (gate : UnitaryGate n) -> (0 hasControls : IsSucc k) -> (0 distinct : AllDistinct outer) ->
+  (0 disjoint : Disjoint outer (snd (wiresUnitary gate))) ->
+  ControlLayersAreFlat (gatherControlLayers outer states gate hasControls distinct disjoint)
+gatheredControlsAreFlat outer states gate hasControls distinct disjoint with (controlView gate)
+  gatheredControlsAreFlat outer states gate hasControls distinct disjoint | IsPrimitive notControlled _ = notControlled
+  gatheredControlsAreFlat outer states _ _ _ _ | IsControlled more moreStates gate =
+    gatheredControlsAreFlat (outer ++ more) (states ++ moreStates) gate _ _ _
 
 ||| Flattening leaves at most one layer of controls.
 export
 0 flattenedControlsAreFlat : (gate : UnitaryGate n) -> ControlLayersAreFlat (flattenUnitaryControls gate)
 flattenedControlsAreFlat gate with (controlView gate)
   flattenedControlsAreFlat gate | IsPrimitive _ primitiveIsFlat = primitiveIsFlat
-  flattenedControlsAreFlat _ | IsControlled controls states inner {distinct} {disjoint} =
-    gatheredControlsAreFlat controls states inner distinct disjoint
+  flattenedControlsAreFlat _ | IsControlled controls states inner {hasControls} {distinct} {disjoint} =
+    gatheredControlsAreFlat controls states inner hasControls distinct disjoint

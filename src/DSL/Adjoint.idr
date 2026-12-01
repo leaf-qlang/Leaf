@@ -87,8 +87,9 @@ mutual
   adjointUnitary (CSWAP c a b {ab} {ca} {cb}) =
     CSWAP c a b {ab = ab} {ca = ca} {cb = cb}
 
-  adjointUnitary (Controlled cs bs inner {distinct} {disjoint}) =
+  adjointUnitary (Controlled cs bs inner {hasControls} {distinct} {disjoint}) =
     Controlled cs bs (adjointUnitary inner)
+      {hasControls = hasControls}
       {distinct = distinct}
       {disjoint = rewrite adjointUnitaryPreservesWires inner in disjoint}
 

@@ -17,8 +17,8 @@ runSerializerTests = runTests $ Test.do
   test "an uncontrolled gate keeps its register name" $
     unitaryToOpenQasm3 "register" (H {n = 1} 0) `shouldBe` "h register[0];"
 
-  test "a wrapper without controls emits the inner gate" $
-    unitaryToOpenQasm3 "q" (Controlled {n = 1} [] [] (H 0)) `shouldBe` "h q[0];"
+  test "an uncontrolled rotation keeps its angle and register name" $
+    unitaryToOpenQasm3 "q" (RX {n = 1} (MkRadians 0.25) 0) `shouldBe` "rx(0.25) q[0];"
 
   test "a zero control uses negctrl" $
     unitaryToOpenQasm3 "q" (Controlled {n = 2} [0] [Zero] (X 1)) `shouldBe`

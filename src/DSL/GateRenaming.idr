@@ -91,9 +91,10 @@ renameGateWithOperands rename (CCX c1 c2 t {d12} {d1t} {d2t}) =
 renameGateWithOperands rename (CSWAP c a b {ab} {ca} {cb}) =
   Element (CSWAP (rename c) (rename a) (rename b)
            {ab = ab . injective} {ca = ca . injective} {cb = cb . injective}) Refl
-renameGateWithOperands rename (Controlled {k} controls states inner {distinct} {disjoint}) =
+renameGateWithOperands rename (Controlled {k} controls states inner {hasControls} {distinct} {disjoint}) =
   let Element renamed sameOperands = renameGateWithOperands rename inner
   in Element (Controlled (map rename controls) states renamed
+               {hasControls}
                {distinct = mapPreservesAllDistinct rename distinct}
                {disjoint = rewrite sameOperands in mapPreservesDisjoint rename disjoint})
        (trans (cong (prependControlWiresToInnerWires (map rename controls)) sameOperands)

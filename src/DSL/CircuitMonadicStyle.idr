@@ -93,16 +93,16 @@ sxDag : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ctx 
 sxDag q = SingleGate (SXDG q)
 
 public export
-rotX : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> (q : Fin n) -> Circuit ctx n n UnitType
-rotX angle q = SingleGate (RX angle q)
+rx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> (q : Fin n) -> Circuit ctx n n UnitType
+rx angle q = SingleGate (RX angle q)
 
 public export
-rotY : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> (q : Fin n) -> Circuit ctx n n UnitType
-rotY angle q = SingleGate (RY angle q)
+ry : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> (q : Fin n) -> Circuit ctx n n UnitType
+ry angle q = SingleGate (RY angle q)
 
 public export
-rotZ : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> (q : Fin n) -> Circuit ctx n n UnitType
-rotZ angle q = SingleGate (RZ angle q)
+rz : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> (q : Fin n) -> Circuit ctx n n UnitType
+rz angle q = SingleGate (RZ angle q)
 
 public export
 u : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> Radians -> Radians -> (q : Fin n) -> Circuit ctx n n UnitType
@@ -199,16 +199,16 @@ ctrlSXDag : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto
 ctrlSXDag c t = SingleGate (CSXDG c t)
 
 public export
-ctrlRX : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
-ctrlRX angle c t = SingleGate (CRX angle c t)
+ctrlRx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
+ctrlRx angle c t = SingleGate (CRX angle c t)
 
 public export
-ctrlRY : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
-ctrlRY angle c t = SingleGate (CRY angle c t)
+ctrlRy : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
+ctrlRy angle c t = SingleGate (CRY angle c t)
 
 public export
-ctrlRZ : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
-ctrlRZ angle c t = SingleGate (CRZ angle c t)
+ctrlRz : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
+ctrlRz angle c t = SingleGate (CRZ angle c t)
 
 public export
 ctrlU1 : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
@@ -261,8 +261,9 @@ ctrl : {0 ctx : ClassicalContext} ->
        (cs : Vect k (Fin n)) ->           -- control wires
        (bs : Vect k QState) ->            -- required qubits states
        (inner : UnitaryGate n) ->         -- gate to be controlled
+       {auto 0 hasControls : IsSucc k} ->
        {auto 0 distinct : AllDistinct cs} ->
        {auto 0 disjoint : Disjoint cs (snd (wiresUnitary inner))} ->
        Circuit ctx n n UnitType
-ctrl cs bs inner {distinct} {disjoint} =
-  SingleGate (Controlled cs bs inner {distinct = distinct} {disjoint = disjoint})
+ctrl cs bs inner {hasControls} {distinct} {disjoint} =
+  SingleGate (Controlled cs bs inner {hasControls = hasControls} {distinct = distinct} {disjoint = disjoint})

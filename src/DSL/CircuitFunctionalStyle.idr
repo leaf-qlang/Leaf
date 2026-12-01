@@ -112,34 +112,34 @@ sxDag q circ = Sequence circ (SingleGate (SXDG q))
 
 -- Rotation gates
 public export
-rotX : {0 ctx : ClassicalContext} ->
-       {0 inputWidth : Nat} ->
-       {0 outputWidth : Nat} ->
-       Radians ->
-       (q : Fin outputWidth) ->
-       Circuit ctx inputWidth outputWidth UnitType ->
-       Circuit ctx inputWidth outputWidth UnitType
-rotX angle q circ = Sequence circ (SingleGate (RX angle q))
+rx : {0 ctx : ClassicalContext} ->
+     {0 inputWidth : Nat} ->
+     {0 outputWidth : Nat} ->
+     Radians ->
+     (q : Fin outputWidth) ->
+     Circuit ctx inputWidth outputWidth UnitType ->
+     Circuit ctx inputWidth outputWidth UnitType
+rx angle q circ = Sequence circ (SingleGate (RX angle q))
 
 public export
-rotY : {0 ctx : ClassicalContext} ->
-       {0 inputWidth : Nat} ->
-       {0 outputWidth : Nat} ->
-       Radians ->
-       (q : Fin outputWidth) ->
-       Circuit ctx inputWidth outputWidth UnitType ->
-       Circuit ctx inputWidth outputWidth UnitType
-rotY angle q circ = Sequence circ (SingleGate (RY angle q))
+ry : {0 ctx : ClassicalContext} ->
+     {0 inputWidth : Nat} ->
+     {0 outputWidth : Nat} ->
+     Radians ->
+     (q : Fin outputWidth) ->
+     Circuit ctx inputWidth outputWidth UnitType ->
+     Circuit ctx inputWidth outputWidth UnitType
+ry angle q circ = Sequence circ (SingleGate (RY angle q))
 
 public export
-rotZ : {0 ctx : ClassicalContext} ->
-       {0 inputWidth : Nat} ->
-       {0 outputWidth : Nat} ->
-       Radians ->
-       (q : Fin outputWidth) ->
-       Circuit ctx inputWidth outputWidth UnitType ->
-       Circuit ctx inputWidth outputWidth UnitType
-rotZ angle q circ = Sequence circ (SingleGate (RZ angle q))
+rz : {0 ctx : ClassicalContext} ->
+     {0 inputWidth : Nat} ->
+     {0 outputWidth : Nat} ->
+     Radians ->
+     (q : Fin outputWidth) ->
+     Circuit ctx inputWidth outputWidth UnitType ->
+     Circuit ctx inputWidth outputWidth UnitType
+rz angle q circ = Sequence circ (SingleGate (RZ angle q))
 
 
 -- U-family gates
@@ -375,7 +375,7 @@ ctrlSXDag c t circ = Sequence circ (SingleGate (CSXDG c t))
 
 -- ctrl rotation gates
 public export
-ctrlRX : {0 ctx : ClassicalContext} ->
+ctrlRx : {0 ctx : ClassicalContext} ->
          {0 inputWidth : Nat} ->
          {0 outputWidth : Nat} ->
          Radians ->
@@ -383,10 +383,10 @@ ctrlRX : {0 ctx : ClassicalContext} ->
          {auto 0 neq : Not (c = t)} ->
          Circuit ctx inputWidth outputWidth UnitType ->
          Circuit ctx inputWidth outputWidth UnitType
-ctrlRX angle c t circ = Sequence circ (SingleGate (CRX angle c t))
+ctrlRx angle c t circ = Sequence circ (SingleGate (CRX angle c t))
 
 public export
-ctrlRY : {0 ctx : ClassicalContext} ->
+ctrlRy : {0 ctx : ClassicalContext} ->
          {0 inputWidth : Nat} ->
          {0 outputWidth : Nat} ->
          Radians ->
@@ -394,10 +394,10 @@ ctrlRY : {0 ctx : ClassicalContext} ->
          {auto 0 neq : Not (c = t)} ->
          Circuit ctx inputWidth outputWidth UnitType ->
          Circuit ctx inputWidth outputWidth UnitType
-ctrlRY angle c t circ = Sequence circ (SingleGate (CRY angle c t))
+ctrlRy angle c t circ = Sequence circ (SingleGate (CRY angle c t))
 
 public export
-ctrlRZ : {0 ctx : ClassicalContext} ->
+ctrlRz : {0 ctx : ClassicalContext} ->
          {0 inputWidth : Nat} ->
          {0 outputWidth : Nat} ->
          Radians ->
@@ -405,7 +405,7 @@ ctrlRZ : {0 ctx : ClassicalContext} ->
          {auto 0 neq : Not (c = t)} ->
          Circuit ctx inputWidth outputWidth UnitType ->
          Circuit ctx inputWidth outputWidth UnitType
-ctrlRZ angle c t circ = Sequence circ (SingleGate (CRZ angle c t))
+ctrlRz angle c t circ = Sequence circ (SingleGate (CRZ angle c t))
 
 -- ctrl U gates
 public export
@@ -523,13 +523,15 @@ ctrl : {0 ctx : ClassicalContext} ->
        (cs : Vect k (Fin outputWidth)) ->    -- control wires
        (bs : Vect k QState) ->               -- control wire polarities: 0, 1, +, -, +i, -i
        (inner : UnitaryGate outputWidth) ->  -- gate to be controlled
+       {auto 0 hasControls : IsSucc k} ->
        {auto 0 distinct : AllDistinct cs} ->
        {auto 0 disjoint : Disjoint cs (snd (wiresUnitary inner))} ->
        Circuit ctx inputWidth outputWidth UnitType ->
        Circuit ctx inputWidth outputWidth UnitType
-ctrl cs bs inner {distinct} {disjoint} circ =
+ctrl cs bs inner {hasControls} {distinct} {disjoint} circ =
   let uCtrl : UnitaryGate outputWidth
       uCtrl = Controlled cs bs inner
+        {hasControls = hasControls}
         {distinct = distinct}
         {disjoint = disjoint}
   in Sequence circ (SingleGate uCtrl)

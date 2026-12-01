@@ -1,22 +1,36 @@
 module DSL.CircuitMonadicStyleCompileTimeTest
 
--- Compile-time checks for do-notation in DSL.CircuitMonadicStyle. Each
--- equation below is proved by Refl, so the compiler must evaluate a do block,
--- and the position of every variable it returns, while this module type
--- checks. A broken check stops the test package from compiling; nothing runs
--- at test time.
+-- Compile-time checks for do-notation in DSL.CircuitMonadicStyle: a do block
+-- runs its lines in order, resolves the position of every variable it returns,
+-- keeps the proof obligations of the constructors it calls and the register
+-- widths of its lines, and keeps no register width at run time.
 --
--- Apart from Data.Fin, Data.Vect, DSL.Core and DSL.Gates, the module imports
--- only DSL.CircuitMonadicStyle, so it also checks that DSL.CircuitMonadicStyle
--- is enough to write and evaluate do blocks.
--- Equations are stated about function applications: Idris may stop reducing
--- when one side of an equation is the name of a top-level constant.
+-- Each rejection sits in a failing block, which the compiler accepts only if
+-- the code inside fails to type check with the expected error. Each rejection
+-- is followed by an accepted construction that differs only in the invalid
+-- part; the accepted constructions guard against unrelated proof-search
+-- failures in the rejection tests.
+--
+-- Each equation is proved by Refl, so it must hold by evaluation alone; a test
+-- also fails if a function it evaluates stops being public export. Selected
+-- wrong equations sit in failing blocks to show that Refl does not accept
+-- every equation. Expected values are written out in full: Idris may stop
+-- reducing when one side of an equation is the name of a top-level definition.
+--
+-- Shared fixtures live in DSL.Helper.
+--
+-- A broken check stops the test package from compiling; nothing runs at test time.
+--
+-- Apart from Data.Fin, Data.Vect, DSL.Core, DSL.Gates and the fixtures in
+-- DSL.Helper, the module imports only DSL.CircuitMonadicStyle, so it also
+-- checks that DSL.CircuitMonadicStyle is enough to write and evaluate do blocks.
 
 import Data.Fin
 import Data.Vect
 import DSL.CircuitMonadicStyle
 import DSL.Core
 import DSL.Gates
+import DSL.Helper
 
 %default total
 
@@ -259,3 +273,284 @@ measureThenDiscard = do
 measuringThenDiscardingKeepsTheOutcome :
   measureThenDiscard {ctx = []} = Bind (Measure 0) (Sequence (DiscardQubit 1) (Return Here))
 measuringThenDiscardingKeepsTheOutcome = Refl
+
+-- A circuit can be a line of a do block, and its wires are those of the block.
+doBlockRunsCircuitLine : {n : Nat} -> (circuit : Circuit [] n n UnitType) -> (q : Fin n) ->
+  the (Circuit [] n n UnitType) (do circuit; hadamard q)
+    = Sequence circuit (SingleGate (H q))
+doBlockRunsCircuitLine circuit q = Refl
+
+-- Do blocks preserve the constructors' proof obligations.
+
+-- Accepts the builder versions of cnot and swap on nonzero and reversed wires.
+nonzeroTwoWireBuilderCalls : Circuit [] 4 4 UnitType
+nonzeroTwoWireBuilderCalls = do
+  cnot 1 2
+  cnot 3 1
+  swap 2 3
+
+-- Accepts the builder toffoli with its inequalities inferred.
+automaticToffoliBuilder : Circuit [] 3 3 UnitType
+automaticToffoliBuilder = toffoli 0 1 2
+
+-- Accepts the builder fredkin with its inequalities inferred.
+automaticFredkinBuilder : Circuit [] 3 3 UnitType
+automaticFredkinBuilder = fredkin 2 1 0
+
+-- Rejects the builder ctrl with a repeated control wire.
+failing "Can't find an implementation for AllDistinct"
+  builderDuplicateControls : Circuit [] 2 2 UnitType
+  builderDuplicateControls = ctrl [0, 0] [One, Zero] (X 1)
+
+-- Accepts the builder ctrl with two different control wires.
+builderDistinctControls : Circuit [] 3 3 UnitType
+builderDistinctControls = ctrl [0, 1] [One, Zero] (X 2)
+
+-- Rejects the builder ctrl with a control on the target wire.
+failing "Can't find an implementation for All ("
+  builderControlOverlapsTarget : Circuit [] 1 1 UnitType
+  builderControlOverlapsTarget = ctrl [0] [One] singleWireGate
+
+-- Accepts the builder ctrl with a control separate from the target.
+builderControlDisjointFromTarget : Circuit [] 2 2 UnitType
+builderControlDisjointFromTarget = ctrl [0] [One] (X 1)
+
+-- Do blocks keep the register widths and classical contexts of their lines.
+
+-- Rejects a do block whose last line changes the width its type keeps.
+failing "Mismatch between"
+  doBlockChangesDeclaredWidth : Circuit [] 1 1 UnitType
+  doBlockChangesDeclaredWidth = do
+    hadamard 0
+    initializeOneWire
+
+-- Rejects a do block line built for a different register width.
+failing "Mismatch between"
+  doBlockLineWithDifferentRegisterWidth : Circuit [] 1 1 UnitType
+  doBlockLineWithDifferentRegisterWidth = do
+    twoWireCircuit
+    hadamard 0
+
+-- Accepts a do block that allocates a wire and declares the wider output.
+doBlockAllocatesWire : Circuit [] 1 2 UnitType
+doBlockAllocatesWire = do
+  hadamard 0
+  initializeOneWire
+  cnot 0 1
+
+-- Rejects a closed circuit as a line after a binding: after `outcome <-`, the
+-- following lines run in a context extended by the fresh binding.
+failing "Mismatch between: [] and [entry]"
+  closedCircuitAfterMeasurement : Circuit [] 1 1 BitType
+  closedCircuitAfterMeasurement = do
+    outcome <- measure 0
+    oneWireCircuit
+    Return outcome
+
+-- Accepts the same closed circuit as a line before any binding.
+closedCircuitBeforeMeasurement : Circuit [] 1 1 BitType
+closedCircuitBeforeMeasurement = do
+  oneWireCircuit
+  measure 0
+
+-- A reusable circuit written for any classical context.
+oneWireCircuitInAnyContext : {0 ctx : ClassicalContext} -> Circuit ctx 1 1 UnitType
+oneWireCircuitInAnyContext = SingleGate singleWireGate
+
+-- Accepts a context-polymorphic circuit as a line after a binding.
+contextPolymorphicCircuitAfterMeasurement : Circuit [] 1 1 BitType
+contextPolymorphicCircuitAfterMeasurement = do
+  outcome <- measure 0
+  oneWireCircuitInAnyContext
+  Return outcome
+
+-- Outcomes bound in a do block are typed and well scoped.
+
+-- Rejects a measurement line without `<-` before another line of a do block.
+failing "Mismatch between: BitType and UnitType"
+  doBlockUnboundMeasurement : Circuit [] 1 1 UnitType
+  doBlockUnboundMeasurement = do
+    measure 0
+    hadamard 0
+
+-- Accepts the same do block with the outcome bound.
+doBlockBoundMeasurement : Circuit [] 1 1 UnitType
+doBlockBoundMeasurement = do
+  outcome <- measure 0
+  hadamard 0
+
+-- Rejects returning a bound outcome from a do block whose result is unit.
+failing "Mismatch between: BitType and UnitType"
+  doBlockReturnsBitAsUnit : Circuit [] 1 1 UnitType
+  doBlockReturnsBitAsUnit = do
+    outcome <- measure 0
+    Return outcome
+
+-- Rejects returning the unit result of a gate as a bit.
+failing "Mismatch between: UnitType and BitType"
+  doBlockReturnsUnitAsBit : Circuit [] 1 1 BitType
+  doBlockReturnsUnitAsBit = do
+    gateResult <- hadamard 0
+    Return gateResult
+
+-- Accepts returning an earlier outcome after later measurements and gates.
+doBlockReturnsEarlierOutcome : Circuit [] 2 2 BitType
+doBlockReturnsEarlierOutcome = do
+  first <- measure 0
+  hadamard 1
+  second <- measure 1
+  Return first
+
+-- Arrays of outcomes, and tuples and arrays of bits, in do blocks.
+
+-- Rejects an array measurement of three wires where two outcomes are expected.
+failing "Mismatch between"
+  arrayMeasurementWithWrongLength : Circuit [] 3 3 (BitArrayType 2)
+  arrayMeasurementWithWrongLength = measureArray [0, 1, 2]
+
+-- Rejects an array of outcomes where a tuple of bits is expected.
+failing "Mismatch between: BitArrayType ?k and BitTupleType 2"
+  arrayWhereTupleExpected : Circuit [] 2 2 (BitTupleType 2)
+  arrayWhereTupleExpected = measureArray [0, 1]
+
+-- Rejects putting an array variable where a bit is expected.
+failing "Mismatch between: BitArrayType 2 and BitType"
+  arrayVariableInsideTuple : Circuit [] 2 2 (BitTupleType 1)
+  arrayVariableInsideTuple = do
+    outcomes <- measureArray [0, 1]
+    ReturnBitTuple [outcomes]
+
+-- Rejects an unbound array measurement before another line of a do block.
+failing "Mismatch between: BitArrayType ?k and UnitType"
+  doBlockUnboundArrayMeasurement : Circuit [] 2 2 UnitType
+  doBlockUnboundArrayMeasurement = do
+    measureArray [0, 1]
+    hadamard 0
+
+-- Accepts measuring single wires and returning their bits as a tuple.
+doBlockReturnsBitsAsTuple : Circuit [] 2 2 (BitTupleType 2)
+doBlockReturnsBitsAsTuple = do
+  b0 <- measure 0
+  hadamard 1
+  b1 <- measure 1
+  ReturnBitTuple [b0, b1]
+
+-- Accepts measuring single wires and returning their bits as an array.
+doBlockReturnsBitsAsArray : Circuit [] 2 2 (BitArrayType 2)
+doBlockReturnsBitsAsArray = do
+  b0 <- measure 0
+  b1 <- measure 1
+  ReturnBitArray [b0, b1]
+
+-- Do blocks keep no register width at run time, so functions that erase
+-- the width can use them.
+
+-- Accepts the builder hadamard in a function whose register width is erased.
+hadamardBuilderWithErasedWidth : {0 width : Nat} -> Fin width -> Circuit [] width width UnitType
+hadamardBuilderWithErasedWidth wire = hadamard wire
+
+-- Accepts a do block of gates in a function whose register width is erased.
+doBlockWithErasedWidth : {0 width : Nat} -> (control, target : Fin width) ->
+  {auto 0 controlDiffersFromTarget : Not (control = target)} ->
+  Circuit [] width width UnitType
+doBlockWithErasedWidth control target = do
+  hadamard control
+  cnot control target
+
+-- Accepts measuring and returning an outcome when both the register width and
+-- the classical context are erased.
+measurementWithErasedWidthAndContext : {0 ctx : ClassicalContext} -> {0 width : Nat} -> Fin width ->
+  Circuit ctx width width BitType
+measurementWithErasedWidthAndContext wire = do
+  outcome <- measure wire
+  hadamard wire
+  Return outcome
+
+-- Rejects the builder ctrl with no control wire; its counterpart with one control
+-- is builderControlDisjointFromTarget.
+failing "Can't find an implementation for IsSucc"
+  builderEmptyControls : Circuit [] 2 2 UnitType
+  builderEmptyControls = DSL.CircuitMonadicStyle.ctrl [] [] (X 1)
+
+-- Single-wire helpers, including the rotations and the U family, append the gate
+-- their name gives, on the wire and with the angles they are passed.
+singleWireHelpersBuildTheirGate :
+  the (List (Circuit [] 2 2 UnitType)) [ the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.y 0)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.z 0)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.sDag 0)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.tDag 0)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.sx 0)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.sxDag 0)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.rx (MkRadians 0.25) 0)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ry (MkRadians 0.25) 0)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.rz (MkRadians 0.25) 0)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.u (MkRadians 0.25) (MkRadians 0.5) (MkRadians 0.75) 0)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.u1 (MkRadians 0.25) 0)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.u2 (MkRadians 0.25) (MkRadians 0.5) 0)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.u3 (MkRadians 0.25) (MkRadians 0.5) (MkRadians 0.75) 0)
+  ]
+  = [ SingleGate (Y 0)
+  , SingleGate (Z 0)
+  , SingleGate (SDG 0)
+  , SingleGate (TDG 0)
+  , SingleGate (SX 0)
+  , SingleGate (SXDG 0)
+  , SingleGate (RX (MkRadians 0.25) 0)
+  , SingleGate (RY (MkRadians 0.25) 0)
+  , SingleGate (RZ (MkRadians 0.25) 0)
+  , SingleGate (U (MkRadians 0.25) (MkRadians 0.5) (MkRadians 0.75) 0)
+  , SingleGate (U1 (MkRadians 0.25) 0)
+  , SingleGate (U2 (MkRadians 0.25) (MkRadians 0.5) 0)
+  , SingleGate (U3 (MkRadians 0.25) (MkRadians 0.5) (MkRadians 0.75) 0)
+  ]
+singleWireHelpersBuildTheirGate = Refl
+
+-- Controlled helpers with a fixed gate append the controlled gate of their name.
+fixedControlledHelpersBuildTheirGate :
+  the (List (Circuit [] 2 2 UnitType)) [ the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlY 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlZ 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlH 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlS 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlSDag 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlT 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlTDag 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlSX 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlSXDag 0 1)
+  ]
+  = [ SingleGate (CY 0 1)
+  , SingleGate (CZ 0 1)
+  , SingleGate (CH 0 1)
+  , SingleGate (CS 0 1)
+  , SingleGate (CSDG 0 1)
+  , SingleGate (CT 0 1)
+  , SingleGate (CTDG 0 1)
+  , SingleGate (CSX 0 1)
+  , SingleGate (CSXDG 0 1)
+  ]
+fixedControlledHelpersBuildTheirGate = Refl
+
+-- Parametric controlled helpers and two-wire rotations append the gate their name gives.
+parametricTwoWireHelpersBuildTheirGate :
+  the (List (Circuit [] 2 2 UnitType)) [ the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlRx (MkRadians 0.25) 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlRy (MkRadians 0.25) 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlRz (MkRadians 0.25) 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlU1 (MkRadians 0.25) 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlU2 (MkRadians 0.25) (MkRadians 0.5) 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlU3 (MkRadians 0.25) (MkRadians 0.5) (MkRadians 0.75) 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.rxx (MkRadians 0.25) 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ryy (MkRadians 0.25) 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.rzz (MkRadians 0.25) 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.rzx (MkRadians 0.25) 0 1)
+  ]
+  = [ SingleGate (CRX (MkRadians 0.25) 0 1)
+  , SingleGate (CRY (MkRadians 0.25) 0 1)
+  , SingleGate (CRZ (MkRadians 0.25) 0 1)
+  , SingleGate (CU1 (MkRadians 0.25) 0 1)
+  , SingleGate (CU2 (MkRadians 0.25) (MkRadians 0.5) 0 1)
+  , SingleGate (CU3 (MkRadians 0.25) (MkRadians 0.5) (MkRadians 0.75) 0 1)
+  , SingleGate (RXX (MkRadians 0.25) 0 1)
+  , SingleGate (RYY (MkRadians 0.25) 0 1)
+  , SingleGate (RZZ (MkRadians 0.25) 0 1)
+  , SingleGate (RZX (MkRadians 0.25) 0 1)
+  ]
+parametricTwoWireHelpersBuildTheirGate = Refl
