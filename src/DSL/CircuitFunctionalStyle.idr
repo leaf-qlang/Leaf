@@ -47,13 +47,13 @@ z : {0 ctx : ClassicalContext} ->
 z q circ = Sequence circ (SingleGate (Z q))
 
 public export
-hadamard : {0 ctx : ClassicalContext} ->
+h : {0 ctx : ClassicalContext} ->
            {0 inputWidth : Nat} ->
            {0 outputWidth : Nat} ->
            (q : Fin outputWidth) ->
            Circuit ctx inputWidth outputWidth UnitType ->
            Circuit ctx inputWidth outputWidth UnitType
-hadamard q circ = Sequence circ (SingleGate (H q))
+h q circ = Sequence circ (SingleGate (H q))
 
 public export
 s : {0 ctx : ClassicalContext} ->
@@ -74,22 +74,22 @@ t : {0 ctx : ClassicalContext} ->
 t q circ = Sequence circ (SingleGate (T q))
 
 public export
-sDag : {0 ctx : ClassicalContext} ->
+sdg : {0 ctx : ClassicalContext} ->
        {0 inputWidth : Nat} ->
        {0 outputWidth : Nat} ->
        (q : Fin outputWidth) ->
        Circuit ctx inputWidth outputWidth UnitType ->
        Circuit ctx inputWidth outputWidth UnitType
-sDag q circ = Sequence circ (SingleGate (SDG q))
+sdg q circ = Sequence circ (SingleGate (SDG q))
 
 public export
-tDag : {0 ctx : ClassicalContext} ->
+tdg : {0 ctx : ClassicalContext} ->
        {0 inputWidth : Nat} ->
        {0 outputWidth : Nat} ->
        (q : Fin outputWidth) ->
        Circuit ctx inputWidth outputWidth UnitType ->
        Circuit ctx inputWidth outputWidth UnitType
-tDag q circ = Sequence circ (SingleGate (TDG q))
+tdg q circ = Sequence circ (SingleGate (TDG q))
 
 public export
 sx : {0 ctx : ClassicalContext} ->
@@ -101,13 +101,13 @@ sx : {0 ctx : ClassicalContext} ->
 sx q circ = Sequence circ (SingleGate (SX q))
 
 public export
-sxDag : {0 ctx : ClassicalContext} ->
+sxdg : {0 ctx : ClassicalContext} ->
         {0 inputWidth : Nat} ->
         {0 outputWidth : Nat} ->
         (q : Fin outputWidth) ->
         Circuit ctx inputWidth outputWidth UnitType ->
         Circuit ctx inputWidth outputWidth UnitType
-sxDag q circ = Sequence circ (SingleGate (SXDG q))
+sxdg q circ = Sequence circ (SingleGate (SXDG q))
 
 
 -- Rotation gates
@@ -207,7 +207,7 @@ measure q circ = Sequence circ (Bind (Measure q) (Return Here))
 -- Measures distinct wires together and returns the array of outcomes, bound
 -- and returned in the same way as measure.
 public export
-measureArray : {0 ctx : ClassicalContext} ->
+measureRegister : {0 ctx : ClassicalContext} ->
                {0 inputWidth : Nat} ->
                {0 outputWidth : Nat} ->
                {k : Nat} ->
@@ -215,7 +215,7 @@ measureArray : {0 ctx : ClassicalContext} ->
                {auto 0 distinct : AllDistinct wires} ->
                Circuit ctx inputWidth outputWidth UnitType ->
                Circuit ctx inputWidth outputWidth (BitArrayType k)
-measureArray wires circ = Sequence circ (Bind (MeasureArray wires) (Return Here))
+measureRegister wires circ = Sequence circ (Bind (MeasureArray wires) (Return Here))
 
 public export
 reset : {0 ctx : ClassicalContext} ->
@@ -263,34 +263,34 @@ parallel left right circ = Sequence circ (Parallel left right)
 
 -- Two-qbit gates
 public export
-cnot : {0 ctx : ClassicalContext} ->
+cx : {0 ctx : ClassicalContext} ->
        {0 inputWidth : Nat} ->
        {0 outputWidth : Nat} ->
        (c, t : Fin outputWidth) ->
        {auto 0 neq : Not (c = t)} ->
        Circuit ctx inputWidth outputWidth UnitType ->
        Circuit ctx inputWidth outputWidth UnitType
-cnot c t circ = Sequence circ (SingleGate (CX c t))
+cx c t circ = Sequence circ (SingleGate (CX c t))
 
 public export
-ctrlY : {0 ctx : ClassicalContext} ->
+cy : {0 ctx : ClassicalContext} ->
         {0 inputWidth : Nat} ->
         {0 outputWidth : Nat} ->
         (c, t : Fin outputWidth) ->
         {auto 0 neq : Not (c = t)} ->
         Circuit ctx inputWidth outputWidth UnitType ->
         Circuit ctx inputWidth outputWidth UnitType
-ctrlY c t circ = Sequence circ (SingleGate (CY c t))
+cy c t circ = Sequence circ (SingleGate (CY c t))
 
 public export
-ctrlZ : {0 ctx : ClassicalContext} ->
+cz : {0 ctx : ClassicalContext} ->
         {0 inputWidth : Nat} ->
         {0 outputWidth : Nat} ->
         (c, t : Fin outputWidth) ->
         {auto 0 neq : Not (c = t)} ->
         Circuit ctx inputWidth outputWidth UnitType ->
         Circuit ctx inputWidth outputWidth UnitType
-ctrlZ c t circ = Sequence circ (SingleGate (CZ c t))
+cz c t circ = Sequence circ (SingleGate (CZ c t))
 
 public export
 swap : {0 ctx : ClassicalContext} ->
@@ -303,79 +303,79 @@ swap : {0 ctx : ClassicalContext} ->
 swap a b circ = Sequence circ (SingleGate (SWAP a b))
 
 public export
-ctrlH : {0 ctx : ClassicalContext} ->
+ch : {0 ctx : ClassicalContext} ->
         {0 inputWidth : Nat} ->
         {0 outputWidth : Nat} ->
         (c, t : Fin outputWidth) ->
         {auto 0 neq : Not (c = t)} ->
         Circuit ctx inputWidth outputWidth UnitType ->
         Circuit ctx inputWidth outputWidth UnitType
-ctrlH c t circ = Sequence circ (SingleGate (CH c t))
+ch c t circ = Sequence circ (SingleGate (CH c t))
 
 public export
-ctrlS : {0 ctx : ClassicalContext} ->
+cs : {0 ctx : ClassicalContext} ->
         {0 inputWidth : Nat} ->
         {0 outputWidth : Nat} ->
         (c, t : Fin outputWidth) ->
         {auto 0 neq : Not (c = t)} ->
         Circuit ctx inputWidth outputWidth UnitType ->
         Circuit ctx inputWidth outputWidth UnitType
-ctrlS c t circ = Sequence circ (SingleGate (CS c t))
+cs c t circ = Sequence circ (SingleGate (CS c t))
 
 public export
-ctrlSDag : {0 ctx : ClassicalContext} ->
+csdg : {0 ctx : ClassicalContext} ->
            {0 inputWidth : Nat} ->
            {0 outputWidth : Nat} ->
            (c, t : Fin outputWidth) ->
            {auto 0 neq : Not (c = t)} ->
            Circuit ctx inputWidth outputWidth UnitType ->
            Circuit ctx inputWidth outputWidth UnitType
-ctrlSDag c t circ = Sequence circ (SingleGate (CSDG c t))
+csdg c t circ = Sequence circ (SingleGate (CSDG c t))
 
 public export
-ctrlT : {0 ctx : ClassicalContext} ->
+ct : {0 ctx : ClassicalContext} ->
         {0 inputWidth : Nat} ->
         {0 outputWidth : Nat} ->
         (c, t : Fin outputWidth) ->
         {auto 0 neq : Not (c = t)} ->
         Circuit ctx inputWidth outputWidth UnitType ->
         Circuit ctx inputWidth outputWidth UnitType
-ctrlT c t circ = Sequence circ (SingleGate (CT c t))
+ct c t circ = Sequence circ (SingleGate (CT c t))
 
 public export
-ctrlTDag : {0 ctx : ClassicalContext} ->
+ctdg : {0 ctx : ClassicalContext} ->
            {0 inputWidth : Nat} ->
            {0 outputWidth : Nat} ->
            (c, t : Fin outputWidth) ->
            {auto 0 neq : Not (c = t)} ->
            Circuit ctx inputWidth outputWidth UnitType ->
            Circuit ctx inputWidth outputWidth UnitType
-ctrlTDag c t circ = Sequence circ (SingleGate (CTDG c t))
+ctdg c t circ = Sequence circ (SingleGate (CTDG c t))
 
 public export
-ctrlSX : {0 ctx : ClassicalContext} ->
+csx : {0 ctx : ClassicalContext} ->
          {0 inputWidth : Nat} ->
          {0 outputWidth : Nat} ->
          (c, t : Fin outputWidth) ->
          {auto 0 neq : Not (c = t)} ->
          Circuit ctx inputWidth outputWidth UnitType ->
          Circuit ctx inputWidth outputWidth UnitType
-ctrlSX c t circ = Sequence circ (SingleGate (CSX c t))
+csx c t circ = Sequence circ (SingleGate (CSX c t))
 
 public export
-ctrlSXDag : {0 ctx : ClassicalContext} ->
+csxdg : {0 ctx : ClassicalContext} ->
             {0 inputWidth : Nat} ->
             {0 outputWidth : Nat} ->
             (c, t : Fin outputWidth) ->
             {auto 0 neq : Not (c = t)} ->
             Circuit ctx inputWidth outputWidth UnitType ->
             Circuit ctx inputWidth outputWidth UnitType
-ctrlSXDag c t circ = Sequence circ (SingleGate (CSXDG c t))
+csxdg c t circ = Sequence circ (SingleGate (CSXDG c t))
 
 
 -- ctrl rotation gates
 public export
-ctrlRx : {0 ctx : ClassicalContext} ->
+crx : {0 ctx : ClassicalContext} ->
          {0 inputWidth : Nat} ->
          {0 outputWidth : Nat} ->
          Radians ->
@@ -383,10 +383,10 @@ ctrlRx : {0 ctx : ClassicalContext} ->
          {auto 0 neq : Not (c = t)} ->
          Circuit ctx inputWidth outputWidth UnitType ->
          Circuit ctx inputWidth outputWidth UnitType
-ctrlRx angle c t circ = Sequence circ (SingleGate (CRX angle c t))
+crx angle c t circ = Sequence circ (SingleGate (CRX angle c t))
 
 public export
-ctrlRy : {0 ctx : ClassicalContext} ->
+cry : {0 ctx : ClassicalContext} ->
          {0 inputWidth : Nat} ->
          {0 outputWidth : Nat} ->
          Radians ->
@@ -394,10 +394,10 @@ ctrlRy : {0 ctx : ClassicalContext} ->
          {auto 0 neq : Not (c = t)} ->
          Circuit ctx inputWidth outputWidth UnitType ->
          Circuit ctx inputWidth outputWidth UnitType
-ctrlRy angle c t circ = Sequence circ (SingleGate (CRY angle c t))
+cry angle c t circ = Sequence circ (SingleGate (CRY angle c t))
 
 public export
-ctrlRz : {0 ctx : ClassicalContext} ->
+crz : {0 ctx : ClassicalContext} ->
          {0 inputWidth : Nat} ->
          {0 outputWidth : Nat} ->
          Radians ->
@@ -405,11 +405,11 @@ ctrlRz : {0 ctx : ClassicalContext} ->
          {auto 0 neq : Not (c = t)} ->
          Circuit ctx inputWidth outputWidth UnitType ->
          Circuit ctx inputWidth outputWidth UnitType
-ctrlRz angle c t circ = Sequence circ (SingleGate (CRZ angle c t))
+crz angle c t circ = Sequence circ (SingleGate (CRZ angle c t))
 
 -- ctrl U gates
 public export
-ctrlU1 : {0 ctx : ClassicalContext} ->
+cu1 : {0 ctx : ClassicalContext} ->
          {0 inputWidth : Nat} ->
          {0 outputWidth : Nat} ->
          Radians ->
@@ -417,10 +417,10 @@ ctrlU1 : {0 ctx : ClassicalContext} ->
          {auto 0 neq : Not (c = t)} ->
          Circuit ctx inputWidth outputWidth UnitType ->
          Circuit ctx inputWidth outputWidth UnitType
-ctrlU1 lambda c t circ = Sequence circ (SingleGate (CU1 lambda c t))
+cu1 lambda c t circ = Sequence circ (SingleGate (CU1 lambda c t))
 
 public export
-ctrlU2 : {0 ctx : ClassicalContext} ->
+cu2 : {0 ctx : ClassicalContext} ->
          {0 inputWidth : Nat} ->
          {0 outputWidth : Nat} ->
          Radians ->
@@ -429,10 +429,10 @@ ctrlU2 : {0 ctx : ClassicalContext} ->
          {auto 0 neq : Not (c = t)} ->
          Circuit ctx inputWidth outputWidth UnitType ->
          Circuit ctx inputWidth outputWidth UnitType
-ctrlU2 phi lambda c t circ = Sequence circ (SingleGate (CU2 phi lambda c t))
+cu2 phi lambda c t circ = Sequence circ (SingleGate (CU2 phi lambda c t))
 
 public export
-ctrlU3 : {0 ctx : ClassicalContext} ->
+cu3 : {0 ctx : ClassicalContext} ->
          {0 inputWidth : Nat} ->
          {0 outputWidth : Nat} ->
          Radians ->
@@ -442,7 +442,7 @@ ctrlU3 : {0 ctx : ClassicalContext} ->
          {auto 0 neq : Not (c = t)} ->
          Circuit ctx inputWidth outputWidth UnitType ->
          Circuit ctx inputWidth outputWidth UnitType
-ctrlU3 theta phi lambda c t circ = Sequence circ (SingleGate (CU3 theta phi lambda c t))
+cu3 theta phi lambda c t circ = Sequence circ (SingleGate (CU3 theta phi lambda c t))
 
 -- Two-qbit interaction gates
 public export
@@ -491,7 +491,7 @@ rzx angle a b circ = Sequence circ (SingleGate (RZX angle a b))
 
 -- Three-qbit gates
 public export
-toffoli : {0 ctx : ClassicalContext} ->
+ccx : {0 ctx : ClassicalContext} ->
           {0 inputWidth : Nat} ->
           {0 outputWidth : Nat} ->
           (c1, c2, t : Fin outputWidth) ->
@@ -500,10 +500,10 @@ toffoli : {0 ctx : ClassicalContext} ->
           {auto 0 d2t : Not (c2 = t)} ->
           Circuit ctx inputWidth outputWidth UnitType ->
           Circuit ctx inputWidth outputWidth UnitType
-toffoli c1 c2 t circ = Sequence circ (SingleGate (CCX c1 c2 t))
+ccx c1 c2 t circ = Sequence circ (SingleGate (CCX c1 c2 t))
 
 public export
-fredkin : {0 ctx : ClassicalContext} ->
+cswap : {0 ctx : ClassicalContext} ->
           {0 inputWidth : Nat} ->
           {0 outputWidth : Nat} ->
           (c, a, b : Fin outputWidth) ->
@@ -512,7 +512,7 @@ fredkin : {0 ctx : ClassicalContext} ->
           {auto 0 cb  : Not (c = b)} ->
           Circuit ctx inputWidth outputWidth UnitType ->
           Circuit ctx inputWidth outputWidth UnitType
-fredkin c a b circ = Sequence circ (SingleGate (CSWAP c a b))
+cswap c a b circ = Sequence circ (SingleGate (CSWAP c a b))
 
 -- Generic multi-controlled gate construction
 public export

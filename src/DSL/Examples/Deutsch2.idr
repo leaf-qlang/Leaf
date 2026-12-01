@@ -14,16 +14,16 @@ constantOracle = EmptyCircuit
 public export
 balancedOracle : Circuit [] 2 2 UnitType
 balancedOracle = do
-  cnot 0 1
+  cx 0 1
 
 public export
 deutsch : Circuit [] 2 2 UnitType -> Circuit [] 0 2 BitType
 deutsch oracle = do
   allocate [Zero, One]
-  hadamard 0
-  hadamard 1
+  h 0
+  h 1
   oracle
-  hadamard 0
+  h 0
   outcome <- measure 0
   Return outcome
 

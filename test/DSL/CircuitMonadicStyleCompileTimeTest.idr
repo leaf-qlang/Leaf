@@ -55,7 +55,7 @@ allocateOperationIsAllocationCircuit = Refl
 
 -- The parallel operation is the parallel circuit.
 parallelOperationIsParallelCircuit :
-  parallel {ctx = []} (x {n = 1} 0) (hadamard {n = 2} 1)
+  parallel {ctx = []} (x {n = 1} 0) (h {n = 2} 1)
     = Parallel (SingleGate (X {n = 1} 0)) (SingleGate (H {n = 2} 1))
 parallelOperationIsParallelCircuit = Refl
 
@@ -63,7 +63,7 @@ parallelOperationIsParallelCircuit = Refl
 allocateThenRunInParallel : {0 ctx : ClassicalContext} -> Circuit ctx 1 3 UnitType
 allocateThenRunInParallel = do
   allocate [Zero, One]
-  parallel (hadamard {n = 1} 0) (cnot {n = 2} 0 1)
+  parallel (h {n = 1} 0) (cx {n = 2} 0 1)
 
 allocatingThenRunningInParallelSequencesBoth :
   allocateThenRunInParallel {ctx = []}
@@ -73,7 +73,7 @@ allocatingThenRunningInParallelSequencesBoth = Refl
 
 -- A do block runs its lines in order.
 doBlockSequencesGatesInOrder :
-  the (Circuit [] 2 2 UnitType) (do hadamard 0; cnot 0 1)
+  the (Circuit [] 2 2 UnitType) (do h 0; cx 0 1)
     = Sequence (SingleGate (H 0)) (SingleGate (CX 0 1))
 doBlockSequencesGatesInOrder = Refl
 
@@ -81,13 +81,13 @@ doBlockSequencesGatesInOrder = Refl
 measureThreeTimesReturnFirst : {0 ctx : ClassicalContext} -> Circuit ctx 0 3 BitType
 measureThreeTimesReturnFirst = do
   AllocateQubits [Zero, Zero, Zero]
-  hadamard 0
+  h 0
   first <- measure 0
-  cnot 0 1
+  cx 0 1
   second <- measure 1
   x 2
   third <- measure 2
-  hadamard 0
+  h 0
   Return first
 
 measureThreeTimesReturnLast : {0 ctx : ClassicalContext} -> Circuit ctx 0 3 BitType
@@ -122,7 +122,7 @@ returnedLastOutcomeIsInnermost = Refl
 -- A circuit without a result can measure in the middle and continue.
 measureInTheMiddle : {0 ctx : ClassicalContext} -> Circuit ctx 1 1 UnitType
 measureInTheMiddle = do
-  hadamard 0
+  h 0
   outcome <- measure 0
   x 0
 
@@ -132,28 +132,28 @@ measuringInTheMiddleBindsTheOutcome :
 measuringInTheMiddleBindsTheOutcome = Refl
 
 -- An array of qubits measured together; the array of outcomes is the block's result.
-measureArrayDirectly : {0 ctx : ClassicalContext} -> Circuit ctx 0 4 (BitArrayType 4)
-measureArrayDirectly = do
+measureRegisterDirectly : {0 ctx : ClassicalContext} -> Circuit ctx 0 4 (BitArrayType 4)
+measureRegisterDirectly = do
   AllocateQubits [Zero, Zero, Zero, Zero]
-  hadamard 0
-  measureArray [0, 1, 2, 3]
+  h 0
+  measureRegister [0, 1, 2, 3]
 
 arrayMeasurementIsOneNode :
-  measureArrayDirectly {ctx = []}
+  measureRegisterDirectly {ctx = []}
     = Sequence (AllocateQubits {ctx = []} {n = 0} [Zero, Zero, Zero, Zero])
         (Sequence (SingleGate (H 0)) (MeasureArray [0, 1, 2, 3]))
 arrayMeasurementIsOneNode = Refl
 
 -- An array of qubits measured together, bound, followed by a gate, and returned.
-measureArrayBindReturn : {0 ctx : ClassicalContext} -> Circuit ctx 0 3 (BitArrayType 3)
-measureArrayBindReturn = do
+measureRegisterBindReturn : {0 ctx : ClassicalContext} -> Circuit ctx 0 3 (BitArrayType 3)
+measureRegisterBindReturn = do
   AllocateQubits [Zero, Zero, Zero]
-  outcomes <- measureArray [0, 1, 2]
-  hadamard 0
+  outcomes <- measureRegister [0, 1, 2]
+  h 0
   Return outcomes
 
 boundArrayIsInnermost :
-  measureArrayBindReturn {ctx = []}
+  measureRegisterBindReturn {ctx = []}
     = Sequence (AllocateQubits {ctx = []} {n = 0} [Zero, Zero, Zero])
         (Bind (MeasureArray [0, 1, 2]) (Sequence (SingleGate (H 0)) (Return Here)))
 boundArrayIsInnermost = Refl
@@ -163,7 +163,7 @@ separateBitsAsTuple : {0 ctx : ClassicalContext} -> Circuit ctx 0 3 (BitTupleTyp
 separateBitsAsTuple = do
   AllocateQubits [Zero, Zero, Zero]
   b0 <- measure 0
-  hadamard 1
+  h 1
   b1 <- measure 1
   b2 <- measure 2
   ReturnBitTuple [b0, b1, b2]
@@ -194,13 +194,13 @@ separateBitsResolveInArrayOrder = Refl
 
 -- Tuples and arrays of length 0 and 1.
 emptyArrayMeasurement : {0 ctx : ClassicalContext} -> Circuit ctx 1 1 (BitArrayType 0)
-emptyArrayMeasurement = measureArray []
+emptyArrayMeasurement = measureRegister []
 
 emptyArrayMeasurementMeasuresNothing : emptyArrayMeasurement {ctx = []} = MeasureArray []
 emptyArrayMeasurementMeasuresNothing = Refl
 
 singletonArrayMeasurement : {0 ctx : ClassicalContext} -> Circuit ctx 1 1 (BitArrayType 1)
-singletonArrayMeasurement = measureArray [0]
+singletonArrayMeasurement = measureRegister [0]
 
 emptyTupleReturn : {0 ctx : ClassicalContext} -> Circuit ctx 1 1 (BitTupleType 0)
 emptyTupleReturn = ReturnBitTuple []
@@ -227,7 +227,7 @@ boundTupleReturnedWhole = do
   b0 <- measure 0
   b1 <- measure 1
   pair <- ReturnBitTuple [b0, b1]
-  hadamard 0
+  h 0
   Return pair
 
 boundTupleResolves :
@@ -239,7 +239,7 @@ boundTupleResolves = Refl
 -- An array or a tuple bound earlier is returned after further bindings.
 arrayReturnedAfterFurtherBindings : {0 ctx : ClassicalContext} -> Circuit ctx 3 3 (BitArrayType 2)
 arrayReturnedAfterFurtherBindings = do
-  outcomes <- measureArray [0, 1]
+  outcomes <- measureRegister [0, 1]
   later <- measure 2
   x 2
   Return outcomes
@@ -276,26 +276,26 @@ measuringThenDiscardingKeepsTheOutcome = Refl
 
 -- A circuit can be a line of a do block, and its wires are those of the block.
 doBlockRunsCircuitLine : {n : Nat} -> (circuit : Circuit [] n n UnitType) -> (q : Fin n) ->
-  the (Circuit [] n n UnitType) (do circuit; hadamard q)
+  the (Circuit [] n n UnitType) (do circuit; h q)
     = Sequence circuit (SingleGate (H q))
 doBlockRunsCircuitLine circuit q = Refl
 
 -- Do blocks preserve the constructors' proof obligations.
 
--- Accepts the builder versions of cnot and swap on nonzero and reversed wires.
+-- Accepts the builder versions of cx and swap on nonzero and reversed wires.
 nonzeroTwoWireBuilderCalls : Circuit [] 4 4 UnitType
 nonzeroTwoWireBuilderCalls = do
-  cnot 1 2
-  cnot 3 1
+  cx 1 2
+  cx 3 1
   swap 2 3
 
--- Accepts the builder toffoli with its inequalities inferred.
+-- Accepts the builder ccx with its inequalities inferred.
 automaticToffoliBuilder : Circuit [] 3 3 UnitType
-automaticToffoliBuilder = toffoli 0 1 2
+automaticToffoliBuilder = ccx 0 1 2
 
--- Accepts the builder fredkin with its inequalities inferred.
+-- Accepts the builder cswap with its inequalities inferred.
 automaticFredkinBuilder : Circuit [] 3 3 UnitType
-automaticFredkinBuilder = fredkin 2 1 0
+automaticFredkinBuilder = cswap 2 1 0
 
 -- Rejects the builder ctrl with a repeated control wire.
 failing "Can't find an implementation for AllDistinct"
@@ -321,7 +321,7 @@ builderControlDisjointFromTarget = ctrl [0] [One] (X 1)
 failing "Mismatch between"
   doBlockChangesDeclaredWidth : Circuit [] 1 1 UnitType
   doBlockChangesDeclaredWidth = do
-    hadamard 0
+    h 0
     initializeOneWire
 
 -- Rejects a do block line built for a different register width.
@@ -329,14 +329,14 @@ failing "Mismatch between"
   doBlockLineWithDifferentRegisterWidth : Circuit [] 1 1 UnitType
   doBlockLineWithDifferentRegisterWidth = do
     twoWireCircuit
-    hadamard 0
+    h 0
 
 -- Accepts a do block that allocates a wire and declares the wider output.
 doBlockAllocatesWire : Circuit [] 1 2 UnitType
 doBlockAllocatesWire = do
-  hadamard 0
+  h 0
   initializeOneWire
-  cnot 0 1
+  cx 0 1
 
 -- Rejects a closed circuit as a line after a binding: after `outcome <-`, the
 -- following lines run in a context extended by the fresh binding.
@@ -371,13 +371,13 @@ failing "Mismatch between: BitType and UnitType"
   doBlockUnboundMeasurement : Circuit [] 1 1 UnitType
   doBlockUnboundMeasurement = do
     measure 0
-    hadamard 0
+    h 0
 
 -- Accepts the same do block with the outcome bound.
 doBlockBoundMeasurement : Circuit [] 1 1 UnitType
 doBlockBoundMeasurement = do
   outcome <- measure 0
-  hadamard 0
+  h 0
 
 -- Rejects returning a bound outcome from a do block whose result is unit.
 failing "Mismatch between: BitType and UnitType"
@@ -390,14 +390,14 @@ failing "Mismatch between: BitType and UnitType"
 failing "Mismatch between: UnitType and BitType"
   doBlockReturnsUnitAsBit : Circuit [] 1 1 BitType
   doBlockReturnsUnitAsBit = do
-    gateResult <- hadamard 0
+    gateResult <- h 0
     Return gateResult
 
 -- Accepts returning an earlier outcome after later measurements and gates.
 doBlockReturnsEarlierOutcome : Circuit [] 2 2 BitType
 doBlockReturnsEarlierOutcome = do
   first <- measure 0
-  hadamard 1
+  h 1
   second <- measure 1
   Return first
 
@@ -406,32 +406,32 @@ doBlockReturnsEarlierOutcome = do
 -- Rejects an array measurement of three wires where two outcomes are expected.
 failing "Mismatch between"
   arrayMeasurementWithWrongLength : Circuit [] 3 3 (BitArrayType 2)
-  arrayMeasurementWithWrongLength = measureArray [0, 1, 2]
+  arrayMeasurementWithWrongLength = measureRegister [0, 1, 2]
 
 -- Rejects an array of outcomes where a tuple of bits is expected.
 failing "Mismatch between: BitArrayType ?k and BitTupleType 2"
   arrayWhereTupleExpected : Circuit [] 2 2 (BitTupleType 2)
-  arrayWhereTupleExpected = measureArray [0, 1]
+  arrayWhereTupleExpected = measureRegister [0, 1]
 
 -- Rejects putting an array variable where a bit is expected.
 failing "Mismatch between: BitArrayType 2 and BitType"
   arrayVariableInsideTuple : Circuit [] 2 2 (BitTupleType 1)
   arrayVariableInsideTuple = do
-    outcomes <- measureArray [0, 1]
+    outcomes <- measureRegister [0, 1]
     ReturnBitTuple [outcomes]
 
 -- Rejects an unbound array measurement before another line of a do block.
 failing "Mismatch between: BitArrayType ?k and UnitType"
   doBlockUnboundArrayMeasurement : Circuit [] 2 2 UnitType
   doBlockUnboundArrayMeasurement = do
-    measureArray [0, 1]
-    hadamard 0
+    measureRegister [0, 1]
+    h 0
 
 -- Accepts measuring single wires and returning their bits as a tuple.
 doBlockReturnsBitsAsTuple : Circuit [] 2 2 (BitTupleType 2)
 doBlockReturnsBitsAsTuple = do
   b0 <- measure 0
-  hadamard 1
+  h 1
   b1 <- measure 1
   ReturnBitTuple [b0, b1]
 
@@ -445,17 +445,17 @@ doBlockReturnsBitsAsArray = do
 -- Do blocks keep no register width at run time, so functions that erase
 -- the width can use them.
 
--- Accepts the builder hadamard in a function whose register width is erased.
-hadamardBuilderWithErasedWidth : {0 width : Nat} -> Fin width -> Circuit [] width width UnitType
-hadamardBuilderWithErasedWidth wire = hadamard wire
+-- Accepts the builder h in a function whose register width is erased.
+hBuilderWithErasedWidth : {0 width : Nat} -> Fin width -> Circuit [] width width UnitType
+hBuilderWithErasedWidth wire = h wire
 
 -- Accepts a do block of gates in a function whose register width is erased.
 doBlockWithErasedWidth : {0 width : Nat} -> (control, target : Fin width) ->
   {auto 0 controlDiffersFromTarget : Not (control = target)} ->
   Circuit [] width width UnitType
 doBlockWithErasedWidth control target = do
-  hadamard control
-  cnot control target
+  h control
+  cx control target
 
 -- Accepts measuring and returning an outcome when both the register width and
 -- the classical context are erased.
@@ -463,7 +463,7 @@ measurementWithErasedWidthAndContext : {0 ctx : ClassicalContext} -> {0 width : 
   Circuit ctx width width BitType
 measurementWithErasedWidthAndContext wire = do
   outcome <- measure wire
-  hadamard wire
+  h wire
   Return outcome
 
 -- Rejects the builder ctrl with no control wire; its counterpart with one control
@@ -477,10 +477,10 @@ failing "Can't find an implementation for IsSucc"
 singleWireHelpersBuildTheirGate :
   the (List (Circuit [] 2 2 UnitType)) [ the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.y 0)
   , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.z 0)
-  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.sDag 0)
-  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.tDag 0)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.sdg 0)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.tdg 0)
   , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.sx 0)
-  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.sxDag 0)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.sxdg 0)
   , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.rx (MkRadians 0.25) 0)
   , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ry (MkRadians 0.25) 0)
   , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.rz (MkRadians 0.25) 0)
@@ -507,15 +507,15 @@ singleWireHelpersBuildTheirGate = Refl
 
 -- Controlled helpers with a fixed gate append the controlled gate of their name.
 fixedControlledHelpersBuildTheirGate :
-  the (List (Circuit [] 2 2 UnitType)) [ the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlY 0 1)
-  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlZ 0 1)
-  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlH 0 1)
-  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlS 0 1)
-  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlSDag 0 1)
-  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlT 0 1)
-  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlTDag 0 1)
-  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlSX 0 1)
-  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlSXDag 0 1)
+  the (List (Circuit [] 2 2 UnitType)) [ the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.cy 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.cz 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ch 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.cs 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.csdg 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ct 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctdg 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.csx 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.csxdg 0 1)
   ]
   = [ SingleGate (CY 0 1)
   , SingleGate (CZ 0 1)
@@ -531,12 +531,12 @@ fixedControlledHelpersBuildTheirGate = Refl
 
 -- Parametric controlled helpers and two-wire rotations append the gate their name gives.
 parametricTwoWireHelpersBuildTheirGate :
-  the (List (Circuit [] 2 2 UnitType)) [ the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlRx (MkRadians 0.25) 0 1)
-  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlRy (MkRadians 0.25) 0 1)
-  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlRz (MkRadians 0.25) 0 1)
-  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlU1 (MkRadians 0.25) 0 1)
-  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlU2 (MkRadians 0.25) (MkRadians 0.5) 0 1)
-  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ctrlU3 (MkRadians 0.25) (MkRadians 0.5) (MkRadians 0.75) 0 1)
+  the (List (Circuit [] 2 2 UnitType)) [ the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.crx (MkRadians 0.25) 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.cry (MkRadians 0.25) 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.crz (MkRadians 0.25) 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.cu1 (MkRadians 0.25) 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.cu2 (MkRadians 0.25) (MkRadians 0.5) 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.cu3 (MkRadians 0.25) (MkRadians 0.5) (MkRadians 0.75) 0 1)
   , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.rxx (MkRadians 0.25) 0 1)
   , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.ryy (MkRadians 0.25) 0 1)
   , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.rzz (MkRadians 0.25) 0 1)

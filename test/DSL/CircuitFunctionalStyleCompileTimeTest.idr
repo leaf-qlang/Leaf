@@ -36,7 +36,7 @@ import DSL.Helper
 -- The circuit helpers append each gate after the circuit built so far.
 circuitHelpersAppendGatesInOrder : {n : Nat} -> (c, t : Fin n) ->
   {auto 0 neq : Not (c = t)} ->
-  cnot c t (hadamard c EmptyCircuit)
+  cx c t (h c EmptyCircuit)
     = Sequence (Sequence EmptyCircuit (SingleGate (H c))) (SingleGate (CX c t))
 circuitHelpersAppendGatesInOrder c t = Refl
 
@@ -47,15 +47,15 @@ identityHelperAppendsIdGate q = Refl
 
 -- A circuit helper acts on the output wires of the circuit it extends, so it
 -- accepts a circuit that allocates wires.
-hadamardHelperAppendsToAllocation :
-  hadamard 0 (AllocateQubits {n = 0} [Zero])
+hHelperAppendsToAllocation :
+  h 0 (AllocateQubits {n = 0} [Zero])
     = Sequence (AllocateQubits [Zero]) (SingleGate (H 0))
-hadamardHelperAppendsToAllocation = Refl
+hHelperAppendsToAllocation = Refl
 
-cnotHelperAppendsToAllocation :
-  cnot 0 1 (AllocateQubits {n = 0} [Zero, One])
+cxHelperAppendsToAllocation :
+  cx 0 1 (AllocateQubits {n = 0} [Zero, One])
     = Sequence (AllocateQubits [Zero, One]) (SingleGate (CX 0 1))
-cnotHelperAppendsToAllocation = Refl
+cxHelperAppendsToAllocation = Refl
 
 -- The reset helper appends a reset of its wire.
 resetHelperAppendsReset : {n : Nat} -> (q : Fin n) ->
@@ -87,26 +87,26 @@ discardThenMeasure = Refl
 
 -- The measure helper ends the chain by binding the outcome and returning it.
 measureHelperEndsWithMeasurement :
-  measure 0 (hadamard {ctx = []} {inputWidth = 1} 0 EmptyCircuit)
+  measure 0 (h {ctx = []} {inputWidth = 1} 0 EmptyCircuit)
     = Sequence (Sequence EmptyCircuit (SingleGate (H 0))) (Bind (Measure 0) (Return Here))
 measureHelperEndsWithMeasurement = Refl
 
--- The measureArray helper ends the chain by binding one measurement of all its
+-- The measureRegister helper ends the chain by binding one measurement of all its
 -- wires and returning the array of outcomes.
-measureArrayHelperEndsWithMeasurement :
-  measureArray [1, 0] (hadamard {ctx = []} {inputWidth = 2} 0 EmptyCircuit)
+measureRegisterHelperEndsWithMeasurement :
+  measureRegister [1, 0] (h {ctx = []} {inputWidth = 2} 0 EmptyCircuit)
     = Sequence (Sequence EmptyCircuit (SingleGate (H 0))) (Bind (MeasureArray [1, 0]) (Return Here))
-measureArrayHelperEndsWithMeasurement = Refl
+measureRegisterHelperEndsWithMeasurement = Refl
 
 -- Circuit helpers preserve the constructors' proof obligations.
 
--- Accepts the circuit helper toffoli with its inequalities inferred.
+-- Accepts the circuit helper ccx with its inequalities inferred.
 automaticToffoliCircuitHelper : Circuit [] 3 3 UnitType
-automaticToffoliCircuitHelper = toffoli 0 1 2 EmptyCircuit
+automaticToffoliCircuitHelper = ccx 0 1 2 EmptyCircuit
 
--- Accepts the circuit helper fredkin with its inequalities inferred.
+-- Accepts the circuit helper cswap with its inequalities inferred.
 automaticFredkinCircuitHelper : Circuit [] 3 3 UnitType
-automaticFredkinCircuitHelper = fredkin 2 1 0 EmptyCircuit
+automaticFredkinCircuitHelper = cswap 2 1 0 EmptyCircuit
 
 -- Rejects the circuit helper ctrl with a repeated control wire.
 failing "Can't find an implementation for AllDistinct"
@@ -126,23 +126,23 @@ failing "Can't find an implementation for All ("
 circuitHelperControlDisjointFromTarget : Circuit [] 2 2 UnitType
 circuitHelperControlDisjointFromTarget = ctrl [0] [One] (X 1) EmptyCircuit
 
--- Rejects the circuit helper measureArray with a repeated wire.
+-- Rejects the circuit helper measureRegister with a repeated wire.
 failing "Can't find an implementation for AllDistinct"
   arrayHelperWithRepeatedWire : Circuit [] 2 2 (BitArrayType 2)
-  arrayHelperWithRepeatedWire = measureArray [1, 1] EmptyCircuit
+  arrayHelperWithRepeatedWire = measureRegister [1, 1] EmptyCircuit
 
 -- Circuit helpers keep no register width at run time, so functions that
 -- erase the width can call them.
 
--- Accepts the circuit helper hadamard in a function whose output width is erased.
-hadamardHelperWithErasedWidth : {0 width : Nat} -> Fin width -> Circuit [] 0 width UnitType -> Circuit [] 0 width UnitType
-hadamardHelperWithErasedWidth wire circuit = hadamard wire circuit
+-- Accepts the circuit helper h in a function whose output width is erased.
+hHelperWithErasedWidth : {0 width : Nat} -> Fin width -> Circuit [] 0 width UnitType -> Circuit [] 0 width UnitType
+hHelperWithErasedWidth wire circuit = h wire circuit
 
--- Accepts the circuit helper cnot with an erased width, given that its wires differ.
-cnotHelperWithErasedWidth : {0 width : Nat} -> (control, target : Fin width) ->
+-- Accepts the circuit helper cx with an erased width, given that its wires differ.
+cxHelperWithErasedWidth : {0 width : Nat} -> (control, target : Fin width) ->
   {auto 0 controlDiffersFromTarget : Not (control = target)} ->
   Circuit [] 0 width UnitType -> Circuit [] 0 width UnitType
-cnotHelperWithErasedWidth control target circuit = cnot control target circuit
+cxHelperWithErasedWidth control target circuit = cx control target circuit
 
 -- Rejects the circuit helper ctrl with no control wire; its counterpart with one
 -- control is circuitHelperControlDisjointFromTarget.
@@ -155,10 +155,10 @@ failing "Can't find an implementation for IsSucc"
 singleWireHelpersAppendTheirGate : (circuit : Circuit [] 2 2 UnitType) ->
   the (List (Circuit [] 2 2 UnitType)) [ DSL.CircuitFunctionalStyle.y 0 circuit
   , DSL.CircuitFunctionalStyle.z 0 circuit
-  , DSL.CircuitFunctionalStyle.sDag 0 circuit
-  , DSL.CircuitFunctionalStyle.tDag 0 circuit
+  , DSL.CircuitFunctionalStyle.sdg 0 circuit
+  , DSL.CircuitFunctionalStyle.tdg 0 circuit
   , DSL.CircuitFunctionalStyle.sx 0 circuit
-  , DSL.CircuitFunctionalStyle.sxDag 0 circuit
+  , DSL.CircuitFunctionalStyle.sxdg 0 circuit
   , DSL.CircuitFunctionalStyle.rx (MkRadians 0.25) 0 circuit
   , DSL.CircuitFunctionalStyle.ry (MkRadians 0.25) 0 circuit
   , DSL.CircuitFunctionalStyle.rz (MkRadians 0.25) 0 circuit
@@ -185,15 +185,15 @@ singleWireHelpersAppendTheirGate circuit = Refl
 
 -- Controlled helpers with a fixed gate append the controlled gate of their name.
 fixedControlledHelpersAppendTheirGate : (circuit : Circuit [] 2 2 UnitType) ->
-  the (List (Circuit [] 2 2 UnitType)) [ DSL.CircuitFunctionalStyle.ctrlY 0 1 circuit
-  , DSL.CircuitFunctionalStyle.ctrlZ 0 1 circuit
-  , DSL.CircuitFunctionalStyle.ctrlH 0 1 circuit
-  , DSL.CircuitFunctionalStyle.ctrlS 0 1 circuit
-  , DSL.CircuitFunctionalStyle.ctrlSDag 0 1 circuit
-  , DSL.CircuitFunctionalStyle.ctrlT 0 1 circuit
-  , DSL.CircuitFunctionalStyle.ctrlTDag 0 1 circuit
-  , DSL.CircuitFunctionalStyle.ctrlSX 0 1 circuit
-  , DSL.CircuitFunctionalStyle.ctrlSXDag 0 1 circuit
+  the (List (Circuit [] 2 2 UnitType)) [ DSL.CircuitFunctionalStyle.cy 0 1 circuit
+  , DSL.CircuitFunctionalStyle.cz 0 1 circuit
+  , DSL.CircuitFunctionalStyle.ch 0 1 circuit
+  , DSL.CircuitFunctionalStyle.cs 0 1 circuit
+  , DSL.CircuitFunctionalStyle.csdg 0 1 circuit
+  , DSL.CircuitFunctionalStyle.ct 0 1 circuit
+  , DSL.CircuitFunctionalStyle.ctdg 0 1 circuit
+  , DSL.CircuitFunctionalStyle.csx 0 1 circuit
+  , DSL.CircuitFunctionalStyle.csxdg 0 1 circuit
   ]
   = [ Sequence circuit (SingleGate (CY 0 1))
   , Sequence circuit (SingleGate (CZ 0 1))
@@ -209,12 +209,12 @@ fixedControlledHelpersAppendTheirGate circuit = Refl
 
 -- Parametric controlled helpers and two-wire rotations append the gate their name gives.
 parametricTwoWireHelpersAppendTheirGate : (circuit : Circuit [] 2 2 UnitType) ->
-  the (List (Circuit [] 2 2 UnitType)) [ DSL.CircuitFunctionalStyle.ctrlRx (MkRadians 0.25) 0 1 circuit
-  , DSL.CircuitFunctionalStyle.ctrlRy (MkRadians 0.25) 0 1 circuit
-  , DSL.CircuitFunctionalStyle.ctrlRz (MkRadians 0.25) 0 1 circuit
-  , DSL.CircuitFunctionalStyle.ctrlU1 (MkRadians 0.25) 0 1 circuit
-  , DSL.CircuitFunctionalStyle.ctrlU2 (MkRadians 0.25) (MkRadians 0.5) 0 1 circuit
-  , DSL.CircuitFunctionalStyle.ctrlU3 (MkRadians 0.25) (MkRadians 0.5) (MkRadians 0.75) 0 1 circuit
+  the (List (Circuit [] 2 2 UnitType)) [ DSL.CircuitFunctionalStyle.crx (MkRadians 0.25) 0 1 circuit
+  , DSL.CircuitFunctionalStyle.cry (MkRadians 0.25) 0 1 circuit
+  , DSL.CircuitFunctionalStyle.crz (MkRadians 0.25) 0 1 circuit
+  , DSL.CircuitFunctionalStyle.cu1 (MkRadians 0.25) 0 1 circuit
+  , DSL.CircuitFunctionalStyle.cu2 (MkRadians 0.25) (MkRadians 0.5) 0 1 circuit
+  , DSL.CircuitFunctionalStyle.cu3 (MkRadians 0.25) (MkRadians 0.5) (MkRadians 0.75) 0 1 circuit
   , DSL.CircuitFunctionalStyle.rxx (MkRadians 0.25) 0 1 circuit
   , DSL.CircuitFunctionalStyle.ryy (MkRadians 0.25) 0 1 circuit
   , DSL.CircuitFunctionalStyle.rzz (MkRadians 0.25) 0 1 circuit

@@ -14,17 +14,17 @@ constantOracle = EmptyCircuit
 
 public export
 balancedOracle : Circuit [] 2 2 UnitType
-balancedOracle = cnot 0 1 EmptyCircuit
+balancedOracle = cx 0 1 EmptyCircuit
 
 ||| Wire 0 is the query qubit and wire 1 is the target qubit of the oracle.
 public export
 deutsch : Circuit [] 2 2 UnitType -> Circuit [] 0 2 BitType
 deutsch oracle =
   let allocated = allocate [Zero, One] EmptyCircuit
-      queryInPlusState = hadamard 0 allocated
-      targetInMinusState = hadamard 1 queryInPlusState
+      queryInPlusState = h 0 allocated
+      targetInMinusState = h 1 queryInPlusState
       oracleApplied = Sequence targetInMinusState oracle
-      queryInterfered = hadamard 0 oracleApplied
+      queryInterfered = h 0 oracleApplied
       queryMeasured = measure 0 queryInterfered
   in queryMeasured
 

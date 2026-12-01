@@ -65,8 +65,8 @@ z : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ctx n n 
 z q = SingleGate (Z q)
 
 public export
-hadamard : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ctx n n UnitType
-hadamard q = SingleGate (H q)
+h : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ctx n n UnitType
+h q = SingleGate (H q)
 
 public export
 s : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ctx n n UnitType
@@ -77,20 +77,20 @@ t : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ctx n n 
 t q = SingleGate (T q)
 
 public export
-sDag : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ctx n n UnitType
-sDag q = SingleGate (SDG q)
+sdg : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ctx n n UnitType
+sdg q = SingleGate (SDG q)
 
 public export
-tDag : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ctx n n UnitType
-tDag q = SingleGate (TDG q)
+tdg : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ctx n n UnitType
+tdg q = SingleGate (TDG q)
 
 public export
 sx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ctx n n UnitType
 sx q = SingleGate (SX q)
 
 public export
-sxDag : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ctx n n UnitType
-sxDag q = SingleGate (SXDG q)
+sxdg : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ctx n n UnitType
+sxdg q = SingleGate (SXDG q)
 
 public export
 rx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> (q : Fin n) -> Circuit ctx n n UnitType
@@ -125,8 +125,8 @@ measure : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ct
 measure q = Measure q
 
 public export
-measureArray : {0 ctx : ClassicalContext} -> {0 n : Nat} -> {k : Nat} -> (wires : Vect k (Fin n)) -> {auto 0 distinct : AllDistinct wires} -> Circuit ctx n n (BitArrayType k)
-measureArray wires = MeasureArray wires
+measureRegister : {0 ctx : ClassicalContext} -> {0 n : Nat} -> {k : Nat} -> (wires : Vect k (Fin n)) -> {auto 0 distinct : AllDistinct wires} -> Circuit ctx n n (BitArrayType k)
+measureRegister wires = MeasureArray wires
 
 public export
 reset : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ctx n n UnitType
@@ -155,72 +155,72 @@ parallel : {0 ctx : ClassicalContext} ->
 parallel left right = Parallel left right
 
 public export
-cnot : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
-cnot c t = SingleGate (CX c t)
+cx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
+cx c t = SingleGate (CX c t)
 
 public export
-ctrlY : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
-ctrlY c t = SingleGate (CY c t)
+cy : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
+cy c t = SingleGate (CY c t)
 
 public export
-ctrlZ : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
-ctrlZ c t = SingleGate (CZ c t)
+cz : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
+cz c t = SingleGate (CZ c t)
 
 public export
 swap : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (a, b : Fin n) -> {auto 0 neq : Not (a = b)} -> Circuit ctx n n UnitType
 swap a b = SingleGate (SWAP a b)
 
 public export
-ctrlH : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
-ctrlH c t = SingleGate (CH c t)
+ch : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
+ch c t = SingleGate (CH c t)
 
 public export
-ctrlS : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
-ctrlS c t = SingleGate (CS c t)
+cs : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
+cs c t = SingleGate (CS c t)
 
 public export
-ctrlSDag : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
-ctrlSDag c t = SingleGate (CSDG c t)
+csdg : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
+csdg c t = SingleGate (CSDG c t)
 
 public export
-ctrlT : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
-ctrlT c t = SingleGate (CT c t)
+ct : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
+ct c t = SingleGate (CT c t)
 
 public export
-ctrlTDag : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
-ctrlTDag c t = SingleGate (CTDG c t)
+ctdg : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
+ctdg c t = SingleGate (CTDG c t)
 
 public export
-ctrlSX : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
-ctrlSX c t = SingleGate (CSX c t)
+csx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
+csx c t = SingleGate (CSX c t)
 
 public export
-ctrlSXDag : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
-ctrlSXDag c t = SingleGate (CSXDG c t)
+csxdg : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
+csxdg c t = SingleGate (CSXDG c t)
 
 public export
-ctrlRx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
-ctrlRx angle c t = SingleGate (CRX angle c t)
+crx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
+crx angle c t = SingleGate (CRX angle c t)
 
 public export
-ctrlRy : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
-ctrlRy angle c t = SingleGate (CRY angle c t)
+cry : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
+cry angle c t = SingleGate (CRY angle c t)
 
 public export
-ctrlRz : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
-ctrlRz angle c t = SingleGate (CRZ angle c t)
+crz : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
+crz angle c t = SingleGate (CRZ angle c t)
 
 public export
-ctrlU1 : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
-ctrlU1 lambda c t = SingleGate (CU1 lambda c t)
+cu1 : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
+cu1 lambda c t = SingleGate (CU1 lambda c t)
 
 public export
-ctrlU2 : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> Radians -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
-ctrlU2 phi lambda c t = SingleGate (CU2 phi lambda c t)
+cu2 : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> Radians -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
+cu2 phi lambda c t = SingleGate (CU2 phi lambda c t)
 
 public export
-ctrlU3 : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> Radians -> Radians -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
-ctrlU3 theta phi lambda c t = SingleGate (CU3 theta phi lambda c t)
+cu3 : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> Radians -> Radians -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
+cu3 theta phi lambda c t = SingleGate (CU3 theta phi lambda c t)
 
 public export
 rxx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> (a, b : Fin n) -> {auto 0 neq : Not (a = b)} -> Circuit ctx n n UnitType
@@ -239,20 +239,20 @@ rzx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> (a, b : Fin n) -> 
 rzx angle a b = SingleGate (RZX angle a b)
 
 public export
-toffoli : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c1, c2, t : Fin n)
+ccx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c1, c2, t : Fin n)
         -> {auto 0 d12 : Not (c1 = c2)}
         -> {auto 0 d1t : Not (c1 = t)}
         -> {auto 0 d2t : Not (c2 = t)}
         -> Circuit ctx n n UnitType
-toffoli c1 c2 t = SingleGate (CCX c1 c2 t)
+ccx c1 c2 t = SingleGate (CCX c1 c2 t)
 
 public export
-fredkin : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, a, b : Fin n)
+cswap : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, a, b : Fin n)
         -> {auto 0 ab  : Not (a = b)}
         -> {auto 0 ca  : Not (c = a)}
         -> {auto 0 cb  : Not (c = b)}
         -> Circuit ctx n n UnitType
-fredkin c a b = SingleGate (CSWAP c a b)
+cswap c a b = SingleGate (CSWAP c a b)
 
 public export
 ctrl : {0 ctx : ClassicalContext} ->
