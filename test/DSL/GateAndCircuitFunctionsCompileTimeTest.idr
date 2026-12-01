@@ -1,9 +1,10 @@
 module DSL.GateAndCircuitFunctionsCompileTimeTest
 
 -- Compile-time checks that DSL functions evaluate while a module type checks.
--- The proofs in DSL.Gates and DSL.Control rely on functions such as
--- wiresUnitary and adjointUnitary doing so. A broken check stops the test
--- package from compiling; nothing runs at test time.
+-- The proofs in DSL.Adjoint and DSL.CircuitInverse rely on functions such as
+-- adjointUnitary and inv doing so. The functions of DSL.Gates are checked in
+-- DSL.GatesCompileTimeTest. A broken check stops the test package from
+-- compiling; nothing runs at test time.
 
 import Data.Fin
 import Data.Vect
@@ -17,70 +18,12 @@ import DSL.Gates
 %default total
 
 -- Each test states an equation that must hold by evaluation alone, so Refl
--- proves it while the module is type checked. The proofs in DSL.Gates and
--- DSL.Control rely on these functions reducing during type checking; a test
+-- proves it while the module is type checked. The proofs in DSL.Adjoint and
+-- DSL.CircuitInverse rely on these functions reducing during type checking; a test
 -- also fails if a function stops being public export. Selected wrong equations
 -- sit in failing blocks to show that Refl does not accept every equation.
 -- Expected values are written out in full: Idris may stop reducing when one
 -- side of the equation is the name of a top-level definition.
-
--- wiresUnitary computes the wire list checked by the Controlled constructor.
-
--- A single-wire gate uses exactly its operand, for any wire.
-wiresOfSingleWireGate : {n : Nat} -> (q : Fin n) -> wiresUnitary (H q) = (1 ** [q])
-wiresOfSingleWireGate q = Refl
-
--- A two-wire gate lists its control before its target, for any wires.
-wiresOfTwoWireGateListControlFirst : {n : Nat} -> (c, t : Fin n) ->
-  {auto 0 neq : Not (c = t)} -> wiresUnitary (CX c t) = (2 ** [c, t])
-wiresOfTwoWireGateListControlFirst c t = Refl
-
--- Rejects an equation listing the target of a two-wire gate before its control.
-failing "Mismatch between"
-  wiresOfTwoWireGateListTargetFirst :
-    wiresUnitary (CX {n = 2} 0 1) = (2 ** [1, 0])
-  wiresOfTwoWireGateListTargetFirst = Refl
-
--- SWAP keeps its operands in the order they were given.
-wiresOfSwapKeepOperandOrder : {n : Nat} -> (a, b : Fin n) ->
-  {auto 0 neq : Not (a = b)} -> wiresUnitary (SWAP a b) = (2 ** [a, b])
-wiresOfSwapKeepOperandOrder a b = Refl
-
--- A Toffoli gate lists both controls and then its target.
-wiresOfToffoliListControlsThenTarget : {n : Nat} -> (c1, c2, t : Fin n) ->
-  {auto 0 d12 : Not (c1 = c2)} -> {auto 0 d1t : Not (c1 = t)} ->
-  {auto 0 d2t : Not (c2 = t)} -> wiresUnitary (CCX c1 c2 t) = (3 ** [c1, c2, t])
-wiresOfToffoliListControlsThenTarget c1 c2 t = Refl
-
--- A Fredkin gate lists its control and then both swap targets.
-wiresOfFredkinListControlThenTargets : {n : Nat} -> (c, a, b : Fin n) ->
-  {auto 0 ab : Not (a = b)} -> {auto 0 ca : Not (c = a)} ->
-  {auto 0 cb : Not (c = b)} -> wiresUnitary (CSWAP c a b) = (3 ** [c, a, b])
-wiresOfFredkinListControlThenTargets c a b = Refl
-
--- An empty control list adds no wires to the inner gate.
-wiresOfEmptyControlsAreInnerWires :
-  wiresUnitary (the (UnitaryGate 1) (Controlled [] [] (X 0))) = (1 ** [0])
-wiresOfEmptyControlsAreInnerWires = Refl
-
--- Generic controls come first, in order, followed by the inner gate's wires.
-wiresOfControlledGateListControlsFirst :
-  wiresUnitary (the (UnitaryGate 3) (Controlled [0, 1] [One, Zero] (X 2)))
-    = (3 ** [0, 1, 2])
-wiresOfControlledGateListControlsFirst = Refl
-
--- Nested controls are flattened, outer controls first.
-wiresOfNestedControlledGateListOuterControlsFirst :
-  wiresUnitary (the (UnitaryGate 4) (Controlled [0] [Zero] (Controlled [1] [One] (CX 2 3))))
-    = (4 ** [0, 1, 2, 3])
-wiresOfNestedControlledGateListOuterControlsFirst = Refl
-
--- Rejects an equation that omits the wires of a nested Controlled gate.
-failing "Mismatch between"
-  wiresOfNestedControlledGateOmitInnerControls :
-    wiresUnitary (the (UnitaryGate 4) (Controlled [0] [Zero] (Controlled [1] [One] (CX 2 3))))
-      = (3 ** [0, 2, 3])
-  wiresOfNestedControlledGateOmitInnerControls = Refl
 
 -- adjointUnitary maps every gate to its inverse.
 

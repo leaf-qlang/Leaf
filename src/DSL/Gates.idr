@@ -133,6 +133,99 @@ mutual
   wiresUnitary (Controlled controlWires _ inner) =
     prependControlWiresToInnerWires controlWires (wiresUnitary inner)
 
+||| True for a Controlled wrapper, False for a primitive gate.
+public export
+isControlledGate : UnitaryGate n -> Bool
+isControlledGate (Controlled _ _ _) = True
+isControlledGate _ = False
+
+||| At most one layer of controls: a Controlled gate does not directly wrap another.
+public export
+0 ControlLayersAreFlat : UnitaryGate n -> Type
+ControlLayersAreFlat (Controlled _ _ inner) = So (not (isControlledGate inner))
+ControlLayersAreFlat _ = ()
+
+--------------------------------------------------------------------------------
+-- Control view
+--------------------------------------------------------------------------------
+
+-- A function whose last clause covers every primitive gate, such as
+-- isControlledGate, does not reduce on a gate variable. A proof about such a
+-- function would have to list every gate constructor. Matching on ControlView
+-- leaves two cases instead: controlView lists the constructors once and records
+-- what those last clauses give for a primitive gate.
+
+||| Tells a Controlled wrapper apart from a primitive gate. IsControlled carries
+||| the wrapper's fields, so a function can match on the view alone.
+public export
+data ControlView : UnitaryGate n -> Type where
+  IsControlled : {controlCount : Nat} -> (controls : Vect controlCount (Fin n)) ->
+                 (states : Vect controlCount QState) -> (inner : UnitaryGate n) ->
+                 {0 distinct : AllDistinct controls} ->
+                 {0 disjoint : Disjoint controls (snd (wiresUnitary inner))} ->
+                 ControlView (Controlled controls states inner {distinct} {disjoint})
+  IsPrimitive : (0 notControlled : So (not (isControlledGate gate))) ->
+                (0 primitiveIsFlat : ControlLayersAreFlat gate) ->
+                ControlView gate
+
+public export
+controlView : (gate : UnitaryGate n) -> ControlView gate
+controlView (Controlled controls states inner {distinct} {disjoint}) =
+  IsControlled controls states inner {distinct} {disjoint}
+controlView (Id _)             = IsPrimitive Oh ()
+controlView (X _)              = IsPrimitive Oh ()
+controlView (Y _)              = IsPrimitive Oh ()
+controlView (Z _)              = IsPrimitive Oh ()
+controlView (H _)              = IsPrimitive Oh ()
+controlView (S _)              = IsPrimitive Oh ()
+controlView (SDG _)            = IsPrimitive Oh ()
+controlView (T _)              = IsPrimitive Oh ()
+controlView (TDG _)            = IsPrimitive Oh ()
+controlView (SX _)             = IsPrimitive Oh ()
+controlView (SXDG _)           = IsPrimitive Oh ()
+controlView (RX _ _)           = IsPrimitive Oh ()
+controlView (RY _ _)           = IsPrimitive Oh ()
+controlView (RZ _ _)           = IsPrimitive Oh ()
+controlView (U _ _ _ _)        = IsPrimitive Oh ()
+controlView (U1 _ _)           = IsPrimitive Oh ()
+controlView (U2 _ _ _)         = IsPrimitive Oh ()
+controlView (U3 _ _ _ _)       = IsPrimitive Oh ()
+controlView (CX _ _)           = IsPrimitive Oh ()
+controlView (CY _ _)           = IsPrimitive Oh ()
+controlView (CZ _ _)           = IsPrimitive Oh ()
+controlView (CH _ _)           = IsPrimitive Oh ()
+controlView (CS _ _)           = IsPrimitive Oh ()
+controlView (CSDG _ _)         = IsPrimitive Oh ()
+controlView (CT _ _)           = IsPrimitive Oh ()
+controlView (CTDG _ _)         = IsPrimitive Oh ()
+controlView (CSX _ _)          = IsPrimitive Oh ()
+controlView (CSXDG _ _)        = IsPrimitive Oh ()
+controlView (CRX _ _ _)        = IsPrimitive Oh ()
+controlView (CRY _ _ _)        = IsPrimitive Oh ()
+controlView (CRZ _ _ _)        = IsPrimitive Oh ()
+controlView (CU1 _ _ _)        = IsPrimitive Oh ()
+controlView (CU2 _ _ _ _)      = IsPrimitive Oh ()
+controlView (CU3 _ _ _ _ _)    = IsPrimitive Oh ()
+controlView (SWAP _ _)         = IsPrimitive Oh ()
+controlView (RXX _ _ _)        = IsPrimitive Oh ()
+controlView (RYY _ _ _)        = IsPrimitive Oh ()
+controlView (RZZ _ _ _)        = IsPrimitive Oh ()
+controlView (RZX _ _ _)        = IsPrimitive Oh ()
+controlView (CCX _ _ _)        = IsPrimitive Oh ()
+controlView (CSWAP _ _ _)      = IsPrimitive Oh ()
+
+--------------------------------------------------------------------------------
+-- Flattening control layers
+--------------------------------------------------------------------------------
+
+-- The functions below match on the view of each gate they unwrap, never on the
+-- gate itself, so the proofs about them need one case for a Controlled wrapper
+-- and one for a primitive gate. The primitive case comes first in each of them:
+-- Idris first splits on an argument that the first clause matches against a
+-- constructor. With the Controlled case first, it would fill in the gate as a
+-- Controlled pattern and split on the gate, and the primitive case would again
+-- not reduce on a gate variable.
+
 ||| Move the controls of every nested layer below `outer` into one layer. Each
 ||| step separates the existing disjointness evidence and keeps the states in
 ||| the same order as the wires.
@@ -140,23 +233,22 @@ public export
 gatherControlLayers : {k : Nat} -> (outer : Vect k (Fin n)) -> Vect k QState ->
   (gate : UnitaryGate n) -> (0 distinct : AllDistinct outer) ->
   (0 disjoint : Disjoint outer (snd (wiresUnitary gate))) -> UnitaryGate n
-gatherControlLayers outer outerStates (Controlled more moreStates gate {distinct = moreDistinct} {disjoint = moreDisjoint})
-                    outerDistinct outerDisjoint =
-  gatherControlLayers (outer ++ more) (outerStates ++ moreStates) gate
-    (allDistinctAppend outerDistinct moreDistinct (fst (splitDisjointOnAppend more outerDisjoint)))
-    (snd (splitDisjointOnAppend more outerDisjoint) ++ moreDisjoint)
-gatherControlLayers outer outerStates gate distinct disjoint = Controlled outer outerStates gate {distinct} {disjoint}
+gatherControlLayers outer outerStates gate distinct disjoint with (controlView gate)
+  gatherControlLayers outer outerStates gate distinct disjoint | IsPrimitive _ _ =
+    Controlled outer outerStates gate {distinct} {disjoint}
+  gatherControlLayers outer outerStates _ outerDistinct outerDisjoint
+    | IsControlled more moreStates gate {distinct = moreDistinct} {disjoint = moreDisjoint} =
+      gatherControlLayers (outer ++ more) (outerStates ++ moreStates) gate
+        (allDistinctAppend outerDistinct moreDistinct (fst (splitDisjointOnAppend more outerDisjoint)))
+        (snd (splitDisjointOnAppend more outerDisjoint) ++ moreDisjoint)
 
 ||| Coalesce all outer control layers into one.
 public export
 flattenUnitaryControls : UnitaryGate n -> UnitaryGate n
-flattenUnitaryControls (Controlled controls states inner {distinct} {disjoint}) =
-  gatherControlLayers controls states inner distinct disjoint
-flattenUnitaryControls gate = gate
-
---------------------------------------------------------------------------------
--- Flattening control layers
---------------------------------------------------------------------------------
+flattenUnitaryControls gate with (controlView gate)
+  flattenUnitaryControls gate | IsPrimitive _ _ = gate
+  flattenUnitaryControls _ | IsControlled controls states inner {distinct} {disjoint} =
+    gatherControlLayers controls states inner distinct disjoint
 
 0 consPreservesEquality : {0 first : a} -> {rest : Vect n a} -> {other : Vect m a} ->
   rest ~=~ other -> first :: rest ~=~ first :: other
@@ -185,202 +277,34 @@ export
   (gate : UnitaryGate n) -> (0 distinct : AllDistinct outer) -> (0 disjoint : Disjoint outer (snd (wiresUnitary gate))) ->
   wiresUnitary (gatherControlLayers outer states gate distinct disjoint) =
     prependControlWiresToInnerWires outer (wiresUnitary gate)
-gatheringControlsPreservesWires outer states (Controlled more moreStates gate {distinct = moreDistinct} {disjoint = moreDisjoint})
-                                outerDistinct outerDisjoint =
-  trans (gatheringControlsPreservesWires (outer ++ more) (states ++ moreStates) gate _ _)
-        (prependingControlsTwice outer more (wiresUnitary gate))
-gatheringControlsPreservesWires outer states (Id q) _ _ = Refl
-gatheringControlsPreservesWires outer states (X q) _ _ = Refl
-gatheringControlsPreservesWires outer states (Y q) _ _ = Refl
-gatheringControlsPreservesWires outer states (Z q) _ _ = Refl
-gatheringControlsPreservesWires outer states (H q) _ _ = Refl
-gatheringControlsPreservesWires outer states (S q) _ _ = Refl
-gatheringControlsPreservesWires outer states (SDG q) _ _ = Refl
-gatheringControlsPreservesWires outer states (T q) _ _ = Refl
-gatheringControlsPreservesWires outer states (TDG q) _ _ = Refl
-gatheringControlsPreservesWires outer states (SX q) _ _ = Refl
-gatheringControlsPreservesWires outer states (SXDG q) _ _ = Refl
-gatheringControlsPreservesWires outer states (RX _ q) _ _ = Refl
-gatheringControlsPreservesWires outer states (RY _ q) _ _ = Refl
-gatheringControlsPreservesWires outer states (RZ _ q) _ _ = Refl
-gatheringControlsPreservesWires outer states (U _ _ _ q) _ _ = Refl
-gatheringControlsPreservesWires outer states (U1 _ q) _ _ = Refl
-gatheringControlsPreservesWires outer states (U2 _ _ q) _ _ = Refl
-gatheringControlsPreservesWires outer states (U3 _ _ _ q) _ _ = Refl
-gatheringControlsPreservesWires outer states (CX c t) _ _ = Refl
-gatheringControlsPreservesWires outer states (CY c t) _ _ = Refl
-gatheringControlsPreservesWires outer states (CZ c t) _ _ = Refl
-gatheringControlsPreservesWires outer states (CH c t) _ _ = Refl
-gatheringControlsPreservesWires outer states (CS c t) _ _ = Refl
-gatheringControlsPreservesWires outer states (CSDG c t) _ _ = Refl
-gatheringControlsPreservesWires outer states (CT c t) _ _ = Refl
-gatheringControlsPreservesWires outer states (CTDG c t) _ _ = Refl
-gatheringControlsPreservesWires outer states (CSX c t) _ _ = Refl
-gatheringControlsPreservesWires outer states (CSXDG c t) _ _ = Refl
-gatheringControlsPreservesWires outer states (CRX _ c t) _ _ = Refl
-gatheringControlsPreservesWires outer states (CRY _ c t) _ _ = Refl
-gatheringControlsPreservesWires outer states (CRZ _ c t) _ _ = Refl
-gatheringControlsPreservesWires outer states (CU1 _ c t) _ _ = Refl
-gatheringControlsPreservesWires outer states (CU2 _ _ c t) _ _ = Refl
-gatheringControlsPreservesWires outer states (CU3 _ _ _ c t) _ _ = Refl
-gatheringControlsPreservesWires outer states (SWAP a b) _ _ = Refl
-gatheringControlsPreservesWires outer states (RXX _ a b) _ _ = Refl
-gatheringControlsPreservesWires outer states (RYY _ a b) _ _ = Refl
-gatheringControlsPreservesWires outer states (RZZ _ a b) _ _ = Refl
-gatheringControlsPreservesWires outer states (RZX _ a b) _ _ = Refl
-gatheringControlsPreservesWires outer states (CCX c1 c2 t) _ _ = Refl
-gatheringControlsPreservesWires outer states (CSWAP c a b) _ _ = Refl
+gatheringControlsPreservesWires outer states gate distinct disjoint with (controlView gate)
+  gatheringControlsPreservesWires outer states gate distinct disjoint | IsPrimitive _ _ = Refl
+  gatheringControlsPreservesWires outer states _ outerDistinct outerDisjoint
+    | IsControlled more moreStates gate {distinct = moreDistinct} {disjoint = moreDisjoint} =
+      trans (gatheringControlsPreservesWires (outer ++ more) (states ++ moreStates) gate _ _)
+            (prependingControlsTwice outer more (wiresUnitary gate))
 
 ||| Flattening changes how controls are grouped, never which wires a gate uses.
 export
 0 flatteningControlsPreservesWires : (gate : UnitaryGate n) -> wiresUnitary (flattenUnitaryControls gate) = wiresUnitary gate
-flatteningControlsPreservesWires (Controlled controls states inner {distinct} {disjoint}) =
-  gatheringControlsPreservesWires controls states inner distinct disjoint
-flatteningControlsPreservesWires (Id q) = Refl
-flatteningControlsPreservesWires (X q) = Refl
-flatteningControlsPreservesWires (Y q) = Refl
-flatteningControlsPreservesWires (Z q) = Refl
-flatteningControlsPreservesWires (H q) = Refl
-flatteningControlsPreservesWires (S q) = Refl
-flatteningControlsPreservesWires (SDG q) = Refl
-flatteningControlsPreservesWires (T q) = Refl
-flatteningControlsPreservesWires (TDG q) = Refl
-flatteningControlsPreservesWires (SX q) = Refl
-flatteningControlsPreservesWires (SXDG q) = Refl
-flatteningControlsPreservesWires (RX _ q) = Refl
-flatteningControlsPreservesWires (RY _ q) = Refl
-flatteningControlsPreservesWires (RZ _ q) = Refl
-flatteningControlsPreservesWires (U _ _ _ q) = Refl
-flatteningControlsPreservesWires (U1 _ q) = Refl
-flatteningControlsPreservesWires (U2 _ _ q) = Refl
-flatteningControlsPreservesWires (U3 _ _ _ q) = Refl
-flatteningControlsPreservesWires (CX c t) = Refl
-flatteningControlsPreservesWires (CY c t) = Refl
-flatteningControlsPreservesWires (CZ c t) = Refl
-flatteningControlsPreservesWires (CH c t) = Refl
-flatteningControlsPreservesWires (CS c t) = Refl
-flatteningControlsPreservesWires (CSDG c t) = Refl
-flatteningControlsPreservesWires (CT c t) = Refl
-flatteningControlsPreservesWires (CTDG c t) = Refl
-flatteningControlsPreservesWires (CSX c t) = Refl
-flatteningControlsPreservesWires (CSXDG c t) = Refl
-flatteningControlsPreservesWires (CRX _ c t) = Refl
-flatteningControlsPreservesWires (CRY _ c t) = Refl
-flatteningControlsPreservesWires (CRZ _ c t) = Refl
-flatteningControlsPreservesWires (CU1 _ c t) = Refl
-flatteningControlsPreservesWires (CU2 _ _ c t) = Refl
-flatteningControlsPreservesWires (CU3 _ _ _ c t) = Refl
-flatteningControlsPreservesWires (SWAP a b) = Refl
-flatteningControlsPreservesWires (RXX _ a b) = Refl
-flatteningControlsPreservesWires (RYY _ a b) = Refl
-flatteningControlsPreservesWires (RZZ _ a b) = Refl
-flatteningControlsPreservesWires (RZX _ a b) = Refl
-flatteningControlsPreservesWires (CCX c1 c2 t) = Refl
-flatteningControlsPreservesWires (CSWAP c a b) = Refl
-
-||| True for a Controlled wrapper, False for a primitive gate.
-public export
-isControlledGate : UnitaryGate n -> Bool
-isControlledGate (Controlled _ _ _) = True
-isControlledGate _ = False
-
-||| At most one layer of controls: a Controlled gate does not directly wrap another.
-public export
-0 ControlLayersAreFlat : UnitaryGate n -> Type
-ControlLayersAreFlat (Controlled _ _ inner) = So (not (isControlledGate inner))
-ControlLayersAreFlat _ = ()
+flatteningControlsPreservesWires gate with (controlView gate)
+  flatteningControlsPreservesWires gate | IsPrimitive _ _ = Refl
+  flatteningControlsPreservesWires _ | IsControlled controls states inner {distinct} {disjoint} =
+    gatheringControlsPreservesWires controls states inner distinct disjoint
 
 export
 0 gatheredControlsAreFlat : {k : Nat} -> (outer : Vect k (Fin n)) -> (states : Vect k QState) ->
   (gate : UnitaryGate n) -> (0 distinct : AllDistinct outer) -> (0 disjoint : Disjoint outer (snd (wiresUnitary gate))) ->
   ControlLayersAreFlat (gatherControlLayers outer states gate distinct disjoint)
-gatheredControlsAreFlat outer states (Controlled more moreStates gate) _ _ =
-  gatheredControlsAreFlat (outer ++ more) (states ++ moreStates) gate _ _
-gatheredControlsAreFlat outer states (Id q) _ _ = Oh
-gatheredControlsAreFlat outer states (X q) _ _ = Oh
-gatheredControlsAreFlat outer states (Y q) _ _ = Oh
-gatheredControlsAreFlat outer states (Z q) _ _ = Oh
-gatheredControlsAreFlat outer states (H q) _ _ = Oh
-gatheredControlsAreFlat outer states (S q) _ _ = Oh
-gatheredControlsAreFlat outer states (SDG q) _ _ = Oh
-gatheredControlsAreFlat outer states (T q) _ _ = Oh
-gatheredControlsAreFlat outer states (TDG q) _ _ = Oh
-gatheredControlsAreFlat outer states (SX q) _ _ = Oh
-gatheredControlsAreFlat outer states (SXDG q) _ _ = Oh
-gatheredControlsAreFlat outer states (RX _ q) _ _ = Oh
-gatheredControlsAreFlat outer states (RY _ q) _ _ = Oh
-gatheredControlsAreFlat outer states (RZ _ q) _ _ = Oh
-gatheredControlsAreFlat outer states (U _ _ _ q) _ _ = Oh
-gatheredControlsAreFlat outer states (U1 _ q) _ _ = Oh
-gatheredControlsAreFlat outer states (U2 _ _ q) _ _ = Oh
-gatheredControlsAreFlat outer states (U3 _ _ _ q) _ _ = Oh
-gatheredControlsAreFlat outer states (CX c t) _ _ = Oh
-gatheredControlsAreFlat outer states (CY c t) _ _ = Oh
-gatheredControlsAreFlat outer states (CZ c t) _ _ = Oh
-gatheredControlsAreFlat outer states (CH c t) _ _ = Oh
-gatheredControlsAreFlat outer states (CS c t) _ _ = Oh
-gatheredControlsAreFlat outer states (CSDG c t) _ _ = Oh
-gatheredControlsAreFlat outer states (CT c t) _ _ = Oh
-gatheredControlsAreFlat outer states (CTDG c t) _ _ = Oh
-gatheredControlsAreFlat outer states (CSX c t) _ _ = Oh
-gatheredControlsAreFlat outer states (CSXDG c t) _ _ = Oh
-gatheredControlsAreFlat outer states (CRX _ c t) _ _ = Oh
-gatheredControlsAreFlat outer states (CRY _ c t) _ _ = Oh
-gatheredControlsAreFlat outer states (CRZ _ c t) _ _ = Oh
-gatheredControlsAreFlat outer states (CU1 _ c t) _ _ = Oh
-gatheredControlsAreFlat outer states (CU2 _ _ c t) _ _ = Oh
-gatheredControlsAreFlat outer states (CU3 _ _ _ c t) _ _ = Oh
-gatheredControlsAreFlat outer states (SWAP a b) _ _ = Oh
-gatheredControlsAreFlat outer states (RXX _ a b) _ _ = Oh
-gatheredControlsAreFlat outer states (RYY _ a b) _ _ = Oh
-gatheredControlsAreFlat outer states (RZZ _ a b) _ _ = Oh
-gatheredControlsAreFlat outer states (RZX _ a b) _ _ = Oh
-gatheredControlsAreFlat outer states (CCX c1 c2 t) _ _ = Oh
-gatheredControlsAreFlat outer states (CSWAP c a b) _ _ = Oh
+gatheredControlsAreFlat outer states gate distinct disjoint with (controlView gate)
+  gatheredControlsAreFlat outer states gate distinct disjoint | IsPrimitive notControlled _ = notControlled
+  gatheredControlsAreFlat outer states _ _ _ | IsControlled more moreStates gate =
+    gatheredControlsAreFlat (outer ++ more) (states ++ moreStates) gate _ _
 
 ||| Flattening leaves at most one layer of controls.
 export
 0 flattenedControlsAreFlat : (gate : UnitaryGate n) -> ControlLayersAreFlat (flattenUnitaryControls gate)
-flattenedControlsAreFlat (Controlled controls states inner {distinct} {disjoint}) =
-  gatheredControlsAreFlat controls states inner distinct disjoint
-flattenedControlsAreFlat (Id q) = ()
-flattenedControlsAreFlat (X q) = ()
-flattenedControlsAreFlat (Y q) = ()
-flattenedControlsAreFlat (Z q) = ()
-flattenedControlsAreFlat (H q) = ()
-flattenedControlsAreFlat (S q) = ()
-flattenedControlsAreFlat (SDG q) = ()
-flattenedControlsAreFlat (T q) = ()
-flattenedControlsAreFlat (TDG q) = ()
-flattenedControlsAreFlat (SX q) = ()
-flattenedControlsAreFlat (SXDG q) = ()
-flattenedControlsAreFlat (RX _ q) = ()
-flattenedControlsAreFlat (RY _ q) = ()
-flattenedControlsAreFlat (RZ _ q) = ()
-flattenedControlsAreFlat (U _ _ _ q) = ()
-flattenedControlsAreFlat (U1 _ q) = ()
-flattenedControlsAreFlat (U2 _ _ q) = ()
-flattenedControlsAreFlat (U3 _ _ _ q) = ()
-flattenedControlsAreFlat (CX c t) = ()
-flattenedControlsAreFlat (CY c t) = ()
-flattenedControlsAreFlat (CZ c t) = ()
-flattenedControlsAreFlat (CH c t) = ()
-flattenedControlsAreFlat (CS c t) = ()
-flattenedControlsAreFlat (CSDG c t) = ()
-flattenedControlsAreFlat (CT c t) = ()
-flattenedControlsAreFlat (CTDG c t) = ()
-flattenedControlsAreFlat (CSX c t) = ()
-flattenedControlsAreFlat (CSXDG c t) = ()
-flattenedControlsAreFlat (CRX _ c t) = ()
-flattenedControlsAreFlat (CRY _ c t) = ()
-flattenedControlsAreFlat (CRZ _ c t) = ()
-flattenedControlsAreFlat (CU1 _ c t) = ()
-flattenedControlsAreFlat (CU2 _ _ c t) = ()
-flattenedControlsAreFlat (CU3 _ _ _ c t) = ()
-flattenedControlsAreFlat (SWAP a b) = ()
-flattenedControlsAreFlat (RXX _ a b) = ()
-flattenedControlsAreFlat (RYY _ a b) = ()
-flattenedControlsAreFlat (RZZ _ a b) = ()
-flattenedControlsAreFlat (RZX _ a b) = ()
-flattenedControlsAreFlat (CCX c1 c2 t) = ()
-flattenedControlsAreFlat (CSWAP c a b) = ()
+flattenedControlsAreFlat gate with (controlView gate)
+  flattenedControlsAreFlat gate | IsPrimitive _ primitiveIsFlat = primitiveIsFlat
+  flattenedControlsAreFlat _ | IsControlled controls states inner {distinct} {disjoint} =
+    gatheredControlsAreFlat controls states inner distinct disjoint

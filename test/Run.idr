@@ -11,6 +11,7 @@ import DSL.CircuitMonadicStyleCompileTimeTest
 import DSL.CircuitRenamingCompileTimeTest
 import DSL.CircuitRenamingTest
 import DSL.GateAndCircuitFunctionsCompileTimeTest
+import DSL.GatesCompileTimeTest
 import DSL.IntrinsicProofsCompileTimeTest
 import DSL.RadiansArithmeticTest
 import DSL.RadiansCompileTimeTest

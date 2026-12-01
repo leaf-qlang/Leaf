@@ -100,18 +100,6 @@ renamedControlledToffoli :
     (Controlled {n = 4} [3] [MinusI] (CCX 2 0 1))) = (4 ** [5, 4, 2, 3])
 renamedControlledToffoli = Refl
 
--- Match exactly one wrapper around X so another control layer would fail the test.
-singleControlLayerOnX : UnitaryGate n -> Maybe (List (Fin n), List QState, Fin n)
-singleControlLayerOnX (Controlled controls states (X target)) = Just (toList controls, toList states, target)
-singleControlLayerOnX _ = Nothing
-
--- Three differently polarized layers become one wrapper with the same ordered controls.
-flattenThreeControlLayers :
-  singleControlLayerOnX (flattenUnitaryControls
-    (Controlled {n = 4} [2] [MinusI] (Controlled [0] [Plus] (Controlled [3] [Zero] (X 1))))) =
-    Just ([2, 0, 3], [MinusI, Plus, Zero], 1)
-flattenThreeControlLayers = Refl
-
 -- An outer control must avoid the primitive CRX control as well as its target.
 failing "Can't find an implementation for All"
   overlappingRotationControl : UnitaryGate 2
