@@ -35,6 +35,28 @@ resetOperationIsResetCircuit = Refl
 discardOperationIsDiscardCircuit : discard {ctx = []} {n = 1} 1 = DiscardQubit 1
 discardOperationIsDiscardCircuit = Refl
 
+-- The allocate operation is the allocation circuit.
+allocateOperationIsAllocationCircuit : allocate {ctx = []} {n = 1} [Zero, One] = AllocateQubits [Zero, One]
+allocateOperationIsAllocationCircuit = Refl
+
+-- The parallel operation is the parallel circuit.
+parallelOperationIsParallelCircuit :
+  parallel {ctx = []} (x {n = 1} 0) (hadamard {n = 2} 1)
+    = Parallel (SingleGate (X {n = 1} 0)) (SingleGate (H {n = 2} 1))
+parallelOperationIsParallelCircuit = Refl
+
+-- An allocation grows the register, and a parallel line splits it into two parts.
+allocateThenRunInParallel : {0 ctx : ClassicalContext} -> Circuit ctx 1 3 UnitType
+allocateThenRunInParallel = do
+  allocate [Zero, One]
+  parallel (hadamard {n = 1} 0) (cnot {n = 2} 0 1)
+
+allocatingThenRunningInParallelSequencesBoth :
+  allocateThenRunInParallel {ctx = []}
+    = Sequence (AllocateQubits {ctx = []} {n = 1} [Zero, One])
+        (Parallel (SingleGate (H {n = 1} 0)) (SingleGate (CX {n = 2} 0 1)))
+allocatingThenRunningInParallelSequencesBoth = Refl
+
 -- A do block runs its lines in order.
 doBlockSequencesGatesInOrder :
   the (Circuit [] 2 2 UnitType) (do hadamard 0; cnot 0 1)

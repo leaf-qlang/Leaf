@@ -327,6 +327,18 @@ discardHelperAppendsDiscard : {n : Nat} -> (q : Fin (S n)) ->
   DSL.CircuitFunctionalStyle.discard q (EmptyCircuit {ctx = []}) = Sequence EmptyCircuit (DiscardQubit q)
 discardHelperAppendsDiscard q = Refl
 
+-- The allocate helper appends an allocation, and the output width grows by the number of states.
+allocateHelperAppendsAllocation :
+  DSL.CircuitFunctionalStyle.allocate [Zero, One] (EmptyCircuit {ctx = []} {n = 1})
+    = Sequence EmptyCircuit (AllocateQubits [Zero, One])
+allocateHelperAppendsAllocation = Refl
+
+-- The parallel helper appends both circuits side by side.
+parallelHelperAppendsParallelCircuits :
+  DSL.CircuitFunctionalStyle.parallel (SingleGate (X {n = 1} 0)) (SingleGate (H {n = 2} 1)) (EmptyCircuit {ctx = []} {n = 3})
+    = Sequence EmptyCircuit (Parallel (SingleGate (X {n = 1} 0)) (SingleGate (H {n = 2} 1)))
+parallelHelperAppendsParallelCircuits = Refl
+
 -- A chain can measure a wire after discarding another one.
 discardThenMeasure :
   DSL.CircuitFunctionalStyle.measure 0 (DSL.CircuitFunctionalStyle.discard 1 (EmptyCircuit {ctx = []} {n = 2}))

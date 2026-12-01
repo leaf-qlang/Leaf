@@ -16,13 +16,17 @@ public export
 balancedOracle : Circuit [] 2 2 UnitType
 balancedOracle = cnot 0 1 EmptyCircuit
 
+||| Wire 0 is the query qubit and wire 1 is the target qubit of the oracle.
 public export
 deutsch : Circuit [] 2 2 UnitType -> Circuit [] 0 2 BitType
 deutsch oracle =
-  let prepared = hadamard 1 (hadamard 0 EmptyCircuit)
-      queried = Sequence prepared oracle
-      result = measure 0 (hadamard 0 queried)
-  in Sequence (AllocateQubits [Zero, One]) result
+  let allocated = allocate [Zero, One] EmptyCircuit
+      queryInPlusState = hadamard 0 allocated
+      targetInMinusState = hadamard 1 queryInPlusState
+      oracleApplied = Sequence targetInMinusState oracle
+      queryInterfered = hadamard 0 oracleApplied
+      queryMeasured = measure 0 queryInterfered
+  in queryMeasured
 
 ||| The measurement of wire 0 is deterministically 0.
 public export

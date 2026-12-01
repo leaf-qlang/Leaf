@@ -137,6 +137,23 @@ public export
 discard : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin (S n)) -> Circuit ctx (S n) n UnitType
 discard q = DiscardQubit q
 
+-- Appends one fresh qubit per initial state, in list order, so the register
+-- has that many more wires after this line.
+public export
+allocate : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (states : List QState) -> Circuit ctx n (n + length states) UnitType
+allocate states = AllocateQubits states
+
+-- Runs two circuits side by side: the left one on the first wires of the
+-- register, the right one on the remaining wires.
+public export
+parallel : {0 ctx : ClassicalContext} ->
+           {leftInputWidth, leftOutputWidth : Nat} ->
+           {0 rightInputWidth, rightOutputWidth : Nat} ->
+           Circuit ctx leftInputWidth leftOutputWidth UnitType ->
+           Circuit ctx rightInputWidth rightOutputWidth UnitType ->
+           Circuit ctx (leftInputWidth + rightInputWidth) (leftOutputWidth + rightOutputWidth) UnitType
+parallel left right = Parallel left right
+
 public export
 cnot : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
 cnot c t = SingleGate (CX c t)
@@ -231,7 +248,7 @@ toffoli c1 c2 t = SingleGate (CCX c1 c2 t)
 
 public export
 fredkin : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, a, b : Fin n)
-        -> {auto 0 cab : Not (a = b)}
+        -> {auto 0 ab  : Not (a = b)}
         -> {auto 0 ca  : Not (c = a)}
         -> {auto 0 cb  : Not (c = b)}
         -> Circuit ctx n n UnitType

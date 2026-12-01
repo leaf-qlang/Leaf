@@ -236,6 +236,30 @@ discard : {0 ctx : ClassicalContext} ->
           Circuit ctx inputWidth outputWidth UnitType
 discard q circ = Sequence circ (DiscardQubit q)
 
+-- Appends one fresh qubit per initial state, in list order, so the circuit
+-- has that many more output wires.
+public export
+allocate : {0 ctx : ClassicalContext} ->
+           {0 inputWidth : Nat} ->
+           {0 outputWidth : Nat} ->
+           (states : List QState) ->
+           Circuit ctx inputWidth outputWidth UnitType ->
+           Circuit ctx inputWidth (outputWidth + length states) UnitType
+allocate states circ = Sequence circ (AllocateQubits states)
+
+-- Runs two circuits side by side after the circuit built so far: the left one
+-- on its first output wires, the right one on the remaining output wires.
+public export
+parallel : {0 ctx : ClassicalContext} ->
+           {0 inputWidth : Nat} ->
+           {leftInputWidth, leftOutputWidth : Nat} ->
+           {0 rightInputWidth, rightOutputWidth : Nat} ->
+           Circuit ctx leftInputWidth leftOutputWidth UnitType ->
+           Circuit ctx rightInputWidth rightOutputWidth UnitType ->
+           Circuit ctx inputWidth (leftInputWidth + rightInputWidth) UnitType ->
+           Circuit ctx inputWidth (leftOutputWidth + rightOutputWidth) UnitType
+parallel left right circ = Sequence circ (Parallel left right)
+
 
 -- Two-qbit gates
 public export
@@ -483,7 +507,7 @@ fredkin : {0 ctx : ClassicalContext} ->
           {0 inputWidth : Nat} ->
           {0 outputWidth : Nat} ->
           (c, a, b : Fin outputWidth) ->
-          {auto 0 cab : Not (a = b)} ->
+          {auto 0 ab  : Not (a = b)} ->
           {auto 0 ca  : Not (c = a)} ->
           {auto 0 cb  : Not (c = b)} ->
           Circuit ctx inputWidth outputWidth UnitType ->
