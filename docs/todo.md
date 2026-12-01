@@ -5,11 +5,10 @@ This document compiles a list of features which are covered by the [language doc
 
 Higher priority:
 
-- Lean 4 code generation.
+- Add a classical expression language to Idris2 DSL + Lean exported code.
 - Modules and imports.
 - Uncomputation support, enable: `:=`, `uncompute`, `scratch`.
 - Add support for `affine` qubits.
-- Add a classical expression language to Idris2 DSL.
 - Add parametrized angles to language code, Idris2 DSL, OpenQASM 3 serializer.
 - Handle supports adjoint/ctrl function clauses.
 - Support for `adjoint` operation.
