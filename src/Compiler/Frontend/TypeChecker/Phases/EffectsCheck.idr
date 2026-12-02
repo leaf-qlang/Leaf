@@ -7,5 +7,5 @@ import Compiler.Frontend.Syntax.AST
 
 export
 checkEffects : TypeTables -> TypedSourceFile -> Either TypeError ()
-
+checkEffects typeTables typedSourceFile = pure ()
 

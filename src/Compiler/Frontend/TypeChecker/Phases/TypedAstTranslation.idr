@@ -6,10 +6,7 @@ import Compiler.Frontend.ASTData
 import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.Syntax.AST
 import Data.List1
-import Compiler.Frontend.ASTData
-import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.Syntax.Attribute
-import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.Syntax.Contract
 import Compiler.Frontend.Syntax.Common
 import Compiler.Frontend.Syntax.Doc
@@ -21,321 +18,321 @@ import Compiler.Frontend.Syntax.Type
 
 %default total
 
-typecheckNode : AstInfo -> ProvenanceMetadata -> a -> TypedAstNode a
-typecheckNode astInfo (MkProvenanceMetadata provenance) =
+translateNode : AstInfo -> ProvenanceMetadata -> a -> TypedAstNode a
+translateNode astInfo (MkProvenanceMetadata provenance) =
   typedAstNode astInfo provenance
 
-typecheckAstNode : {a : Type} -> AstNode ResolvedAstPhase a -> AstNode TypedAstPhase a
-typecheckAstNode (MkAstNode docInfo (MkProvenanceMetadata provenance) value) = typecheckNode docInfo (MkProvenanceMetadata provenance) value
+translateAstNode : {a : Type} -> AstNode ResolvedAstPhase a -> AstNode TypedAstPhase a
+translateAstNode (MkAstNode docInfo (MkProvenanceMetadata provenance) value) = translateNode docInfo (MkProvenanceMetadata provenance) value
 
-typecheckName : ResolvedName -> TypedName
-typecheckName (MkAstNode nameInfo (MkProvenanceMetadata provenance) (MkResolvedNameNode nameText symbolId)) =
-  typecheckNode nameInfo (MkProvenanceMetadata provenance) $
+translateName : ResolvedName -> TypedName
+translateName (MkAstNode nameInfo (MkProvenanceMetadata provenance) (MkResolvedNameNode nameText symbolId)) =
+  translateNode nameInfo (MkProvenanceMetadata provenance) $
     MkResolvedNameNode nameText symbolId
 
-typecheckMemberName : AstNode ResolvedAstPhase (MemberNameFor ResolvedAstPhase) -> TypedName
-typecheckMemberName = ?typecheckMemberNameH
+translateMemberName : AstNode ResolvedAstPhase (MemberNameFor ResolvedAstPhase) -> TypedName
+translateMemberName = notImplemented __FILE__ {function = "translateMemberName"} {feature = "MemberName"}
 
-typecheckAttribute : ResolvedAttribute -> TypedAttribute
-typecheckAttribute (MkAstNode attributeInfo (MkProvenanceMetadata provenance) (MkAttributeNode name arguments)) =
-  typecheckNode attributeInfo (MkProvenanceMetadata provenance) $
+translateAttribute : ResolvedAttribute -> TypedAttribute
+translateAttribute (MkAstNode attributeInfo (MkProvenanceMetadata provenance) (MkAttributeNode name arguments)) =
+  translateNode attributeInfo (MkProvenanceMetadata provenance) $
     MkAttributeNode
-      (typecheckAstNode name)
-      (map (map typecheckAstNode) arguments)
+      (translateAstNode name)
+      (map (map translateAstNode) arguments)
 
-typecheckPath : ResolvedPath -> TypedPath
-typecheckPath (MkAstNode pathAstInfo (MkProvenanceMetadata provenance) (MkResolvedPathNode firstSegmentText remainingSegmentTexts targetSymbolId)) =
-  typecheckNode pathAstInfo (MkProvenanceMetadata provenance) $
+translatePath : ResolvedPath -> TypedPath
+translatePath (MkAstNode pathAstInfo (MkProvenanceMetadata provenance) (MkResolvedPathNode firstSegmentText remainingSegmentTexts targetSymbolId)) =
+  translateNode pathAstInfo (MkProvenanceMetadata provenance) $
     MkResolvedPathNode firstSegmentText remainingSegmentTexts targetSymbolId
 
-typecheckPattern : ResolvedPattern -> TypedPattern
-typecheckPattern (MkAstNode patternInfo (MkProvenanceMetadata provenance) patternNode) =
-  typecheckNode patternInfo (MkProvenanceMetadata provenance) $
+translatePattern : ResolvedPattern -> TypedPattern
+translatePattern (MkAstNode patternInfo (MkProvenanceMetadata provenance) patternNode) =
+  translateNode patternInfo (MkProvenanceMetadata provenance) $
     case patternNode of
       PatternWildcard =>
         PatternWildcard
       PatternName mutability binderName =>
-        PatternName mutability (typecheckName binderName)
+        PatternName mutability (translateName binderName)
       PatternPath valuePath =>
-        PatternPath (typecheckPath valuePath)
+        PatternPath (translatePath valuePath)
       PatternLiteral literal =>
-        PatternLiteral (typecheckAstNode literal)
+        PatternLiteral (translateAstNode literal)
       PatternParenthesized innerPattern =>
-        unreachable __FILE__ {function = "typecheckPattern"} {reason = "parenthesized patterns should have been removed during desugaring"}
+        unreachable __FILE__ {function = "translatePattern"} {reason = "parenthesized patterns should have been removed during desugaring"}
       PatternTuple elementPatterns =>
         PatternTuple (map recur elementPatterns)
       PatternArray elementPatterns =>
         PatternArray (map recur elementPatterns)
       PatternStruct structPath fieldPatterns =>
         PatternStruct
-          (typecheckPath structPath)
-          (map typecheckStructPatternField fieldPatterns)
+          (translatePath structPath)
+          (map translateStructPatternField fieldPatterns)
       PatternEnumTuple variantPath argumentPatterns =>
         PatternEnumTuple
-          (typecheckPath variantPath)
+          (translatePath variantPath)
           (map recur argumentPatterns)
   where
     recur : ResolvedPattern -> TypedPattern
     recur pattern =
-      typecheckPattern (assert_smaller patternNode pattern)
+      translatePattern (assert_smaller patternNode pattern)
 
-    typecheckStructPatternField : ResolvedStructPatternField -> TypedStructPatternField
-    typecheckStructPatternField (MkAstNode fieldInfo (MkProvenanceMetadata provenance) fieldNode) =
-      typecheckNode fieldInfo (MkProvenanceMetadata provenance) $
+    translateStructPatternField : ResolvedStructPatternField -> TypedStructPatternField
+    translateStructPatternField (MkAstNode fieldInfo (MkProvenanceMetadata provenance) fieldNode) =
+      translateNode fieldInfo (MkProvenanceMetadata provenance) $
         case fieldNode of
           StructPatternFieldShorthand mutability fieldAndBinderName =>
             StructPatternFieldShorthand
               mutability
-              (typecheckName fieldAndBinderName)
+              (translateName fieldAndBinderName)
           StructPatternFieldExplicit fieldName fieldPattern =>
             StructPatternFieldExplicit
-              (typecheckName fieldName)
+              (translateName fieldName)
               (recur fieldPattern)
 
 mutual
-  typecheckExpressionNode : ExpressionNode ResolvedAstPhase -> ExpressionNode TypedAstPhase
-  typecheckExpressionNode expression =
+  translateExpressionNode : ExpressionNode ResolvedAstPhase -> ExpressionNode TypedAstPhase
+  translateExpressionNode expression =
     case expression of
-      ExprLiteral literal => ExprLiteral (typecheckAstNode literal)
-      ExprName name => ExprName (typecheckName name)
-      ExprPath path => ExprPath (typecheckPath path)
+      ExprLiteral literal => ExprLiteral (translateAstNode literal)
+      ExprName name => ExprName (translateName name)
+      ExprPath path => ExprPath (translatePath path)
       ExprBuiltin builtin => ExprBuiltin builtin
       ExprSelf selfReceiver => ExprSelf selfReceiver
-      ExprParenthesized inner => unreachable __FILE__ {function = "typecheckExpressionNode"} {reason = "parenthesized expressions should have been removed during desugaring"}
-      ExprTuple elements => ExprTuple (map typecheckNestedExpression elements)
-      ExprArray elements => ExprArray (map typecheckNestedExpression elements)
-      ExprRepeatedArray element count => ExprRepeatedArray (typecheckNestedExpression element) (typecheckNestedExpression count)
-      ExprStructLiteral path fields => notImplemented __FILE__ {function = "typecheckExpressionNode"} {feature = "ExprStructLiteral"}
-      ExprCall callee arguments => ExprCall (typecheckNestedExpression callee) (map typecheckNestedExpression arguments)
-      ExprMethodCall receiver name arguments => ExprMethodCall (typecheckNestedExpression receiver) (typecheckMemberName name) (map typecheckNestedExpression arguments)
-      ExprField object name => ExprField (typecheckNestedExpression object) (typecheckMemberName name)
-      ExprTupleIndex tuple indexText => ExprTupleIndex (typecheckNestedExpression tuple) indexText
-      ExprIndex object index => ExprIndex (typecheckNestedExpression object) (typecheckNestedExpression index)
-      ExprUnary operator operand => ExprUnary (typecheckAstNode operator) (typecheckNestedExpression operand)
-      ExprBinary operator left right => ExprBinary (typecheckAstNode operator) (typecheckNestedExpression left) (typecheckNestedExpression right)
-      ExprRange start operator end => ExprRange (map typecheckNestedExpression start) (typecheckAstNode operator) (map typecheckNestedExpression end)
-      ExprCast operand target => ExprCast (typecheckNestedExpression operand) (typecheckType target)
-      ExprBlock block => ExprBlock (typecheckBlockExpression block)
-      ExprIf ifNode => ExprIf (typecheckIfNode ifNode)
-      ExprQIf ifNode => notImplemented __FILE__ {function = "typecheckExpressionNode"} {feature = "ExprQIf"}
-      ExprSIf ifNode => notImplemented __FILE__ {function = "typecheckExpressionNode"} {feature = "ExprSIf"}
-      ExprMatch matchNode => notImplemented __FILE__ {function = "typecheckExpressionNode"} {feature = "ExprMatch"}
-      ExprQMatch matchNode => notImplemented __FILE__ {function = "typecheckExpressionNode"} {feature = "ExprQMatch"}
-      ExprSMatch matchNode => notImplemented __FILE__ {function = "typecheckExpressionNode"} {feature = "ExprSMatch"}
-      ExprLoop body => ExprLoop (typecheckBlockExpression body)
-      ExprWhile condition body => ExprWhile (typecheckNestedExpression condition) (typecheckBlockExpression body)
-      ExprFor pattern iterator body => ExprFor (typecheckPattern pattern) (typecheckNestedExpression iterator) (typecheckBlockExpression body)
-      ExprBreak value => ExprBreak (map typecheckNestedExpression value)
+      ExprParenthesized inner => unreachable __FILE__ {function = "translateExpressionNode"} {reason = "parenthesized expressions should have been removed during desugaring"}
+      ExprTuple elements => ExprTuple (map translateNestedExpression elements)
+      ExprArray elements => ExprArray (map translateNestedExpression elements)
+      ExprRepeatedArray element count => ExprRepeatedArray (translateNestedExpression element) (translateNestedExpression count)
+      ExprStructLiteral path fields => notImplemented __FILE__ {function = "translateExpressionNode"} {feature = "ExprStructLiteral"}
+      ExprCall callee arguments => ExprCall (translateNestedExpression callee) (map translateNestedExpression arguments)
+      ExprMethodCall receiver name arguments => ExprMethodCall (translateNestedExpression receiver) (translateMemberName name) (map translateNestedExpression arguments)
+      ExprField object name => ExprField (translateNestedExpression object) (translateMemberName name)
+      ExprTupleIndex tuple indexText => ExprTupleIndex (translateNestedExpression tuple) indexText
+      ExprIndex object index => ExprIndex (translateNestedExpression object) (translateNestedExpression index)
+      ExprUnary operator operand => ExprUnary (translateAstNode operator) (translateNestedExpression operand)
+      ExprBinary operator left right => ExprBinary (translateAstNode operator) (translateNestedExpression left) (translateNestedExpression right)
+      ExprRange start operator end => ExprRange (map translateNestedExpression start) (translateAstNode operator) (map translateNestedExpression end)
+      ExprCast operand target => ExprCast (translateNestedExpression operand) (translateType target)
+      ExprBlock block => ExprBlock (translateBlockExpression block)
+      ExprIf ifNode => ExprIf (translateIfNode ifNode)
+      ExprQIf ifNode => notImplemented __FILE__ {function = "translateExpressionNode"} {feature = "ExprQIf"}
+      ExprSIf ifNode => notImplemented __FILE__ {function = "translateExpressionNode"} {feature = "ExprSIf"}
+      ExprMatch matchNode => notImplemented __FILE__ {function = "translateExpressionNode"} {feature = "ExprMatch"}
+      ExprQMatch matchNode => notImplemented __FILE__ {function = "translateExpressionNode"} {feature = "ExprQMatch"}
+      ExprSMatch matchNode => notImplemented __FILE__ {function = "translateExpressionNode"} {feature = "ExprSMatch"}
+      ExprLoop body => ExprLoop (translateBlockExpression body)
+      ExprWhile condition body => ExprWhile (translateNestedExpression condition) (translateBlockExpression body)
+      ExprFor pattern iterator body => ExprFor (translatePattern pattern) (translateNestedExpression iterator) (translateBlockExpression body)
+      ExprBreak value => ExprBreak (map translateNestedExpression value)
       ExprContinue => ExprContinue
-      ExprReturn value => ExprReturn (map typecheckNestedExpression value)
-      ExprCtrl control => ExprCtrl (typecheckControlExpressionNode control)
-      ExprAdjoint adjoint => ExprAdjoint (typecheckAdjointExpressionNode adjoint)
+      ExprReturn value => ExprReturn (map translateNestedExpression value)
+      ExprCtrl control => ExprCtrl (translateControlExpressionNode control)
+      ExprAdjoint adjoint => ExprAdjoint (translateAdjointExpressionNode adjoint)
     where
-      typecheckNestedExpression : ResolvedExpr -> TypedExpr
-      typecheckNestedExpression nestedExpression =
-        typecheckExpression (assert_smaller expression nestedExpression)
-      typecheckBlockExpression : ResolvedBlock -> TypedBlock
-      typecheckBlockExpression 
+      translateNestedExpression : ResolvedExpr -> TypedExpr
+      translateNestedExpression nestedExpression =
+        translateExpression (assert_smaller expression nestedExpression)
+      translateBlockExpression : ResolvedBlock -> TypedBlock
+      translateBlockExpression 
         (MkAstNode blockAstInfo (MkProvenanceMetadata provenance) (MkBlockNode blockInnerDocs blockStatements finalExpression)) =
-        typecheckNode blockAstInfo (MkProvenanceMetadata provenance) $
+        translateNode blockAstInfo (MkProvenanceMetadata provenance) $
           MkBlockNode 
-            (map typecheckAstNode blockInnerDocs) 
-            (map (\statement => typecheckStatement (assert_smaller expression statement)) blockStatements) 
-            (map typecheckNestedExpression finalExpression)
-      typecheckIfNode : ClassicalIfNode ResolvedAstPhase -> ClassicalIfNode TypedAstPhase
-      typecheckIfNode ifNode@(MkClassicalIfNode ifCondition ifThenBlock ifElseBranch) =
+            (map translateAstNode blockInnerDocs) 
+            (map (\statement => translateStatement (assert_smaller expression statement)) blockStatements) 
+            (map translateNestedExpression finalExpression)
+      translateIfNode : ClassicalIfNode ResolvedAstPhase -> ClassicalIfNode TypedAstPhase
+      translateIfNode ifNode@(MkClassicalIfNode ifCondition ifThenBlock ifElseBranch) =
         MkClassicalIfNode
-          (typecheckNestedExpression ifCondition)
-          (typecheckBlockExpression ifThenBlock)
-          (map typecheckElseNode ifElseBranch)
+          (translateNestedExpression ifCondition)
+          (translateBlockExpression ifThenBlock)
+          (map translateElseNode ifElseBranch)
         where
-          typecheckElseNode : ClassicalElseNode ResolvedAstPhase -> ClassicalElseNode TypedAstPhase
-          typecheckElseNode (ElseBlock elseBlock) =
-            ElseBlock (typecheckBlockExpression elseBlock)
-          typecheckElseNode (ElseChainedIf (MkAstNode chainedIfInfo (MkProvenanceMetadata provenance) chainedIfNode)) =
+          translateElseNode : ClassicalElseNode ResolvedAstPhase -> ClassicalElseNode TypedAstPhase
+          translateElseNode (ElseBlock elseBlock) =
+            ElseBlock (translateBlockExpression elseBlock)
+          translateElseNode (ElseChainedIf (MkAstNode chainedIfInfo (MkProvenanceMetadata provenance) chainedIfNode)) =
             ElseChainedIf $
-              typecheckNode chainedIfInfo (MkProvenanceMetadata provenance) $
-                typecheckIfNode (assert_smaller ifNode chainedIfNode)
-      typecheckControlExpressionNode : ControlExpressionNode ResolvedAstPhase -> ControlExpressionNode TypedAstPhase
-      typecheckControlExpressionNode (ControlledCallable controlQbits onBasisRaw controlledCallable) =
+              translateNode chainedIfInfo (MkProvenanceMetadata provenance) $
+                translateIfNode (assert_smaller ifNode chainedIfNode)
+      translateControlExpressionNode : ControlExpressionNode ResolvedAstPhase -> ControlExpressionNode TypedAstPhase
+      translateControlExpressionNode (ControlledCallable controlQbits onBasisRaw controlledCallable) =
         ControlledCallable
-          (map typecheckNestedExpression controlQbits)
-          (map typecheckAstNode onBasisRaw)
-          (typecheckNestedExpression controlledCallable)
-      typecheckControlExpressionNode (ControlledBlock controlQbits onBasisRaw controlledBlock) =
+          (map translateNestedExpression controlQbits)
+          (map translateAstNode onBasisRaw)
+          (translateNestedExpression controlledCallable)
+      translateControlExpressionNode (ControlledBlock controlQbits onBasisRaw controlledBlock) =
         ControlledBlock
-          (map typecheckNestedExpression controlQbits)
-          (map typecheckAstNode onBasisRaw)
-          (typecheckBlockExpression controlledBlock)
-      typecheckAdjointExpressionNode : AdjointExpressionNode ResolvedAstPhase -> AdjointExpressionNode TypedAstPhase
-      typecheckAdjointExpressionNode (AdjointOfCallable adjointedCallable) = AdjointOfCallable (typecheckNestedExpression adjointedCallable)
-      typecheckAdjointExpressionNode (AdjointBlock adjointedBlock) = AdjointBlock (typecheckBlockExpression adjointedBlock)
+          (map translateNestedExpression controlQbits)
+          (map translateAstNode onBasisRaw)
+          (translateBlockExpression controlledBlock)
+      translateAdjointExpressionNode : AdjointExpressionNode ResolvedAstPhase -> AdjointExpressionNode TypedAstPhase
+      translateAdjointExpressionNode (AdjointOfCallable adjointedCallable) = AdjointOfCallable (translateNestedExpression adjointedCallable)
+      translateAdjointExpressionNode (AdjointBlock adjointedBlock) = AdjointBlock (translateBlockExpression adjointedBlock)
 
-  typecheckExpression : ResolvedExpr -> TypedExpr
-  typecheckExpression (MkAstNode expressionInfo (MkProvenanceMetadata provenance) expressionNode) =
-    typecheckNode expressionInfo (MkProvenanceMetadata provenance) (typecheckExpressionNode expressionNode)
+  translateExpression : ResolvedExpr -> TypedExpr
+  translateExpression (MkAstNode expressionInfo (MkProvenanceMetadata provenance) expressionNode) =
+    translateNode expressionInfo (MkProvenanceMetadata provenance) (translateExpressionNode expressionNode)
 
-  typecheckType : Ty ResolvedAstPhase (Expr ResolvedAstPhase) -> Ty TypedAstPhase (Expr TypedAstPhase)
-  typecheckType (MkAstNode tyAstInfo (MkProvenanceMetadata provenance) typeNode) =
-    typecheckNode tyAstInfo (MkProvenanceMetadata provenance) $
+  translateType : Ty ResolvedAstPhase (Expr ResolvedAstPhase) -> Ty TypedAstPhase (Expr TypedAstPhase)
+  translateType (MkAstNode tyAstInfo (MkProvenanceMetadata provenance) typeNode) =
+    translateNode tyAstInfo (MkProvenanceMetadata provenance) $
       case typeNode of
         TyPrimitive primitiveName =>
           TyPrimitive primitiveName
         TyPath typePath =>
-          TyPath (typecheckPath typePath)
+          TyPath (translatePath typePath)
         TyUnit =>
           TyUnit
         TyParenthesized innerType =>
-          unreachable __FILE__ {function = "typecheckType"} {reason = "parenthesized types should have been removed during desugaring"}
+          unreachable __FILE__ {function = "translateType"} {reason = "parenthesized types should have been removed during desugaring"}
         TyTuple elementTypes =>
-          TyTuple (map typecheckNestedType elementTypes)
+          TyTuple (map translateNestedType elementTypes)
         TyArray elementType sizeExpression =>
           TyArray 
-            (typecheckNestedType elementType) 
-            (typecheckExpression sizeExpression)
+            (translateNestedType elementType) 
+            (translateExpression sizeExpression)
         TySlice elementType =>
-          TySlice (typecheckNestedType elementType)
+          TySlice (translateNestedType elementType)
         TyReference borrowKind referencedType =>
           TyReference 
-            (typecheckAstNode borrowKind) 
-            (typecheckNestedType referencedType)
+            (translateAstNode borrowKind) 
+            (translateNestedType referencedType)
         TyQualified storageQualifiers qualifiedType =>
-          TyQualified (typecheckAstNode storageQualifiers) (typecheckNestedType qualifiedType)
+          TyQualified (translateAstNode storageQualifiers) (translateNestedType qualifiedType)
         TyFunction functionEffect functionParameters returnType =>
           TyFunction
-            (map typecheckAstNode functionEffect)
-            (map typecheckParameter functionParameters)
-            (map typecheckNestedType returnType)
+            (map translateAstNode functionEffect)
+            (map translateParameter functionParameters)
+            (map translateNestedType returnType)
       where
-        typecheckNestedType : ResolvedTy -> TypedTy
-        typecheckNestedType nestedType =
-          typecheckType (assert_smaller typeNode nestedType)
-        typecheckParameter : ResolvedAstNode (FunctionTypeParameterNode ResolvedAstPhase (ResolvedAstNode (ExpressionNode ResolvedAstPhase))) ->
+        translateNestedType : ResolvedTy -> TypedTy
+        translateNestedType nestedType =
+          translateType (assert_smaller typeNode nestedType)
+        translateParameter : ResolvedAstNode (FunctionTypeParameterNode ResolvedAstPhase (ResolvedAstNode (ExpressionNode ResolvedAstPhase))) ->
           TypedAstNode (FunctionTypeParameterNode TypedAstPhase (TypedAstNode (ExpressionNode TypedAstPhase)))
-        typecheckParameter (MkAstNode parameterAstInfo (MkProvenanceMetadata provenance) (MkFunctionTypeParameterNode parameterName parameterType)) =
-          typecheckNode parameterAstInfo (MkProvenanceMetadata provenance) $
-            -- Not typecheckName: a function-type parameter name is never a
+        translateParameter (MkAstNode parameterAstInfo (MkProvenanceMetadata provenance) (MkFunctionTypeParameterNode parameterName parameterType)) =
+          translateNode parameterAstInfo (MkProvenanceMetadata provenance) $
+            -- Not translateName: a function-type parameter name is never a
             -- symbol (see the comment on FunctionTypeParameterNode in
             -- Syntax/Type.idr), so only its AstNode wrapping is updated.
-            MkFunctionTypeParameterNode (typecheckAstNode parameterName) (typecheckNestedType parameterType)
+            MkFunctionTypeParameterNode (translateAstNode parameterName) (translateNestedType parameterType)
 
-  typecheckFunctionParameter: AstNode ResolvedAstPhase (FunctionParameterNode ResolvedAstPhase) -> AstNode TypedAstPhase (FunctionParameterNode TypedAstPhase)
-  typecheckFunctionParameter (MkAstNode parameterInfo (MkProvenanceMetadata provenance) (NormalParameter parameterDocs parameterMutability parameterName parameterType)) =
-    typecheckNode parameterInfo (MkProvenanceMetadata provenance) $
+  translateFunctionParameter: AstNode ResolvedAstPhase (FunctionParameterNode ResolvedAstPhase) -> AstNode TypedAstPhase (FunctionParameterNode TypedAstPhase)
+  translateFunctionParameter (MkAstNode parameterInfo (MkProvenanceMetadata provenance) (NormalParameter parameterDocs parameterMutability parameterName parameterType)) =
+    translateNode parameterInfo (MkProvenanceMetadata provenance) $
       NormalParameter
-        (map typecheckAstNode parameterDocs)
-        (map typecheckAstNode parameterMutability)
-        (typecheckName parameterName)
-        (typecheckType parameterType)
-  typecheckFunctionParameter (MkAstNode parameterInfo (MkProvenanceMetadata provenance) (ReceiverParameter receiverDocs receiverBorrow)) =
-    typecheckNode parameterInfo (MkProvenanceMetadata provenance) $
+        (map translateAstNode parameterDocs)
+        (map translateAstNode parameterMutability)
+        (translateName parameterName)
+        (translateType parameterType)
+  translateFunctionParameter (MkAstNode parameterInfo (MkProvenanceMetadata provenance) (ReceiverParameter receiverDocs receiverBorrow)) =
+    translateNode parameterInfo (MkProvenanceMetadata provenance) $
       ReceiverParameter
-        (map typecheckAstNode receiverDocs)
-        (map typecheckAstNode receiverBorrow)
+        (map translateAstNode receiverDocs)
+        (map translateAstNode receiverBorrow)
 
-  typecheckSignedPauliTerm : SignedPauliTerm ResolvedAstPhase -> SignedPauliTerm TypedAstPhase
-  typecheckSignedPauliTerm (MkAstNode termInfo (MkProvenanceMetadata provenance) (MkSignedPauliTermNode sign pauliString)) =
-    typecheckNode termInfo (MkProvenanceMetadata provenance) $
-      MkSignedPauliTermNode sign (typecheckAstNode pauliString)
+  translateSignedPauliTerm : SignedPauliTerm ResolvedAstPhase -> SignedPauliTerm TypedAstPhase
+  translateSignedPauliTerm (MkAstNode termInfo (MkProvenanceMetadata provenance) (MkSignedPauliTermNode sign pauliString)) =
+    translateNode termInfo (MkProvenanceMetadata provenance) $
+      MkSignedPauliTermNode sign (translateAstNode pauliString)
 
-  typecheckContractPredicate : ResolvedContractPredicate -> TypedContractPredicate
-  typecheckContractPredicate (MkAstNode predicateInfo (MkProvenanceMetadata provenance) predicateNode) =
-    typecheckNode predicateInfo (MkProvenanceMetadata provenance) $
+  translateContractPredicate : ResolvedContractPredicate -> TypedContractPredicate
+  translateContractPredicate (MkAstNode predicateInfo (MkProvenanceMetadata provenance) predicateNode) =
+    translateNode predicateInfo (MkProvenanceMetadata provenance) $
       case predicateNode of
         ContractClean qbitArgument =>
-          ContractClean (typecheckExpression qbitArgument)
+          ContractClean (translateExpression qbitArgument)
         ContractBasis qbitArgument pauliString =>
           ContractBasis
-            (typecheckExpression qbitArgument)
-            (typecheckAstNode pauliString)
+            (translateExpression qbitArgument)
+            (translateAstNode pauliString)
         ContractSeparable qbitArgument =>
-          ContractSeparable (typecheckExpression qbitArgument)
+          ContractSeparable (translateExpression qbitArgument)
         ContractIsolated qbitArgument =>
-          ContractIsolated (typecheckExpression qbitArgument)
+          ContractIsolated (translateExpression qbitArgument)
         ContractProduct firstQbitSet otherQbitSets =>
           ContractProduct
-            (typecheckExpression firstQbitSet)
-            (map typecheckExpression otherQbitSets)
+            (translateExpression firstQbitSet)
+            (map translateExpression otherQbitSets)
         ContractStabilized qbitArgument stabilizerTerms =>
           ContractStabilized
-            (typecheckExpression qbitArgument)
-            (map typecheckSignedPauliTerm stabilizerTerms)
+            (translateExpression qbitArgument)
+            (map translateSignedPauliTerm stabilizerTerms)
 
-  typecheckContractClause : ContractClause ResolvedAstPhase (Expr ResolvedAstPhase) -> ContractClause TypedAstPhase (Expr TypedAstPhase) 
-  typecheckContractClause (MkAstNode contractAstInfo (MkProvenanceMetadata provenance) contractClauseNode) =
-    typecheckNode contractAstInfo (MkProvenanceMetadata provenance) $
+  translateContractClause : ContractClause ResolvedAstPhase (Expr ResolvedAstPhase) -> ContractClause TypedAstPhase (Expr TypedAstPhase) 
+  translateContractClause (MkAstNode contractAstInfo (MkProvenanceMetadata provenance) contractClauseNode) =
+    translateNode contractAstInfo (MkProvenanceMetadata provenance) $
       case contractClauseNode of
-        RequiresClause predicate => RequiresClause (typecheckContractPredicate predicate)
-        EnsuresClause predicate => EnsuresClause (typecheckContractPredicate predicate)
+        RequiresClause predicate => RequiresClause (translateContractPredicate predicate)
+        EnsuresClause predicate => EnsuresClause (translateContractPredicate predicate)
 
-  typecheckLetInitializer : LetInitializerNode ResolvedAstPhase -> LetInitializerNode TypedAstPhase
-  typecheckLetInitializer (MkLetInitializerNode marker value) =
-    MkLetInitializerNode (typecheckAstNode marker) (typecheckExpression value)
+  translateLetInitializer : LetInitializerNode ResolvedAstPhase -> LetInitializerNode TypedAstPhase
+  translateLetInitializer (MkLetInitializerNode marker value) =
+    MkLetInitializerNode (translateAstNode marker) (translateExpression value)
 
-  typecheckAssignmentTarget : ResolvedAstNode (AssignmentTargetNode ResolvedAstPhase) -> TypedAstNode (AssignmentTargetNode TypedAstPhase)
-  typecheckAssignmentTarget (MkAstNode assignmentTargetAstInfo (MkProvenanceMetadata provenance) assignmentTargetNode) =
-    typecheckNode assignmentTargetAstInfo (MkProvenanceMetadata provenance) $
+  translateAssignmentTarget : ResolvedAstNode (AssignmentTargetNode ResolvedAstPhase) -> TypedAstNode (AssignmentTargetNode TypedAstPhase)
+  translateAssignmentTarget (MkAstNode assignmentTargetAstInfo (MkProvenanceMetadata provenance) assignmentTargetNode) =
+    translateNode assignmentTargetAstInfo (MkProvenanceMetadata provenance) $
       case assignmentTargetNode of
         AssignTargetName targetName =>
-          AssignTargetName (typecheckName targetName)
+          AssignTargetName (translateName targetName)
         AssignTargetIndex targetObject indexExpression =>
           AssignTargetIndex
-            (typecheckExpression targetObject)
-            (typecheckExpression indexExpression)
+            (translateExpression targetObject)
+            (translateExpression indexExpression)
         AssignTargetField targetObject fieldName =>
           AssignTargetField
-            (typecheckExpression targetObject)
-            (typecheckMemberName fieldName)
+            (translateExpression targetObject)
+            (translateMemberName fieldName)
         AssignTargetTupleIndex targetObject tupleIndexRawText =>
           AssignTargetTupleIndex
-            (typecheckExpression targetObject)
+            (translateExpression targetObject)
             tupleIndexRawText
 
-  typecheckStatement : Statement ResolvedAstPhase -> Statement TypedAstPhase
-  typecheckStatement (MkAstNode statementAstInfo (MkProvenanceMetadata provenance) statementNode) =
-    typecheckNode statementAstInfo (MkProvenanceMetadata provenance) $
+  translateStatement : Statement ResolvedAstPhase -> Statement TypedAstPhase
+  translateStatement (MkAstNode statementAstInfo (MkProvenanceMetadata provenance) statementNode) =
+    translateNode statementAstInfo (MkProvenanceMetadata provenance) $
       case statementNode of
         StatementLet (MkLetBindingNode qualifiers pattern typeAnnotation initializer) =>
           StatementLet $
             MkLetBindingNode
-              (map typecheckAstNode qualifiers)
-              (typecheckPattern pattern)
-              (map (\ty => typecheckType (assert_smaller statementNode ty)) typeAnnotation)
-              (map (\init => typecheckLetInitializer (assert_smaller statementNode init)) initializer)
+              (map translateAstNode qualifiers)
+              (translatePattern pattern)
+              (map (\ty => translateType (assert_smaller statementNode ty)) typeAnnotation)
+              (map (\init => translateLetInitializer (assert_smaller statementNode init)) initializer)
         StatementAssignment (MkAssignmentNode assignmentTarget assignmentOperator assignmentValue) =>
           StatementAssignment $
             MkAssignmentNode
-              (typecheckAssignmentTarget assignmentTarget)
-              (typecheckAstNode assignmentOperator)
-              (typecheckExpression assignmentValue)
+              (translateAssignmentTarget assignmentTarget)
+              (translateAstNode assignmentOperator)
+              (translateExpression assignmentValue)
         StatementSemiExpression statementExpression =>
-          StatementSemiExpression (typecheckExpression statementExpression)
+          StatementSemiExpression (translateExpression statementExpression)
         StatementExpression statementExpression =>
-          StatementExpression (typecheckExpression statementExpression)
+          StatementExpression (translateExpression statementExpression)
  
-typecheckFunctionBody : Block ResolvedAstPhase -> Block TypedAstPhase
-typecheckFunctionBody (MkAstNode functionBodyAstInfo (MkProvenanceMetadata provenance) (MkBlockNode blockInnerDocs blockStatements finalExpression)) =
-  typecheckNode functionBodyAstInfo (MkProvenanceMetadata provenance) $
+translateFunctionBody : Block ResolvedAstPhase -> Block TypedAstPhase
+translateFunctionBody (MkAstNode functionBodyAstInfo (MkProvenanceMetadata provenance) (MkBlockNode blockInnerDocs blockStatements finalExpression)) =
+  translateNode functionBodyAstInfo (MkProvenanceMetadata provenance) $
     MkBlockNode
-      (map typecheckAstNode blockInnerDocs)
-      (map typecheckStatement blockStatements)
-      (map typecheckExpression finalExpression)
+      (map translateAstNode blockInnerDocs)
+      (map translateStatement blockStatements)
+      (map translateExpression finalExpression)
 
-typecheckItem : ResolvedItem -> TypedItem
-typecheckItem (MkAstNode itemInfo (MkProvenanceMetadata provenance) item) =
-  typecheckNode itemInfo (MkProvenanceMetadata provenance) $
+translateItem : ResolvedItem -> TypedItem
+translateItem (MkAstNode itemInfo (MkProvenanceMetadata provenance) item) =
+  translateNode itemInfo (MkProvenanceMetadata provenance) $
     case item of
-      ItemModule declaration => notImplemented __FILE__ {function = "typecheckItem"} {feature = "ItemModule"}
-      ItemUse declaration => notImplemented __FILE__ {function = "typecheckItem"} {feature = "ItemUse"}
-      ItemConst declaration => ItemConst $ typecheckConstDeclaration declaration
-      ItemEnum declaration => notImplemented __FILE__ {function = "typecheckItem"} {feature = "ItemEnum"}
-      ItemQEnum declaration => notImplemented __FILE__ {function = "typecheckItem"} {feature = "ItemQEnum"}
-      ItemStruct declaration => notImplemented __FILE__ {function = "typecheckItem"} {feature = "ItemStruct"}
-      ItemImpl declaration => notImplemented __FILE__ {function = "typecheckItem"} {feature = "ItemImpl"}
-      ItemFunction declaration => ItemFunction $ typecheckFunctionDeclaration declaration
+      ItemModule declaration => notImplemented __FILE__ {function = "translateItem"} {feature = "ItemModule"}
+      ItemUse declaration => notImplemented __FILE__ {function = "translateItem"} {feature = "ItemUse"}
+      ItemConst declaration => ItemConst $ translateConstDeclaration declaration
+      ItemEnum declaration => notImplemented __FILE__ {function = "translateItem"} {feature = "ItemEnum"}
+      ItemQEnum declaration => notImplemented __FILE__ {function = "translateItem"} {feature = "ItemQEnum"}
+      ItemStruct declaration => notImplemented __FILE__ {function = "translateItem"} {feature = "ItemStruct"}
+      ItemImpl declaration => notImplemented __FILE__ {function = "translateItem"} {feature = "ItemImpl"}
+      ItemFunction declaration => ItemFunction $ translateFunctionDeclaration declaration
     where
-      typecheckConstDeclaration : ConstDeclarationNode ResolvedAstPhase -> ConstDeclarationNode TypedAstPhase
-      typecheckConstDeclaration
+      translateConstDeclaration : ConstDeclarationNode ResolvedAstPhase -> ConstDeclarationNode TypedAstPhase
+      translateConstDeclaration
           (MkConstDeclarationNode
             constDocs
             constVisibility
@@ -343,13 +340,13 @@ typecheckItem (MkAstNode itemInfo (MkProvenanceMetadata provenance) item) =
             constType
             constValue) =
               MkConstDeclarationNode
-                (map typecheckAstNode constDocs)
-                (map typecheckAstNode constVisibility)
-                (typecheckName (MkAstNode constNameInfo constNameMetadata constNameNode))
-                (typecheckType constType)
-                (typecheckExpression constValue)
-      typecheckFunctionDeclaration : FunctionDeclarationNode ResolvedAstPhase -> FunctionDeclarationNode TypedAstPhase
-      typecheckFunctionDeclaration
+                (map translateAstNode constDocs)
+                (map translateAstNode constVisibility)
+                (translateName (MkAstNode constNameInfo constNameMetadata constNameNode))
+                (translateType constType)
+                (translateExpression constValue)
+      translateFunctionDeclaration : FunctionDeclarationNode ResolvedAstPhase -> FunctionDeclarationNode TypedAstPhase
+      translateFunctionDeclaration
           (MkFunctionDeclarationNode
             functionDocs
             functionAttributes
@@ -363,30 +360,27 @@ typecheckItem (MkAstNode itemInfo (MkProvenanceMetadata provenance) item) =
             contractClauses
             functionBody
           ) = MkFunctionDeclarationNode
-                (map typecheckAstNode functionDocs)
-                (map typecheckAttribute functionAttributes)
-                (map typecheckAstNode functionVisibility)
-                (map typecheckAstNode functionConstness)
-                (map typecheckAstNode functionEffect)
-                (typecheckName functionName)
-                (map typecheckFunctionParameter functionParameters)
-                (map typecheckType returnType)
-                (map typecheckAstNode supportClause)
-                (map typecheckContractClause contractClauses)
-                (typecheckFunctionBody functionBody)
+                (map translateAstNode functionDocs)
+                (map translateAttribute functionAttributes)
+                (map translateAstNode functionVisibility)
+                (map translateAstNode functionConstness)
+                (map translateAstNode functionEffect)
+                (translateName functionName)
+                (map translateFunctionParameter functionParameters)
+                (map translateType returnType)
+                (map translateAstNode supportClause)
+                (map translateContractClause contractClauses)
+                (translateFunctionBody functionBody)
 
--- assign types to expressions, reject ill types programs, resolve overloads, 
--- insert coercions, elaborate implicit arguments 
-typecheckResolvedSyntax : ResolvedSourceFile -> TypedSourceFile
-typecheckResolvedSyntax
-    (MkAstNode fileInfo (MkProvenanceMetadata provenance) (MkSourceFileNode docs items)) =
-  typecheckNode fileInfo (MkProvenanceMetadata provenance) $
+translateResolvedSyntax : ResolvedSourceFile -> TypedSourceFile
+translateResolvedSyntax (MkAstNode fileInfo (MkProvenanceMetadata provenance) (MkSourceFileNode docs items)) =
+  translateNode fileInfo (MkProvenanceMetadata provenance) $
     MkSourceFileNode
-      (map typecheckAstNode docs)
-      (map typecheckItem items)
+      (map translateAstNode docs)
+      (map translateItem items)
 
 export
 translateAst : TypeTables -> ResolvedSourceFile -> TypedSourceFile
-translateAst = ?translateSourceFileH
+translateAst _ = translateResolvedSyntax
 
 

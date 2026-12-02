@@ -26,4 +26,4 @@ import Compiler.Frontend.Syntax.Type
 
 export
 checkOwnership : TypeTables -> TypedSourceFile -> Either TypeError OwnershipTables
-checkOwnership typeTables typedAst = ?checkOwnershipHole
+checkOwnership typeTables typedAst = pure $ MkOwnershipTables empty empty empty empty

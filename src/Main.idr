@@ -10,6 +10,7 @@ import Compiler.Frontend.Desugarer.Desugar
 import Compiler.Frontend.ScopeAndNameResolver.Data
 import Compiler.Frontend.ScopeAndNameResolver.Resolve
 import Compiler.Frontend.ScopeAndNameResolver.Validate
+import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.Token
 import Compiler.Frontend.Lexer.Error
@@ -19,6 +20,7 @@ import Compiler.Frontend.Parser.Parser
 import Compiler.Frontend.Validator.PostParseValidation
 import Compiler.Frontend.Source
 import Compiler.Frontend.Syntax.AST
+import Compiler.Frontend.TypeChecker.TypeCheck
 import Compiler.Frontend.Utils.ASTDebugPrinter
 import Compiler.Frontend.Utils.ASTPrettyPrinter
 
@@ -47,7 +49,7 @@ printAstAndProgram astTree = do
   putStrLn ""
 
 export
-compileSource : (fileName : String) -> (source : String) -> Either String ResolvedModule
+compileSource : (fileName : String) -> (source : String) -> Either String TypedModule
 compileSource fileName source =
   case lexFile source of
     Left err => Left $ fileName ++ ": " ++ renderLexerError err
@@ -69,7 +71,11 @@ compileSource fileName source =
                         "Internal scope and symbol resolution error:" ::
                         map interpolate errors ++
                         ["This is a bug in Leaf compiler, please file a bug report."]
-                    [] => Right resolvedModule
+                    [] =>
+                      case typeCheck resolvedModule of
+                        Left typeError => Left $ show typeError
+                        Right typedModule => Right typedModule
+
 
 main : IO ()
 main = do
@@ -86,6 +92,6 @@ main = do
             Right sampleProgram =>
               case compileSource fileName sampleProgram of
                 Left message => putStrLn message
-                Right resolvedModule => printAstAndProgram resolvedModule.ast
+                Right typedModule => printAstAndProgram typedModule.ast
 
       _ => putStrLn "Please provide exactly one input .lf or .rs file."

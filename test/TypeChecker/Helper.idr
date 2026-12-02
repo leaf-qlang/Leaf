@@ -10,6 +10,7 @@ import Compiler.Frontend.ScopeAndNameResolver.Data
 import Compiler.Frontend.ScopeAndNameResolver.Resolve
 import Compiler.Frontend.ScopeAndNameResolver.Validate
 import Compiler.Frontend.TypeChecker.Data
+import Compiler.Frontend.TypeChecker.Phases.TypedAstTranslation
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.TypeChecker.TypeCheck
 import Compiler.Frontend.Validator.PostParseValidation
@@ -54,6 +55,17 @@ checkResolvedFixture checkResolvedModule fileName inputProgram =
 export
 lexParseDesugarResolveAndTypeCheck : String -> String -> Either TypeError TypedSourceFile
 lexParseDesugarResolveAndTypeCheck = checkResolvedFixture (map (.ast) . typeCheck)
+
+||| Run passes A, B and T only: signatures and bodies, then the typed AST. Effects
+||| and ownership are not checked.
+export
+translatedAst : String -> Either TypeError TypedSourceFile
+translatedAst inputProgram = checkResolvedFixture translateChecked "test-fixture.rs" inputProgram
+  where
+    translateChecked : ResolvedModule -> Either TypeError TypedSourceFile
+    translateChecked resolvedModule = do
+      typeTables <- typeCheckSignaturesAndBodies resolvedModule
+      pure (translateAst typeTables resolvedModule.ast)
 
 ||| Check only signatures and bodies; do not run phases T, E or C.
 export
@@ -107,6 +119,11 @@ typeCheckOutcome inputProgram = bimap show (const ()) (typeCheckAndPrettyPrint i
 export
 printedTypedAst : String -> Either String String
 printedTypedAst inputProgram = mapFst show (typeCheckAndPrettyPrint inputProgram)
+
+||| The pretty-printed typed AST of `translatedAst`, or the error reported instead, shown.
+export
+printedTranslatedAst : String -> Either String String
+printedTranslatedAst inputProgram = mapFst show (map showSourceFileStrict (translatedAst inputProgram))
 
 export
 accepted : Either String ()
