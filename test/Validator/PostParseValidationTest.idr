@@ -21,6 +21,12 @@ mutQbitReferenceAt position =
   messageAt position ("`mut` should never be written on a qbit reference; " ++
                       "qbit references are mutable by default")
 
+||| A `break`, `continue` or `return` leaving an array length or a repeat count.
+jumpOutOfArrayLengthAt : (Nat, Nat) -> (jumpKeyword : String) -> String
+jumpOutOfArrayLengthAt position jumpKeyword =
+  messageAt position ("`\{jumpKeyword}` cannot jump out of an array length or a repeat count, " ++
+                      "which is a constant expression")
+
 ||| A qualifier in a let's type annotation that the let already states.
 repeatedQualifierAt : (Nat, Nat) -> (written : String) -> (onLet : String) -> String
 repeatedQualifierAt position written onLet =
@@ -107,6 +113,23 @@ runPostParseValidationTests = runTests $ Test.do
   test "mutable qbit references are rejected after parsing" $
     validationMessages "fn f(q: &mut qbit) {}" `shouldBe` Right [mutQbitReferenceAt (1, 9)]
 
+  test "a mutable reference to a tuple holding a qbit is rejected" $
+    validationMessages "fn f(p: &mut (qbit, i32)) {}" `shouldBe` Right [mutQbitReferenceAt (1, 9)]
+
+  test "a mutable reference to a tuple holding qbits in a nested tuple and array is rejected" $
+    validationMessages "fn f(p: &mut (i32, ([qbit; 2], bool))) {}" `shouldBe` Right [mutQbitReferenceAt (1, 9)]
+
+  test "a mutable reference to a tuple holding a qualified qbit is rejected with the qualifier" $
+    validationMessages "fn f(p: &mut (affine qbit, i32)) {}" `shouldBe`
+      Right [mutQbitReferenceAt (1, 9), behindReferenceAt (1, 15) "affine"]
+
+  test "a mutable reference to a tuple holding qbits in a let annotation is rejected" $
+    validationMessages "fn f() { let r: &mut (qbit, i32) = &mut p; }" `shouldBe`
+      Right [mutQbitReferenceAt (1, 17)]
+
+  test "a mutable reference to a tuple without quantum data is accepted" $
+    validationMessages "fn f(p: &mut (i32, bool)) {}" `shouldBe` Right []
+
   test "a quantum usage qualifier repeated in a let type annotation is rejected" $
     validationMessages "fn f() {let linear q: linear qbit = qalloc();}" `shouldBe`
       Right [repeatedQualifierAt (1, 23) "linear" "linear"]
@@ -187,6 +210,18 @@ runPostParseValidationTests = runTests $ Test.do
     validationMessages "fn f() {let affine qs: [linear qbit; 2] = qalloc(2);}" `shouldBe`
       Right [repeatedQualifierAt (1, 25) "linear" "affine"]
 
+  test "errors in a let annotation are reported in source order" $
+    validationMessages "fn f() { let linear x: (&mut [qbit], affine qbit) = p; }" `shouldBe`
+      Right [mutQbitReferenceAt (1, 25), repeatedQualifierAt (1, 38) "affine" "linear"]
+
+  test "qualifiers behind an outer and a nested reference are reported in source order" $
+    validationMessages "fn f() { let x: (&(&[affine qbit], linear qbit), i32) = p; }" `shouldBe`
+      Right [behindReferenceAt (1, 22) "affine", behindReferenceAt (1, 36) "linear"]
+
+  test "qualifiers behind references in a constant type are reported in source order" $
+    validationMessages "const C: &(&[affine qbit], linear qbit) = c;" `shouldBe`
+      Right [behindReferenceAt (1, 14) "affine", behindReferenceAt (1, 28) "linear"]
+
   test "a signed suffix on a parenthesized array type length is rejected" $
     validationMessages "fn f(qs: [qbit; (3i8)]) {}" `shouldBe` Right [nonUsizeLengthAt (1, 18) "i8"]
 
@@ -242,6 +277,34 @@ runPostParseValidationTests = runTests $ Test.do
     validationMessages "const N: i64 = return 4;" `shouldBe`
       Right [messageAt (1, 16) "`return` found outside of a function body"]
 
+  -- An array length and a repeat count are constant expressions, so neither
+  -- the enclosing function body nor an enclosing loop counts inside them.
+  test "return in an array length of a parameter type is rejected" $
+    validationMessages "fn f(a: [i32; return 3]) {}" `shouldBe` Right [jumpOutOfArrayLengthAt (1, 15) "return"]
+
+  test "return in an array length of a let annotation is rejected" $
+    validationMessages "fn f() { let a: [i32; return 3] = [1, 2, 3]; }" `shouldBe`
+      Right [jumpOutOfArrayLengthAt (1, 23) "return"]
+
+  test "return in a repeat count is rejected" $
+    validationMessages "fn f() { let a = [0; return 1]; }" `shouldBe`
+      Right [jumpOutOfArrayLengthAt (1, 22) "return"]
+
+  test "break in a repeat count inside a loop is rejected" $
+    validationMessages "fn f() { loop { let a = [0; { break; 2 }]; } }" `shouldBe`
+      Right [jumpOutOfArrayLengthAt (1, 31) "break"]
+
+  test "continue in an array length inside a loop is rejected" $
+    validationMessages "fn f() { loop { let a: [i32; { continue; 2 }] = [1, 2]; } }" `shouldBe`
+      Right [jumpOutOfArrayLengthAt (1, 32) "continue"]
+
+  test "a loop inside a repeat count may be left with break" $
+    validationMessages "fn f() { let a = [0; loop { break 2; }]; }" `shouldBe` Right []
+
+  test "return in a loop inside a repeat count is rejected" $
+    validationMessages "fn f() { let a = [0; loop { return 2; }]; }" `shouldBe`
+      Right [jumpOutOfArrayLengthAt (1, 29) "return"]
+
   test "a repeated attribute name is rejected after parsing" $
     validationMessages "#[qasm_gate]\n#[qasm_gate]\nfn f(q: qbit) {}" `shouldBe`
       Right [duplicateAttributeAt (2, 1) "qasm_gate"]
@@ -288,7 +351,6 @@ runPostParseValidationTests = runTests $ Test.do
   test "qasm_gate conflicting with qasm_def does not skip the qasm_gate signature rules" $
     validationMessages "#[qasm_def]\n#[qasm_gate]\nfn f(xs: [qbit; 2]) {}" `shouldBe`
       Right [ conflictingAttributeAt (2, 1) "qasm_gate"
-            , qasmGateWithoutQbitParameterAt (3, 4)
             , qasmGateInvalidParameterTypeAt (3, 10) ]
 
   -- Repeated names, constant patterns included, are reported by name resolution.
@@ -360,6 +422,10 @@ runPostParseValidationTests = runTests $ Test.do
     ["fn g() {}"]
     [qasmGateWithoutQbitParameterAt (2, 4)]
 
+  testSignaturesUnderAttribute "qasm_gate" "a qasm_gate function whose intended qubit parameter is invalid is not also reported for a missing qubit"
+    ["fn g(qs: &[qbit]) {}", "fn g(qs: [qbit; 2], theta: angle32) {}"]
+    [qasmGateInvalidParameterTypeAt (2, 10)]
+
   testSignaturesUnderAttribute "qasm_gate" "a qasm_gate function with only angle parameters is rejected"
     ["fn g(theta: angle32, phi: angle32) {}", "fn g(theta: angle64) {}"]
     [qasmGateWithoutQbitParameterAt (2, 4)]
@@ -384,8 +450,7 @@ runPostParseValidationTests = runTests $ Test.do
 
   testSignaturesUnderAttribute "qasm_gate" "qasm_gate signature errors are reported in source order"
     ["fn g(x: i32, a: angle32, b: angle64, y: bit) -> bit {}"]
-    [ qasmGateWithoutQbitParameterAt (2, 4)
-    , qasmGateInvalidParameterTypeAt (2, 9)
+    [ qasmGateInvalidParameterTypeAt (2, 9)
     , qasmGateMixedAngleWidthsAt (2, 29) "angle32" "angle64"
     , qasmGateInvalidParameterTypeAt (2, 41)
     , qasmGateNonUnitReturnTypeAt (2, 49) ]

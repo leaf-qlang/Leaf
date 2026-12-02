@@ -35,8 +35,10 @@ import Compiler.Frontend.Syntax.Type
 --       type is unit (written `()` or omitted); every parameter is `angle32`,
 --       `angle64`, `qbit` or `&qbit`, where a `qbit` may carry a `linear` or
 --       `affine` qualifier (no arrays, slices, tuples or receivers);
---       at least one parameter is `qbit` or `&qbit`; and the angle
---       parameters, if any, are all `angle32` or all `angle64`. Which
+--       at least one parameter is `qbit` or `&qbit` (reported only when no
+--       parameter is invalid, since an invalid one may be the intended
+--       qubit); and the angle parameters, if any, are all `angle32` or all
+--       `angle64`. Which
 --       function effects accept `#[qasm_gate]` depends on the desugared
 --       effect, so the type checker checks it (InvalidAttributeEffect in
 --       Compiler.Frontend.TypeChecker.Data)
@@ -47,12 +49,16 @@ import Compiler.Frontend.Syntax.Type
 --       reference to a `qbit` or to an array of `qbit`s (no slices, tuples,
 --       nested arrays, other references or receivers)
 --   * `&mut` on a SYNTACTICALLY-qbit type (`&mut qbit`, `&mut [qbit]`,
---       `&mut [qbit; 2]`, through parens/qualifiers), wherever a type occurs;
+--       `&mut [qbit; 2]`, `&mut (qbit, i32)`, through parens/qualifiers),
+--       wherever a type occurs;
 --   * `break` outside a loop, while still walking and validating its optional
 --       value expression
 --   * `continue` outside a loop
 --   * `return` outside a function body (for example in a const initializer),
 --       while still walking and validating its optional value expression
+--   * `break`, `continue` or `return` jumping out of an array length or a
+--       repeat count, which is a constant expression: neither an enclosing
+--       loop nor the enclosing function body counts inside it
 --   * a quantum usage qualifier written both on a `let` and inside its type
 --       annotation (`let linear q: affine qbit = ...`); reported at every
 --       qualifier at an owned position of the annotation (see "Owned
@@ -73,9 +79,10 @@ import Compiler.Frontend.Syntax.Type
 --
 -- Shape of the pass: a plain structural walk accumulating a List of errors
 -- (empty list = valid). No early exit -- diagnostics improve when the user
--- sees every independent problem at once. A function signature is checked by
--- several independent checks (attributes, qasm_gate and qasm_def rules,
--- parameter and return types), so its errors are sorted into source order.
+-- sees every independent problem at once. Where independent checks cover the
+-- same source -- a function signature (attributes, qasm_gate and qasm_def
+-- rules, parameter and return types), a `let` annotation, a reference type --
+-- their errors are sorted into source order.
 --
 -- TOTALITY DISCIPLINE:
 -- Idris 2's size-change checker credits CONSTRUCTOR PATTERNS ONLY. A record
@@ -132,7 +139,8 @@ data ValidationError : Type where
     -> ValidationError
 
   -- A `#[qasm_gate]` function without a `qbit` or `&qbit` parameter, e.g.
-  -- `#[qasm_gate] fn g(theta: angle32)`. `errorSpan` points at the function name.
+  -- `#[qasm_gate] fn g(theta: angle32)`, and without an invalid parameter
+  -- that may be the intended qubit. `errorSpan` points at the function name.
   QasmGateWithoutQbitParameter :
        (errorSpan : SourceSpan)
     -> ValidationError
@@ -159,8 +167,18 @@ data ValidationError : Type where
        (errorSpan : SourceSpan)
     -> ValidationError
 
+  -- `&mut` on a type that syntactically holds qbits, e.g. `&mut qbit`,
+  -- `&mut [qbit]` or `&mut (qbit, i32)`. `errorSpan` points at the `&mut`.
   MutableBorrowOfQbit :
        (errorSpan : SourceSpan)
+    -> ValidationError
+
+  -- `break`, `continue` or `return` leaving an array length or a repeat count,
+  -- e.g. `[0; return 1]`. Such an expression is constant, so no enclosing
+  -- loop or function body can be jumped to. `errorSpan` points at the jump.
+  JumpOutOfArrayLength :
+       (errorSpan : SourceSpan)
+    -> (jumpKeyword : String)
     -> ValidationError
 
   BreakOutsideLoop :
@@ -228,6 +246,7 @@ validationErrorSpan validationError =
     QasmDefInvalidParameterType errorSpan           => errorSpan
     QasmDefInvalidReturnType errorSpan              => errorSpan
     MutableBorrowOfQbit errorSpan                   => errorSpan
+    JumpOutOfArrayLength errorSpan _                => errorSpan
     BreakOutsideLoop errorSpan                      => errorSpan
     ContinueOutsideLoop errorSpan                   => errorSpan
     ReturnOutsideFunction errorSpan                 => errorSpan
@@ -296,6 +315,9 @@ Interpolation ValidationError where
           "a `qasm_def` function must return a single value of type " ++ qasmDefAllowedTypesDescription
         MutableBorrowOfQbit _ =>
           "`mut` should never be written on a qbit reference; qbit references are mutable by default"
+        JumpOutOfArrayLength _ jumpKeyword =>
+          "`" ++ jumpKeyword ++ "` cannot jump out of an array length or a repeat count, " ++
+          "which is a constant expression"
         BreakOutsideLoop _ =>
           "`break` found outside of a loop"
         ContinueOutsideLoop _ =>
@@ -326,21 +348,30 @@ Interpolation ValidationError where
 -- The little positional state the walk threads. Note the Rust rule encoded
 -- at the while/for sites below: the CONDITION of a while and the ITERATOR
 -- expression of a for are validated with insideLoop = False -- a break
--- there does not target the loop it syntactically sits in.
+-- there does not target the loop it syntactically sits in. Types carry no
+-- context: the only expressions inside them, array lengths, always start
+-- from arrayLengthContext.
 --------------------------------------------------------------------------------
 
 record ValidationContext where
   constructor MkValidationContext
   insideLoop         : Bool
   insideFunctionBody : Bool
+  insideArrayLength  : Bool
 
--- Top level / signatures / const initializers.
+-- Top level / const initializers.
 topLevelContext : ValidationContext
-topLevelContext = MkValidationContext False False
+topLevelContext = MkValidationContext False False False
 
 -- Entering a function body.
 functionBodyContext : ValidationContext
-functionBodyContext = MkValidationContext False True
+functionBodyContext = MkValidationContext False True False
+
+-- Entering an array length or a repeat count. It is a constant expression, so
+-- no enclosing loop or function body counts inside it; a loop written inside
+-- it may still be left with `break`.
+arrayLengthContext : ValidationContext
+arrayLengthContext = MkValidationContext False False True
 
 --------------------------------------------------------------------------------
 -- Leaf checks (no traversal needed)
@@ -394,18 +425,29 @@ validateAttributesAfterEarlierOnes earlierAttributes (MkAstNode attributeInfo _ 
 validateAttributeList : List SurfaceAttribute -> List ValidationError
 validateAttributeList = validateAttributesAfterEarlierOnes []
 
--- Is this type SYNTACTICALLY a qbit-carrying type? Only the cases visible
--- without resolution: qbit itself, arrays/slices of it, through parens and
--- qualifiers. Path types that CONTAIN qbits are typing's problem.
-isSyntacticallyQbitType : TyNode SurfaceAstPhase SurfaceExpr -> Bool
-isSyntacticallyQbitType typeNode =
-  case typeNode of
-    TyPrimitive TypPrimQbit                     => True
-    TyParenthesized (MkAstNode _ _ innerType)   => isSyntacticallyQbitType innerType
-    TyQualified _ (MkAstNode _ _ qualifiedType) => isSyntacticallyQbitType qualifiedType
-    TySlice (MkAstNode _ _ elementType)         => isSyntacticallyQbitType elementType
-    TyArray (MkAstNode _ _ elementType) _       => isSyntacticallyQbitType elementType
-    _                                           => False
+mutual
+  -- Is this type SYNTACTICALLY a qbit-carrying type? Only the cases visible
+  -- without resolution: qbit itself, and arrays, slices and tuples holding
+  -- one, through parens and qualifiers. A reference inside the type is not
+  -- entered: it borrows quantum data without holding it. Path types that
+  -- CONTAIN qbits are typing's problem.
+  isSyntacticallyQbitType : TyNode SurfaceAstPhase SurfaceExpr -> Bool
+  isSyntacticallyQbitType typeNode =
+    case typeNode of
+      TyPrimitive TypPrimQbit                     => True
+      TyParenthesized (MkAstNode _ _ innerType)   => isSyntacticallyQbitType innerType
+      TyQualified _ (MkAstNode _ _ qualifiedType) => isSyntacticallyQbitType qualifiedType
+      TySlice (MkAstNode _ _ elementType)         => isSyntacticallyQbitType elementType
+      TyArray (MkAstNode _ _ elementType) _       => isSyntacticallyQbitType elementType
+      TyTuple (MkAstNode _ _ firstElementType ::: remainingElementTypes) =>
+        isSyntacticallyQbitType firstElementType
+          || anyTypeIsSyntacticallyQbitType remainingElementTypes
+      _                                           => False
+
+  anyTypeIsSyntacticallyQbitType : List SurfaceTy -> Bool
+  anyTypeIsSyntacticallyQbitType [] = False
+  anyTypeIsSyntacticallyQbitType (MkAstNode _ _ elementType :: remainingElementTypes) =
+    isSyntacticallyQbitType elementType || anyTypeIsSyntacticallyQbitType remainingElementTypes
 
 -- Quantum usage qualifiers written at the owned positions of a type.
 ownedPositionQualifiers : SurfaceTy -> List (SurfaceAstNode QuantumUsageQualifier)
@@ -516,8 +558,11 @@ classifyQasmGateParameter (MkAstNode parameterInfo _ parameterNode) =
 
 -- The signature rules of a `#[qasm_gate]` function, each reported on its own:
 -- a unit return type, only angle and qubit parameters, at least one qubit
--- parameter, and angle parameters of a single width. Errors come in source
--- order: the function name, then each parameter, then the return type.
+-- parameter, and angle parameters of a single width. A missing qubit is
+-- reported only when no parameter is invalid: an invalid parameter, such as
+-- `qs: &[qbit]`, may be the intended qubit, and its own error says enough.
+-- Errors come in source order: the function name, then each parameter, then
+-- the return type.
 qasmGateSignatureErrors :
      (functionNameSpan : SourceSpan)
   -> List SurfaceFunctionParameter
@@ -526,13 +571,20 @@ qasmGateSignatureErrors :
 qasmGateSignatureErrors functionNameSpan functionParameters returnType =
   let classifiedParameters = map classifyQasmGateParameter functionParameters
       hasQbitParameter = any isQbitParameter classifiedParameters
-  in (if hasQbitParameter then [] else [QasmGateWithoutQbitParameter functionNameSpan])
+      hasInvalidParameter = any isInvalidParameter classifiedParameters
+  in (if hasQbitParameter || hasInvalidParameter
+        then []
+        else [QasmGateWithoutQbitParameter functionNameSpan])
       ++ qasmGateParameterErrors Nothing classifiedParameters
       ++ nonUnitReturnTypeErrors returnType
   where
     isQbitParameter : QasmGateParameter -> Bool
     isQbitParameter QasmGateQbitParameter = True
     isQbitParameter _                     = False
+
+    isInvalidParameter : QasmGateParameter -> Bool
+    isInvalidParameter (QasmGateInvalidParameter _) = True
+    isInvalidParameter _                            = False
 
     -- Walks the parameters in order. The first angle parameter sets the angle
     -- width, and every later angle parameter of the other width is reported.
@@ -665,7 +717,7 @@ mutual
                 then qasmDefSignatureErrors functionParameters returnType
                 else [])
           ++ validateParameterList functionParameters
-          ++ validateOptionalType topLevelContext returnType)
+          ++ validateOptionalType returnType)
     ++ validateBlock functionBodyContext functionBody
 
   -- Parameter names require resolution, but every type still needs the
@@ -675,7 +727,7 @@ mutual
   validateParameterList (MkAstNode _ _ parameterNode :: remainingParameters) =
     case parameterNode of
       NormalParameter _ _ _ parameterType =>
-        validateType topLevelContext parameterType ++ validateParameterList remainingParameters
+        validateType parameterType ++ validateParameterList remainingParameters
       ReceiverParameter _ _ =>
         validateParameterList remainingParameters
 
@@ -690,7 +742,7 @@ mutual
   validateStructFieldList [] = []
   validateStructFieldList
     (MkAstNode _ _ (MkStructFieldNode _ _ fieldType) :: remainingFields) =
-    validateType topLevelContext fieldType ++ validateStructFieldList remainingFields
+    validateType fieldType ++ validateStructFieldList remainingFields
 
   validateEnumDeclaration : EnumDeclarationNode SurfaceAstPhase -> List ValidationError
   validateEnumDeclaration (MkEnumDeclarationNode _ enumAttributes _ _ enumVariants) =
@@ -705,7 +757,7 @@ mutual
     (MkAstNode _ _ (MkEnumVariantNode _ _ variantBody) :: remainingVariants) =
     (case variantBody of
        VariantUnit                => []
-       VariantTuple payloadTypes  => validateTypeList1 topLevelContext payloadTypes
+       VariantTuple payloadTypes  => validateTypeList1 payloadTypes
        VariantStruct payloadFields => validateStructFieldList payloadFields)
       ++ validateEnumVariantList remainingVariants
 
@@ -720,7 +772,7 @@ mutual
   validateQEnumVariantList [] = []
   validateQEnumVariantList
     (MkAstNode _ _ (MkQEnumVariantNode _ _ payloadTypes) :: remainingVariants) =
-    validateTypeList1 topLevelContext payloadTypes
+    validateTypeList1 payloadTypes
       ++ validateQEnumVariantList remainingVariants
 
   validateImplDeclaration : ImplDeclarationNode SurfaceAstPhase -> List ValidationError
@@ -738,7 +790,7 @@ mutual
   -- error, which topLevelContext encodes.
   validateConstDeclaration : ConstDeclarationNode SurfaceAstPhase -> List ValidationError
   validateConstDeclaration (MkConstDeclarationNode _ _ _ constType constValue) =
-       validateType topLevelContext constType
+       validateType constType
     ++ validateExpression topLevelContext constValue
 
   validateModuleDeclaration : ModuleDeclarationNode SurfaceAstPhase -> List ValidationError
@@ -765,8 +817,9 @@ mutual
   validateStatement context (MkAstNode _ _ statementNode) =
     case statementNode of
       StatementLet (MkLetBindingNode letQualifiers _ typeAnnotation letInitializer) =>
-           letQuantumUsageConflicts letQualifiers typeAnnotation
-        ++ validateOptionalType context typeAnnotation
+           errorsInSourceOrder
+             (   letQuantumUsageConflicts letQualifiers typeAnnotation
+              ++ validateOptionalType typeAnnotation)
         ++ (case letInitializer of
               Nothing => []
               Just (MkLetInitializerNode _ initializerValue) =>
@@ -817,7 +870,9 @@ mutual
       ExprTuple elementExpressions      => validateExpressionList1 context elementExpressions
       ExprArray elementExpressions      => validateExpressionList context elementExpressions
       ExprRepeatedArray repeatedElement repeatCount =>
-        validateExpression context repeatedElement ++ arrayLengthErrors repeatCount ++ validateExpression context repeatCount
+           validateExpression context repeatedElement
+        ++ arrayLengthErrors repeatCount
+        ++ validateExpression arrayLengthContext repeatCount
 
       ExprCall callee arguments =>
         validateExpression context callee ++ validateExpressionList context arguments
@@ -833,7 +888,7 @@ mutual
       ExprRange rangeStart _ rangeEnd     =>
         validateOptionalExpression context rangeStart ++ validateOptionalExpression context rangeEnd
       ExprCast castOperand castTargetType =>
-        validateExpression context castOperand ++ validateType context castTargetType
+        validateExpression context castOperand ++ validateType castTargetType
 
       ExprBlock block                     => validateBlock context block
 
@@ -842,21 +897,29 @@ mutual
       -- Loop bodies set insideLoop; while conditions and for iterator
       -- expressions do NOT count as inside the loop they head.
       ExprLoop loopBody =>
-        validateBlock (MkValidationContext True context.insideFunctionBody) loopBody
+        validateBlock ({ insideLoop := True } context) loopBody
       ExprWhile loopCondition loopBody =>
-           validateExpression (MkValidationContext False context.insideFunctionBody) loopCondition
-        ++ validateBlock (MkValidationContext True context.insideFunctionBody) loopBody
+           validateExpression ({ insideLoop := False } context) loopCondition
+        ++ validateBlock ({ insideLoop := True } context) loopBody
       ExprFor _ iterable loopBody =>
-           validateExpression (MkValidationContext False context.insideFunctionBody) iterable
-        ++ validateBlock (MkValidationContext True context.insideFunctionBody) loopBody
+           validateExpression ({ insideLoop := False } context) iterable
+        ++ validateBlock ({ insideLoop := True } context) loopBody
 
+      -- A loop written inside an array length may be left with `break` or
+      -- `continue`; the array length itself can never be left with a jump.
       ExprBreak breakValue =>
-        (if context.insideLoop then [] else [BreakOutsideLoop expressionInfo.span])
+        (if context.insideLoop then []
+         else if context.insideArrayLength then [JumpOutOfArrayLength expressionInfo.span "break"]
+         else [BreakOutsideLoop expressionInfo.span])
           ++ validateOptionalExpression context breakValue
       ExprContinue =>
-        if context.insideLoop then [] else [ContinueOutsideLoop expressionInfo.span]
+        if context.insideLoop then []
+        else if context.insideArrayLength then [JumpOutOfArrayLength expressionInfo.span "continue"]
+        else [ContinueOutsideLoop expressionInfo.span]
       ExprReturn returnValue =>
-        (if context.insideFunctionBody then [] else [ReturnOutsideFunction expressionInfo.span])
+        (if context.insideArrayLength then [JumpOutOfArrayLength expressionInfo.span "return"]
+         else if context.insideFunctionBody then []
+         else [ReturnOutsideFunction expressionInfo.span])
           ++ validateOptionalExpression context returnValue
 
       ExprCtrl controlExpression     => validateControlExpression context controlExpression
@@ -981,56 +1044,58 @@ mutual
   ------------------------------------------------------------------
   -- Types: the &mut-qbit check, the qualifier-behind-reference check, the
   -- array-length literal check, and recursion into array-size expressions
-  -- (which are full surface expressions).
+  -- (which are full surface expressions, validated in arrayLengthContext
+  -- wherever the type is written).
   ------------------------------------------------------------------
 
-  validateTypeList :
-       ValidationContext -> List SurfaceTy -> List ValidationError
-  validateTypeList context [] = []
-  validateTypeList context (writtenType :: remainingTypes) =
-    validateType context writtenType ++ validateTypeList context remainingTypes
+  validateTypeList : List SurfaceTy -> List ValidationError
+  validateTypeList [] = []
+  validateTypeList (writtenType :: remainingTypes) =
+    validateType writtenType ++ validateTypeList remainingTypes
 
-  validateTypeList1 :
-       ValidationContext -> List1 SurfaceTy -> List ValidationError
-  validateTypeList1 context (firstType ::: remainingTypes) =
-    validateType context firstType ++ validateTypeList context remainingTypes
+  validateTypeList1 : List1 SurfaceTy -> List ValidationError
+  validateTypeList1 (firstType ::: remainingTypes) =
+    validateType firstType ++ validateTypeList remainingTypes
 
-  validateOptionalType :
-       ValidationContext -> Maybe SurfaceTy -> List ValidationError
-  validateOptionalType context Nothing            = []
-  validateOptionalType context (Just writtenType) = validateType context writtenType
+  validateOptionalType : Maybe SurfaceTy -> List ValidationError
+  validateOptionalType Nothing            = []
+  validateOptionalType (Just writtenType) = validateType writtenType
 
-  validateType : ValidationContext -> SurfaceTy -> List ValidationError
-  validateType context (MkAstNode _ _ typeNode) =
+  validateType : SurfaceTy -> List ValidationError
+  validateType (MkAstNode _ _ typeNode) =
     case typeNode of
       TyPrimitive _                    => []
       TyPath _                         => []
       TyUnit                           => []
-      TyParenthesized innerType        => validateType context innerType
-      TyTuple elementTypes             => validateTypeList1 context elementTypes
+      TyParenthesized innerType        => validateType innerType
+      TyTuple elementTypes             => validateTypeList1 elementTypes
       TyArray elementType sizeExpression =>
-        validateType context elementType ++ arrayLengthErrors sizeExpression ++ validateExpression context sizeExpression
-      TySlice elementType              => validateType context elementType
+           validateType elementType
+        ++ arrayLengthErrors sizeExpression
+        ++ validateExpression arrayLengthContext sizeExpression
+      TySlice elementType              => validateType elementType
+      -- The qualifier check collects every qualifier behind this reference
+      -- before the walk reaches a nested reference, so the errors are sorted.
       TyReference (MkAstNode borrowInfo _ borrowKind)
                   referencedType@(MkAstNode _ _ referencedTypeNode) =>
-        (case borrowKind of
-           MutableBorrow =>
-             if isSyntacticallyQbitType referencedTypeNode
-               then [MutableBorrowOfQbit borrowInfo.span]
-               else []
-           SharedBorrow  => [])
-          ++ qualifiersBehindReference referencedType
-          ++ validateType context referencedType
-      TyQualified _ qualifiedType => validateType context qualifiedType
+        errorsInSourceOrder
+          (   (case borrowKind of
+                 MutableBorrow =>
+                   if isSyntacticallyQbitType referencedTypeNode
+                     then [MutableBorrowOfQbit borrowInfo.span]
+                     else []
+                 SharedBorrow  => [])
+           ++ qualifiersBehindReference referencedType
+           ++ validateType referencedType)
+      TyQualified _ qualifiedType => validateType qualifiedType
       TyFunction _ functionParameters returnType =>
-        validateFunctionTypeParameterList context functionParameters
-          ++ validateOptionalType context returnType
+        validateFunctionTypeParameterList functionParameters
+          ++ validateOptionalType returnType
 
   validateFunctionTypeParameterList :
-       ValidationContext
-    -> List (AstNode SurfaceAstPhase (FunctionTypeParameterNode SurfaceAstPhase SurfaceExpr))
+       List (AstNode SurfaceAstPhase (FunctionTypeParameterNode SurfaceAstPhase SurfaceExpr))
     -> List ValidationError
-  validateFunctionTypeParameterList context [] = []
-  validateFunctionTypeParameterList context
+  validateFunctionTypeParameterList [] = []
+  validateFunctionTypeParameterList
     (MkAstNode _ _ (MkFunctionTypeParameterNode _ parameterType) :: remainingParameters) =
-    validateType context parameterType ++ validateFunctionTypeParameterList context remainingParameters
+    validateType parameterType ++ validateFunctionTypeParameterList remainingParameters
