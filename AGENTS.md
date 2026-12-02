@@ -59,4 +59,4 @@ Preserve the existing library dependencies, the code layout and the code convent
 
 All code edits you should follow the clean code principles and common clean code practices. In general I prefer slightly longer but more explicit names to short ones. Avoid introducing helper functions for trivial single-line code fragments unless you really believe this will significantly improve code readability and ease of understanding. The names of helper functions should describe explicitly what each function is doing. As I already said, longer but more descriptive names are fine with me.
 
-
+The Leaf executable runs the compiler as far as the pipeline is currently implemented (lexing through type checking) and prints the resulting AST with `ASTDebugPrinter`. It then uses `ASTPrettyPrinter` to print the AST back as Leaf source in two styles: lax, which adds only the parentheses needed for the output to re-parse to the same tree, and strict, which also parenthesizes every unary, binary, cast and range expression.  
