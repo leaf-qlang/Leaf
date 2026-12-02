@@ -30,8 +30,8 @@ repeatedQualifierAt position written onLet =
 
 behindReferenceAt : (Nat, Nat) -> (qualifier : String) -> String
 behindReferenceAt position qualifier =
-  messageAt position ("`\{qualifier}` cannot be written behind a reference; " ++
-                      "a reference borrows its referent without owning it")
+  messageAt position ("the `\{qualifier}` qualifier cannot be written behind a reference: " ++
+                      "a reference borrows its referent without owning it, so remove the qualifier")
 
 ||| An array length whose integer suffix is not `usize`.
 nonUsizeLengthAt : (Nat, Nat) -> (suffix : String) -> String
@@ -150,6 +150,38 @@ runPostParseValidationTests = runTests $ Test.do
 
   test "quantum usage qualifiers in a referenced function type are allowed" $
     validationMessages "fn f(g: &fn(q: affine qbit) -> linear qbit) {}" `shouldBe` Right []
+
+  -- The parser rejects a qualifier written directly after `&`; one inside
+  -- parentheses is left to post-parse validation.
+  test "a quantum usage qualifier on a parenthesized referenced qbit is rejected" $
+    validationMessages "fn f(q: &(affine qbit)) {}" `shouldBe` Right [behindReferenceAt (1, 11) "affine"]
+
+  test "a quantum usage qualifier in nested parentheses behind a reference is rejected" $
+    validationMessages "fn f(q: &((linear qbit))) {}" `shouldBe` Right [behindReferenceAt (1, 12) "linear"]
+
+  test "a quantum usage qualifier in a referenced one-element tuple is rejected" $
+    validationMessages "fn f(q: &(affine qbit,)) {}" `shouldBe` Right [behindReferenceAt (1, 11) "affine"]
+
+  test "every quantum usage qualifier behind one reference is rejected" $
+    validationMessages "fn f(p: &(affine qbit, linear qbit)) {}" `shouldBe`
+      Right [behindReferenceAt (1, 11) "affine", behindReferenceAt (1, 24) "linear"]
+
+  test "a quantum usage qualifier behind a reference in a return type is rejected" $
+    validationMessages "fn f() -> &[linear qbit; 2] {}" `shouldBe` Right [behindReferenceAt (1, 13) "linear"]
+
+  test "a quantum usage qualifier behind a reference in a cast is rejected" $
+    validationMessages "fn f() { let x = y as &[affine qbit]; }" `shouldBe`
+      Right [behindReferenceAt (1, 25) "affine"]
+
+  test "a quantum usage qualifier behind a reference in a function type parameter is rejected" $
+    validationMessages "fn f(g: fn(qs: &[affine qbit]) -> qbit) {}" `shouldBe`
+      Right [behindReferenceAt (1, 18) "affine"]
+
+  test "a quantum usage qualifier behind a reference in a constant type is rejected" $
+    validationMessages "const C: &[affine qbit; 1] = c;" `shouldBe` Right [behindReferenceAt (1, 12) "affine"]
+
+  test "quantum usage qualifiers in a function type inside a referenced tuple are allowed" $
+    validationMessages "fn f(g: &(i32, fn(q: affine qbit) -> qbit)) {}" `shouldBe` Right []
 
   test "a quantum usage qualifier on a qbit array element repeated in a let is rejected" $
     validationMessages "fn f() {let affine qs: [linear qbit; 2] = qalloc(2);}" `shouldBe`
@@ -362,6 +394,14 @@ runPostParseValidationTests = runTests $ Test.do
     ["fn g(q: &mut qbit, x: i32) -> bit {}"]
     [mutQbitReferenceAt (2, 9), qasmGateInvalidParameterTypeAt (2, 23), qasmGateNonUnitReturnTypeAt (2, 31)]
 
+  testSignaturesUnderAttribute "qasm_gate" "a qasm_gate qbit reference parameter with a qualifier is rejected only for the qualifier"
+    ["fn g(q: &(affine qbit)) {}"]
+    [behindReferenceAt (2, 11) "affine"]
+
+  testSignaturesUnderAttribute "qasm_gate" "a qasm_gate mutable qbit reference parameter with a qualifier is rejected only for the mut and the qualifier"
+    ["fn g(q: &mut (linear qbit)) {}"]
+    [mutQbitReferenceAt (2, 9), behindReferenceAt (2, 15) "linear"]
+
   testSignaturesUnderAttribute "qasm_gate" "a mutable qbit reference parameter of a qasm_gate function is rejected only as a mutable reference"
     ["fn g(q: &mut qbit) {}"]
     [mutQbitReferenceAt (2, 9)]
@@ -412,6 +452,14 @@ runPostParseValidationTests = runTests $ Test.do
   testSignaturesUnderAttribute "qasm_def" "a mutable qbit reference parameter of a qasm_def function is rejected only as a mutable reference"
     ["fn d(q: &mut qbit) {}", "fn d(q: &mut [qbit; 2]) {}"]
     [mutQbitReferenceAt (2, 9)]
+
+  testSignaturesUnderAttribute "qasm_def" "a qasm_def qbit array reference parameter with a qualifier is rejected only for the qualifier"
+    ["fn d(qs: &[affine qbit; 2]) {}"]
+    [behindReferenceAt (2, 12) "affine"]
+
+  testSignaturesUnderAttribute "qasm_def" "qasm_def qbit references with qualifiers are rejected only for the qualifiers"
+    ["fn d(q: &(linear qbit)) -> &[affine qbit; 2] {}"]
+    [behindReferenceAt (2, 11) "linear", behindReferenceAt (2, 30) "affine"]
 
   testSignaturesUnderAttribute "qasm_def" "a qasm_def return type of an accepted type is accepted"
     (map (\returnType => "fn d(q: qbit) -> \{returnType} {}")

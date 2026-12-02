@@ -311,8 +311,8 @@ Interpolation ValidationError where
           "annotation because the `let` already has the `" ++ show letQualifier ++
           "` qualifier; write the quantum usage qualifier in one place only"
         QuantumUsageQualifierBehindReference _ qualifier =>
-          "`" ++ show qualifier ++ "` cannot be written behind a reference; " ++
-          "a reference borrows its referent without owning it"
+          "the `" ++ show qualifier ++ "` qualifier cannot be written behind a reference: " ++
+          "a reference borrows its referent without owning it, so remove the qualifier"
         NonUsizeArrayLength _ suffixType =>
           "an array length must have type `usize`, but the suffix gives it type `" ++
           show suffixType ++ "`; write a `usize` suffix, or none"
@@ -477,25 +477,32 @@ isQbitTypeWithoutParentheses writtenType =
     TyPrimitive TypPrimQbit => True
     _                       => False
 
--- The borrow kind of a qbit reference is not checked here: the general
--- reference check reports `&mut qbit` at the borrow itself.
+-- `qbit`, `linear qbit` or `affine qbit`, behind any parentheses.
+isQbitOrQualifiedQbitType : SurfaceTy -> Bool
+isQbitOrQualifiedQbitType writtenType =
+  case typeWithoutParentheses writtenType of
+    TyPrimitive TypPrimQbit     => True
+    TyQualified _ qualifiedType => isQbitTypeWithoutParentheses qualifiedType
+    _                           => False
+
+-- A qubit parameter is a `qbit`, possibly qualified, or a reference to one.
+-- What the reference adds is not checked here: the general reference checks
+-- report `&mut qbit` at the borrow and a qualifier behind a reference at the
+-- qualifier, so the parameter is not reported a second time.
 classifyQasmGateParameterType : SurfaceTy -> QasmGateParameter
 classifyQasmGateParameterType parameterType =
   case typeWithoutParentheses parameterType of
-    TyPrimitive TypPrimQbit      => QasmGateQbitParameter
     TyPrimitive TypPrimAngle32   => QasmGateAngleParameter parameterTypeSpan TypPrimAngle32
     TyPrimitive TypPrimAngle64   => QasmGateAngleParameter parameterTypeSpan TypPrimAngle64
-    TyQualified _ qualifiedType  => qbitParameterOrInvalid qualifiedType
     TyReference _ referencedType => qbitParameterOrInvalid referencedType
-    _                            => QasmGateInvalidParameter parameterTypeSpan
+    _                            => qbitParameterOrInvalid parameterType
   where
     parameterTypeSpan : SourceSpan
     parameterTypeSpan = parameterType.astInfo.span
 
-    -- A qualifier or a reference is accepted only around a single `qbit`.
     qbitParameterOrInvalid : SurfaceTy -> QasmGateParameter
-    qbitParameterOrInvalid wrappedType =
-      if isQbitTypeWithoutParentheses wrappedType
+    qbitParameterOrInvalid possibleQbitType =
+      if isQbitOrQualifiedQbitType possibleQbitType
         then QasmGateQbitParameter
         else QasmGateInvalidParameter parameterTypeSpan
 
@@ -559,14 +566,14 @@ qasmGateSignatureErrors functionNameSpan functionParameters returnType =
 isQasmDefScalarType : SurfaceTy -> Bool
 isQasmDefScalarType writtenType =
   case typeWithoutParentheses writtenType of
-    TyPrimitive primitiveName   => primitiveName `elem` qasmDefScalarTypes
-    TyQualified _ qualifiedType => isQbitTypeWithoutParentheses qualifiedType
-    _                           => False
+    TyPrimitive primitiveName => primitiveName `elem` qasmDefScalarTypes
+    _                         => isQbitOrQualifiedQbitType writtenType
 
 -- A type a `#[qasm_def]` function may take or return: unit, a scalar type, an
 -- array of a scalar type, or a reference to a `qbit` or to an array of
--- `qbit`s. The borrow kind is not checked here: the general reference check
--- reports `&mut` on a qbit type at the borrow itself.
+-- `qbit`s. What the reference adds is not checked here: the general reference
+-- checks report `&mut` on a qbit type at the borrow and a qualifier behind a
+-- reference at the qualifier, so the type is not reported a second time.
 isQasmDefType : SurfaceTy -> Bool
 isQasmDefType writtenType =
   case typeWithoutParentheses writtenType of
@@ -578,8 +585,8 @@ isQasmDefType writtenType =
     isQbitOrQbitArrayType : SurfaceTy -> Bool
     isQbitOrQbitArrayType referencedType =
       case typeWithoutParentheses referencedType of
-        TyArray elementType _ => isQbitTypeWithoutParentheses elementType
-        _                     => isQbitTypeWithoutParentheses referencedType
+        TyArray elementType _ => isQbitOrQualifiedQbitType elementType
+        _                     => isQbitOrQualifiedQbitType referencedType
 
 -- The signature rules of a `#[qasm_def]` function: every parameter type and
 -- the return type satisfy `isQasmDefType`; an omitted return type is unit.
