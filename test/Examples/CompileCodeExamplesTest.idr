@@ -3,6 +3,7 @@ module Examples.CompileCodeExamplesTest
 import TestFramework
 
 import Compiler.Frontend.ScopeAndNameResolver.Data
+import Compiler.Frontend.TypeChecker.Data
 import Main
 
 %default total
