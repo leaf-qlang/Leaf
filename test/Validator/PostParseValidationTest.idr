@@ -39,6 +39,45 @@ nonUsizeLengthAt position suffix =
   messageAt position ("an array length must have type `usize`, but the suffix gives it type " ++
                       "`\{suffix}`; write a `usize` suffix, or none")
 
+duplicateAttributeAt : (Nat, Nat) -> (attributeName : String) -> String
+duplicateAttributeAt position attributeName =
+  messageAt position "attribute `\{attributeName}` is already applied to this item"
+
+conflictingAttributeAt : (Nat, Nat) -> (attributeName : String) -> String
+conflictingAttributeAt position attributeName =
+  messageAt position ("attribute `\{attributeName}` conflicts with another attribute already " ++
+                      "applied to this item (qasm_gate and qasm_def are mutually exclusive)")
+
+qasmGateNonUnitReturnTypeAt : (Nat, Nat) -> String
+qasmGateNonUnitReturnTypeAt position =
+  messageAt position "a `qasm_gate` function must return the unit type `()`"
+
+qasmGateInvalidParameterTypeAt : (Nat, Nat) -> String
+qasmGateInvalidParameterTypeAt position =
+  messageAt position ("a `qasm_gate` function parameter must have type `angle32`, `angle64`, " ++
+                      "`qbit` or `&qbit`")
+
+qasmGateWithoutQbitParameterAt : (Nat, Nat) -> String
+qasmGateWithoutQbitParameterAt position =
+  messageAt position "a `qasm_gate` function must have at least one `qbit` or `&qbit` parameter"
+
+qasmGateMixedAngleWidthsAt : (Nat, Nat) -> (firstAngleType : String) -> (mismatchedAngleType : String) -> String
+qasmGateMixedAngleWidthsAt position firstAngleType mismatchedAngleType =
+  messageAt position ("this `\{mismatchedAngleType}` parameter mixes angle widths: the first " ++
+                      "angle parameter is `\{firstAngleType}`, and the angle parameters of a " ++
+                      "`qasm_gate` function must be all `angle32` or all `angle64`")
+
+||| Run each signature on line two with both spellings of the gate attribute.
+testQasmGateSignatures :
+     (testDescription : String)
+  -> (signatures : List String)
+  -> (expectedMessages : List String)
+  -> List TestResult
+testQasmGateSignatures testDescription signatures expectedMessages =
+  testEach testDescription validationMessages
+    [ (attribute ++ "\n" ++ signature, Right expectedMessages)
+    | signature <- signatures, attribute <- ["#[qasm_gate]", "#[qasm_gate(\"my_gate\")]"] ]
+
 export
 runPostParseValidationTests : IO Bool
 runPostParseValidationTests = runTests $ Test.do
@@ -154,14 +193,53 @@ runPostParseValidationTests = runTests $ Test.do
       Right [messageAt (1, 16) "`return` found outside of a function body"]
 
   test "a repeated attribute name is rejected after parsing" $
-    validationMessages "#[qasm_gate]\n#[qasm_gate]\nfn f() {}" `shouldBe`
-      Right [messageAt (2, 1) "attribute `qasm_gate` is already applied to this item"]
+    validationMessages "#[qasm_gate]\n#[qasm_gate]\nfn f(q: qbit) {}" `shouldBe`
+      Right [duplicateAttributeAt (2, 1) "qasm_gate"]
 
   test "two distinct known attributes together are rejected after parsing" $
-    validationMessages "#[qasm_gate]\n#[qasm_def]\nfn f() {}" `shouldBe`
-      Right [messageAt (2, 1) ("attribute `qasm_def` conflicts with another attribute already " ++
-                               "applied to this item (qasm_gate and qasm_def are mutually " ++
-                               "exclusive)")]
+    validationMessages "#[qasm_gate]\n#[qasm_def]\nfn f(q: qbit) {}" `shouldBe`
+      Right [conflictingAttributeAt (2, 1) "qasm_def"]
+
+  test "a repeated qasm_def attribute is rejected after parsing" $
+    validationMessages "#[qasm_def]\n#[qasm_def]\nfn f(q: qbit) {}" `shouldBe`
+      Right [duplicateAttributeAt (2, 1) "qasm_def"]
+
+  test "qasm_gate after qasm_def is rejected after parsing" $
+    validationMessages "#[qasm_def]\n#[qasm_gate]\nfn f(q: qbit) {}" `shouldBe`
+      Right [conflictingAttributeAt (2, 1) "qasm_gate"]
+
+  testEach "a repeated attribute is rejected whatever its string arguments"
+    (\attributes => validationMessages "\{attributes}\nfn f(q: qbit) {}")
+    [ ("#[qasm_gate(\"a\")]\n#[qasm_gate(\"b\")]", Right [duplicateAttributeAt (2, 1) "qasm_gate"])
+    , ("#[qasm_gate(\"a\")]\n#[qasm_gate(\"a\")]", Right [duplicateAttributeAt (2, 1) "qasm_gate"])
+    , ("#[qasm_gate]\n#[qasm_gate(\"b\")]", Right [duplicateAttributeAt (2, 1) "qasm_gate"])
+    , ("#[qasm_def(\"a\")]\n#[qasm_def]", Right [duplicateAttributeAt (2, 1) "qasm_def"])
+    , ("#[qasm_def(\"a\")]\n#[qasm_def(\"b\")]", Right [duplicateAttributeAt (2, 1) "qasm_def"])
+    ]
+
+  testEach "qasm_gate and qasm_def together are rejected whatever their string arguments"
+    (\attributes => validationMessages "\{attributes}\nfn f(q: qbit) {}")
+    [ ("#[qasm_gate(\"a\")]\n#[qasm_def(\"b\")]", Right [conflictingAttributeAt (2, 1) "qasm_def"])
+    , ("#[qasm_gate]\n#[qasm_def(\"b\")]", Right [conflictingAttributeAt (2, 1) "qasm_def"])
+    , ("#[qasm_def(\"a\")]\n#[qasm_gate]", Right [conflictingAttributeAt (2, 1) "qasm_gate"])
+    , ("#[qasm_def]\n#[qasm_gate(\"b\")]", Right [conflictingAttributeAt (2, 1) "qasm_gate"])
+    ]
+
+  test "a repeated attribute and a conflicting one are both rejected" $
+    validationMessages "#[qasm_gate]\n#[qasm_gate]\n#[qasm_def]\nfn f(q: qbit) {}" `shouldBe`
+      Right [duplicateAttributeAt (2, 1) "qasm_gate", conflictingAttributeAt (3, 1) "qasm_def"]
+
+  test "a repeated qasm_gate attribute does not skip the qasm_gate signature rules" $
+    validationMessages "#[qasm_gate]\n#[qasm_gate]\nfn f() -> bit {}" `shouldBe`
+      Right [ duplicateAttributeAt (2, 1) "qasm_gate"
+            , qasmGateWithoutQbitParameterAt (3, 4)
+            , qasmGateNonUnitReturnTypeAt (3, 11) ]
+
+  test "qasm_gate conflicting with qasm_def does not skip the qasm_gate signature rules" $
+    validationMessages "#[qasm_def]\n#[qasm_gate]\nfn f(xs: [qbit; 2]) {}" `shouldBe`
+      Right [ conflictingAttributeAt (2, 1) "qasm_gate"
+            , qasmGateWithoutQbitParameterAt (3, 4)
+            , qasmGateInvalidParameterTypeAt (3, 10) ]
 
   -- Repeated names, constant patterns included, are reported by name resolution.
   testEach "repeated names pass post-parse validation" validationMessages $ map (\sourceText => (sourceText, Right []))
@@ -192,7 +270,85 @@ runPostParseValidationTests = runTests $ Test.do
       Right [messageAt (1, 21) ("control basis contains 2 states, but the control expression " ++
                                 "has 1 control qbits")]
 
+  testQasmGateSignatures "an omitted or explicit unit return type of a qasm_gate function is accepted"
+    ["fn g(q: qbit) {}", "fn g(q: qbit) -> () {}", "fn g(q: qbit) -> (()) {}"]
+    []
+
+  testQasmGateSignatures "a non-unit return type of a qasm_gate function is rejected"
+    (map (\returnType => "fn g(q: qbit) -> \{returnType} {}") ["bit", "qbit", "((),)"])
+    [qasmGateNonUnitReturnTypeAt (2, 18)]
+
+  -- A separate scalar qubit satisfies the minimum-qubit rule in these cases.
+  testQasmGateSignatures "a qasm_gate parameter of any other type is rejected"
+    (map (\parameterType => "fn g(q: qbit, x: \{parameterType}) {}")
+      ["i32", "f64", "bit", "param", "()", "CustomType", "(qbit,)", "(qbit, qbit)"])
+    [qasmGateInvalidParameterTypeAt (2, 18)]
+
+  testQasmGateSignatures "a qasm_gate reference parameter to anything but a qbit is rejected"
+    (map (\parameterType => "fn g(q: qbit, x: \{parameterType}) {}") ["&angle32", "&angle64", "&(&qbit)"])
+    [qasmGateInvalidParameterTypeAt (2, 18)]
+
+  testQasmGateSignatures "a qasm_gate array or slice parameter of qbits or angles is rejected"
+    (map (\parameterType => "fn g(q: qbit, x: \{parameterType}) {}")
+      ["[qbit; 2]", "[angle32; 2]", "[angle64; 2]", "[&qbit; 2]", "&[qbit; 2]", "&[qbit]", "&[angle64]"])
+    [qasmGateInvalidParameterTypeAt (2, 18)]
+
+  testQasmGateSignatures "a qasm_gate array or tuple parameter of qualified qbits is rejected"
+    (map (\parameterType => "fn g(q: qbit, x: \{parameterType}) {}")
+      ["[linear qbit; 2]", "[affine qbit; 2]", "(affine qbit, linear qbit)"])
+    [qasmGateInvalidParameterTypeAt (2, 18)]
+
+  testQasmGateSignatures "a qasm_gate function with a single qbit parameter is accepted"
+    (map (\qbitType => "fn g(q: \{qbitType}) {}") ["qbit", "&qbit", "linear qbit", "affine qbit"])
+    []
+
+  testQasmGateSignatures "a qasm_gate function with several qbit parameters and no angles is accepted"
+    ["fn g(q: qbit, r: &qbit) {}", "fn g(q: (affine qbit), r: (linear qbit)) {}"]
+    []
+
+  testQasmGateSignatures "a qasm_gate function without parameters is rejected"
+    ["fn g() {}"]
+    [qasmGateWithoutQbitParameterAt (2, 4)]
+
+  testQasmGateSignatures "a qasm_gate function with only angle parameters is rejected"
+    ["fn g(theta: angle32, phi: angle32) {}", "fn g(theta: angle64) {}"]
+    [qasmGateWithoutQbitParameterAt (2, 4)]
+
+  testQasmGateSignatures "a qasm_gate function with one angle parameter of either width is accepted"
+    ["fn g(theta: (angle32), q: &(qbit)) {}", "fn g(theta: angle64, q: affine qbit) {}"]
+    []
+
+  testQasmGateSignatures "a qasm_gate function with several angle parameters of one width is accepted"
+    [ "fn g(theta: angle32, q: qbit, phi: angle32, r: &qbit) {}"
+    , "fn g(q: &qbit, theta: angle64, phi: angle64) {}" ]
+    []
+
+  testQasmGateSignatures "a qasm_gate angle64 parameter after an angle32 parameter is rejected"
+    ["fn g(theta: angle32, phi: angle64, q: qbit) {}"]
+    [qasmGateMixedAngleWidthsAt (2, 27) "angle32" "angle64"]
+
+  testQasmGateSignatures "every qasm_gate angle32 parameter after a first angle64 parameter is rejected"
+    ["fn g(a: angle64, q: qbit, b: angle32, c: angle64, d: angle32) {}"]
+    [ qasmGateMixedAngleWidthsAt (2, 30) "angle64" "angle32"
+    , qasmGateMixedAngleWidthsAt (2, 54) "angle64" "angle32" ]
+
+  testQasmGateSignatures "qasm_gate signature errors are reported in source order"
+    ["fn g(x: i32, a: angle32, b: angle64, y: bit) -> bit {}"]
+    [ qasmGateWithoutQbitParameterAt (2, 4)
+    , qasmGateInvalidParameterTypeAt (2, 9)
+    , qasmGateMixedAngleWidthsAt (2, 29) "angle32" "angle64"
+    , qasmGateInvalidParameterTypeAt (2, 41)
+    , qasmGateNonUnitReturnTypeAt (2, 49) ]
+
+  testQasmGateSignatures "a mutable qbit reference parameter of a qasm_gate function is rejected only as a mutable reference"
+    ["fn g(q: &mut qbit) {}"]
+    [mutQbitReferenceAt (2, 9)]
+
+  test "qasm_gate signature rules do not apply to other functions" $
+    validationMessages "#[qasm_def]\nfn g(xs: [qbit; 2], n: i32) -> bit {}\nfn h() -> bit {}" `shouldBe`
+      Right []
+
   test "valid contextual forms pass post-parse validation" $
-    validationMessages ("#[qasm_gate]\nfn f(x: &mut i32) {loop {break;} while ready {continue;} " ++
+    validationMessages ("#[qasm_def]\nfn f(x: &mut i32) {loop {break;} while ready {continue;} " ++
                         "return}") `shouldBe`
       Right []

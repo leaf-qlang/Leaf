@@ -31,6 +31,15 @@ import Compiler.Frontend.Syntax.Type
 --       second occurrence
 --   * conflicting attributes on one item: `qasm_gate` and `qasm_def` are
 --       mutually exclusive and are rejected when applied together
+--   * the signature of a `#[qasm_gate]` function, as written: the return
+--       type is unit (written `()` or omitted); every parameter is `angle32`,
+--       `angle64`, `qbit` or `&qbit`, where a `qbit` may carry a `linear` or
+--       `affine` qualifier (no arrays, slices, tuples or receivers);
+--       at least one parameter is `qbit` or `&qbit`; and the angle
+--       parameters, if any, are all `angle32` or all `angle64`. Which
+--       function effects accept `#[qasm_gate]` depends on the desugared
+--       effect, so the type checker checks it (InvalidAttributeEffect in
+--       Compiler.Frontend.TypeChecker.Data)
 --   * `&mut` on a SYNTACTICALLY-qbit type (`&mut qbit`, `&mut [qbit]`,
 --       `&mut [qbit; 2]`, through parens/qualifiers), wherever a type occurs;
 --   * `break` outside a loop, while still walking and validating its optional
@@ -101,6 +110,34 @@ data ValidationError : Type where
     -> (attributeNameText : String)
     -> ValidationError
 
+  -- A `#[qasm_gate]` function whose written return type is not unit, e.g.
+  -- `#[qasm_gate] fn g(q: qbit) -> qbit`. `errorSpan` points at the return type.
+  QasmGateNonUnitReturnType :
+       (errorSpan : SourceSpan)
+    -> ValidationError
+
+  -- A `#[qasm_gate]` function parameter that is not `angle32`, `angle64`,
+  -- `qbit` or `&qbit`, e.g. `qs: [qbit; 2]` or `self`. `errorSpan` points at
+  -- the parameter type, or at the whole receiver parameter.
+  QasmGateInvalidParameterType :
+       (errorSpan : SourceSpan)
+    -> ValidationError
+
+  -- A `#[qasm_gate]` function without a `qbit` or `&qbit` parameter, e.g.
+  -- `#[qasm_gate] fn g(theta: angle32)`. `errorSpan` points at the function name.
+  QasmGateWithoutQbitParameter :
+       (errorSpan : SourceSpan)
+    -> ValidationError
+
+  -- A `#[qasm_gate]` function mixing `angle32` and `angle64` parameters.
+  -- `errorSpan` points at each angle parameter type whose width differs from
+  -- that of the first angle parameter.
+  QasmGateMixedAngleWidths :
+       (errorSpan : SourceSpan)
+    -> (firstAngleType : TypPrimName)
+    -> (mismatchedAngleType : TypPrimName)
+    -> ValidationError
+
   MutableBorrowOfQbit :
        (errorSpan : SourceSpan)
     -> ValidationError
@@ -163,6 +200,10 @@ validationErrorSpan validationError =
     UnknownAttribute errorSpan _                    => errorSpan
     DuplicateAttribute errorSpan _                  => errorSpan
     ConflictingAttributes errorSpan _               => errorSpan
+    QasmGateNonUnitReturnType errorSpan             => errorSpan
+    QasmGateInvalidParameterType errorSpan          => errorSpan
+    QasmGateWithoutQbitParameter errorSpan          => errorSpan
+    QasmGateMixedAngleWidths errorSpan _ _          => errorSpan
     MutableBorrowOfQbit errorSpan                   => errorSpan
     BreakOutsideLoop errorSpan                      => errorSpan
     ContinueOutsideLoop errorSpan                   => errorSpan
@@ -188,6 +229,16 @@ Interpolation ValidationError where
           "attribute `" ++ attributeNameText ++
           "` conflicts with another attribute already applied to this item " ++
           "(qasm_gate and qasm_def are mutually exclusive)"
+        QasmGateNonUnitReturnType _ =>
+          "a `qasm_gate` function must return the unit type `()`"
+        QasmGateInvalidParameterType _ =>
+          "a `qasm_gate` function parameter must have type `angle32`, `angle64`, `qbit` or `&qbit`"
+        QasmGateWithoutQbitParameter _ =>
+          "a `qasm_gate` function must have at least one `qbit` or `&qbit` parameter"
+        QasmGateMixedAngleWidths _ firstAngleType mismatchedAngleType =>
+          "this `" ++ show mismatchedAngleType ++ "` parameter mixes angle widths: the first " ++
+          "angle parameter is `" ++ show firstAngleType ++ "`, and the angle parameters of a " ++
+          "`qasm_gate` function must be all `angle32` or all `angle64`"
         MutableBorrowOfQbit _ =>
           "`mut` should never be written on a qbit reference; qbit references are mutable by default"
         BreakOutsideLoop _ =>
@@ -346,6 +397,103 @@ arrayLengthErrors
     Nothing => []
 arrayLengthErrors _ = []
 
+-- A `#[qasm_gate]` function parameter, classified by its written type. Angle
+-- and invalid parameters keep the span of their type, the place their errors
+-- point at; a qubit parameter is never the subject of an error.
+data QasmGateParameter
+  = QasmGateQbitParameter                               -- qbit, linear qbit, affine qbit or &qbit
+  | QasmGateAngleParameter SourceSpan TypPrimName       -- angle32 or angle64
+  | QasmGateInvalidParameter SourceSpan                 -- any other type, or a receiver
+
+isQasmGateAttribute : SurfaceAttribute -> Bool
+isQasmGateAttribute (MkAstNode _ _ (MkAttributeNode attributeName _)) =
+  case recognizeKnownAttribute attributeName.nodeValue.nameNodeText of
+    Just KnownQasmGate => True
+    _                  => False
+
+-- Only `TyParenthesized` is unwrapped: `(qbit,)` is a one-element tuple, not
+-- a parenthesized type.
+typeWithoutParentheses : SurfaceTy -> TyNode SurfaceAstPhase SurfaceExpr
+typeWithoutParentheses (MkAstNode _ _ (TyParenthesized innerType)) = typeWithoutParentheses innerType
+typeWithoutParentheses (MkAstNode _ _ typeNode) = typeNode
+
+-- The borrow kind of a qbit reference is not checked here: the general
+-- reference check reports `&mut qbit` at the borrow itself.
+classifyQasmGateParameterType : SurfaceTy -> QasmGateParameter
+classifyQasmGateParameterType parameterType =
+  case typeWithoutParentheses parameterType of
+    TyPrimitive TypPrimQbit      => QasmGateQbitParameter
+    TyPrimitive TypPrimAngle32   => QasmGateAngleParameter parameterTypeSpan TypPrimAngle32
+    TyPrimitive TypPrimAngle64   => QasmGateAngleParameter parameterTypeSpan TypPrimAngle64
+    TyQualified _ qualifiedType  => qbitParameterOrInvalid qualifiedType
+    TyReference _ referencedType => qbitParameterOrInvalid referencedType
+    _                            => QasmGateInvalidParameter parameterTypeSpan
+  where
+    parameterTypeSpan : SourceSpan
+    parameterTypeSpan = parameterType.astInfo.span
+
+    -- A qualifier or a reference is accepted only around a single `qbit`.
+    qbitParameterOrInvalid : SurfaceTy -> QasmGateParameter
+    qbitParameterOrInvalid wrappedType =
+      case typeWithoutParentheses wrappedType of
+        TyPrimitive TypPrimQbit => QasmGateQbitParameter
+        _                       => QasmGateInvalidParameter parameterTypeSpan
+
+-- A receiver (`self`, `&self`) is never a gate parameter; its error points at
+-- the whole receiver, which has no separate type.
+classifyQasmGateParameter : SurfaceFunctionParameter -> QasmGateParameter
+classifyQasmGateParameter (MkAstNode parameterInfo _ parameterNode) =
+  case parameterNode of
+    NormalParameter _ _ _ parameterType => classifyQasmGateParameterType parameterType
+    ReceiverParameter _ _               => QasmGateInvalidParameter parameterInfo.span
+
+-- The signature rules of a `#[qasm_gate]` function, each reported on its own:
+-- a unit return type, only angle and qubit parameters, at least one qubit
+-- parameter, and angle parameters of a single width. Errors come in source
+-- order: the function name, then each parameter, then the return type.
+qasmGateSignatureErrors :
+     (functionNameSpan : SourceSpan)
+  -> List SurfaceFunctionParameter
+  -> Maybe SurfaceTy
+  -> List ValidationError
+qasmGateSignatureErrors functionNameSpan functionParameters returnType =
+  let classifiedParameters = map classifyQasmGateParameter functionParameters
+      hasQbitParameter = any isQbitParameter classifiedParameters
+  in (if hasQbitParameter then [] else [QasmGateWithoutQbitParameter functionNameSpan])
+      ++ qasmGateParameterErrors Nothing classifiedParameters
+      ++ nonUnitReturnTypeErrors returnType
+  where
+    isQbitParameter : QasmGateParameter -> Bool
+    isQbitParameter QasmGateQbitParameter = True
+    isQbitParameter _                     = False
+
+    -- Walks the parameters in order. The first angle parameter sets the angle
+    -- width, and every later angle parameter of the other width is reported.
+    qasmGateParameterErrors :
+         (firstAngleType : Maybe TypPrimName)
+      -> List QasmGateParameter
+      -> List ValidationError
+    qasmGateParameterErrors _ [] = []
+    qasmGateParameterErrors firstAngleType (QasmGateQbitParameter :: remainingParameters) =
+      qasmGateParameterErrors firstAngleType remainingParameters
+    qasmGateParameterErrors firstAngleType (QasmGateInvalidParameter parameterSpan :: remainingParameters) =
+      QasmGateInvalidParameterType parameterSpan :: qasmGateParameterErrors firstAngleType remainingParameters
+    qasmGateParameterErrors Nothing (QasmGateAngleParameter _ angleType :: remainingParameters) =
+      qasmGateParameterErrors (Just angleType) remainingParameters
+    qasmGateParameterErrors (Just firstAngleType) (QasmGateAngleParameter parameterSpan angleType :: remainingParameters) =
+      let mixedWidthErrors =
+            if angleType == firstAngleType
+              then []
+              else [QasmGateMixedAngleWidths parameterSpan firstAngleType angleType]
+      in mixedWidthErrors ++ qasmGateParameterErrors (Just firstAngleType) remainingParameters
+
+    nonUnitReturnTypeErrors : Maybe SurfaceTy -> List ValidationError
+    nonUnitReturnTypeErrors Nothing = []
+    nonUnitReturnTypeErrors (Just writtenType) =
+      case typeWithoutParentheses writtenType of
+        TyUnit => []
+        _      => [QasmGateNonUnitReturnType writtenType.astInfo.span]
+
 --------------------------------------------------------------------------------
 -- The traversal
 --------------------------------------------------------------------------------
@@ -390,8 +538,12 @@ mutual
   -- always empty by construction.
   validateFunctionDeclaration : FunctionDeclarationNode SurfaceAstPhase -> List ValidationError
   validateFunctionDeclaration
-    (MkFunctionDeclarationNode _ functionAttributes _ _ _ _ functionParameters returnType _ _ functionBody) =
+    (MkFunctionDeclarationNode _ functionAttributes _ _ _ (MkAstNode functionNameInfo _ _)
+                               functionParameters returnType _ _ functionBody) =
        validateAttributeList functionAttributes
+    ++ (if any isQasmGateAttribute functionAttributes
+          then qasmGateSignatureErrors functionNameInfo.span functionParameters returnType
+          else [])
     ++ validateParameterList functionParameters
     ++ validateOptionalType topLevelContext returnType
     ++ validateBlock functionBodyContext functionBody
