@@ -9,7 +9,7 @@ Higher priority:
 - Modules and imports.
 - Uncomputation support, enable: `:=`, `uncompute`, `scratch`.
 - Add support for `affine` qubits.
-- Add parametrized angles to language code, Idris2 DSL, OpenQASM 3 serializer.
+- Add parametrized angles to language core, Idris2 DSL, OpenQASM 3 serializer.
 - Handle supports adjoint/ctrl function clauses.
 - Support for `adjoint` operation.
 - Support for `ctrl` blocks: `ctrl(...) { ... }`. The callable form `ctrl(...).apply(f)` is supported.
