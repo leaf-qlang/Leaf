@@ -40,6 +40,12 @@ import Compiler.Frontend.Syntax.Type
 --       function effects accept `#[qasm_gate]` depends on the desugared
 --       effect, so the type checker checks it (InvalidAttributeEffect in
 --       Compiler.Frontend.TypeChecker.Data)
+--   * the signature of a `#[qasm_def]` function, as written: every parameter
+--       type and the single return type is unit (an omitted return type is
+--       unit), a scalar type from `qasmDefScalarTypes` (a `qbit` may carry a
+--       `linear` or `affine` qualifier), an array of such a scalar type, or a
+--       reference to a `qbit` or to an array of `qbit`s (no slices, tuples,
+--       nested arrays, other references or receivers)
 --   * `&mut` on a SYNTACTICALLY-qbit type (`&mut qbit`, `&mut [qbit]`,
 --       `&mut [qbit; 2]`, through parens/qualifiers), wherever a type occurs;
 --   * `break` outside a loop, while still walking and validating its optional
@@ -67,7 +73,9 @@ import Compiler.Frontend.Syntax.Type
 --
 -- Shape of the pass: a plain structural walk accumulating a List of errors
 -- (empty list = valid). No early exit -- diagnostics improve when the user
--- sees every independent problem at once.
+-- sees every independent problem at once. A function signature is checked by
+-- several independent checks (attributes, qasm_gate and qasm_def rules,
+-- parameter and return types), so its errors are sorted into source order.
 --
 -- TOTALITY DISCIPLINE:
 -- Idris 2's size-change checker credits CONSTRUCTOR PATTERNS ONLY. A record
@@ -138,6 +146,19 @@ data ValidationError : Type where
     -> (mismatchedAngleType : TypPrimName)
     -> ValidationError
 
+  -- A `#[qasm_def]` function parameter of a type `isQasmDefType` rejects, e.g.
+  -- `x: &bit` or `self`. `errorSpan` points at the parameter type, or at the
+  -- whole receiver parameter.
+  QasmDefInvalidParameterType :
+       (errorSpan : SourceSpan)
+    -> ValidationError
+
+  -- A `#[qasm_def]` function whose written return type `isQasmDefType`
+  -- rejects, e.g. `-> (bit, bit)`. `errorSpan` points at the return type.
+  QasmDefInvalidReturnType :
+       (errorSpan : SourceSpan)
+    -> ValidationError
+
   MutableBorrowOfQbit :
        (errorSpan : SourceSpan)
     -> ValidationError
@@ -204,6 +225,8 @@ validationErrorSpan validationError =
     QasmGateInvalidParameterType errorSpan          => errorSpan
     QasmGateWithoutQbitParameter errorSpan          => errorSpan
     QasmGateMixedAngleWidths errorSpan _ _          => errorSpan
+    QasmDefInvalidParameterType errorSpan           => errorSpan
+    QasmDefInvalidReturnType errorSpan              => errorSpan
     MutableBorrowOfQbit errorSpan                   => errorSpan
     BreakOutsideLoop errorSpan                      => errorSpan
     ContinueOutsideLoop errorSpan                   => errorSpan
@@ -213,6 +236,34 @@ validationErrorSpan validationError =
     QuantumUsageQualifierBehindReference errorSpan _ => errorSpan
     NonUsizeArrayLength errorSpan _                 => errorSpan
     ArrayLengthOutOfRange errorSpan _ _ _           => errorSpan
+
+-- Sorts errors of one source file by the position where each error starts.
+-- The sort is stable, so errors starting at the same position keep their
+-- relative order.
+errorsInSourceOrder : List ValidationError -> List ValidationError
+errorsInSourceOrder =
+  sortBy (\firstError, secondError =>
+            compare (errorStartPosition firstError) (errorStartPosition secondError))
+  where
+    errorStartPosition : ValidationError -> (Nat, Nat)
+    errorStartPosition validationError =
+      let errorStart = (validationErrorSpan validationError).start
+      in (errorStart.line, errorStart.column)
+
+-- The scalar types a `#[qasm_def]` signature may use, alone or as array
+-- elements. They are defined next to the error messages that name them.
+qasmDefScalarTypes : List TypPrimName
+qasmDefScalarTypes =
+  [ TypPrimBit, TypPrimQbit, TypPrimBool
+  , TypPrimI8, TypPrimI16, TypPrimI32, TypPrimI64, TypPrimI128
+  , TypPrimU8, TypPrimU16, TypPrimU32, TypPrimU64, TypPrimU128
+  , TypPrimF32, TypPrimF64, TypPrimAngle32, TypPrimAngle64 ]
+
+qasmDefAllowedTypesDescription : String
+qasmDefAllowedTypesDescription =
+  let quotedScalarTypes = map (\scalarType => "`" ++ show scalarType ++ "`") qasmDefScalarTypes
+  in "`()`, one of " ++ concat (intersperse ", " quotedScalarTypes) ++
+     ", an array of one of those, or a reference to a `qbit` or to an array of `qbit`s"
 
 public export
 Interpolation ValidationError where
@@ -239,6 +290,10 @@ Interpolation ValidationError where
           "this `" ++ show mismatchedAngleType ++ "` parameter mixes angle widths: the first " ++
           "angle parameter is `" ++ show firstAngleType ++ "`, and the angle parameters of a " ++
           "`qasm_gate` function must be all `angle32` or all `angle64`"
+        QasmDefInvalidParameterType _ =>
+          "a `qasm_def` function parameter must have type " ++ qasmDefAllowedTypesDescription
+        QasmDefInvalidReturnType _ =>
+          "a `qasm_def` function must return a single value of type " ++ qasmDefAllowedTypesDescription
         MutableBorrowOfQbit _ =>
           "`mut` should never be written on a qbit reference; qbit references are mutable by default"
         BreakOutsideLoop _ =>
@@ -405,17 +460,22 @@ data QasmGateParameter
   | QasmGateAngleParameter SourceSpan TypPrimName       -- angle32 or angle64
   | QasmGateInvalidParameter SourceSpan                 -- any other type, or a receiver
 
-isQasmGateAttribute : SurfaceAttribute -> Bool
-isQasmGateAttribute (MkAstNode _ _ (MkAttributeNode attributeName _)) =
-  case recognizeKnownAttribute attributeName.nodeValue.nameNodeText of
-    Just KnownQasmGate => True
-    _                  => False
+hasKnownAttribute : KnownAttributeKind -> List SurfaceAttribute -> Bool
+hasKnownAttribute attributeKind =
+  any (\(MkAstNode _ _ (MkAttributeNode attributeName _)) =>
+         attributeName.nodeValue.nameNodeText == showKnownAttributeLeaf attributeKind)
 
 -- Only `TyParenthesized` is unwrapped: `(qbit,)` is a one-element tuple, not
 -- a parenthesized type.
 typeWithoutParentheses : SurfaceTy -> TyNode SurfaceAstPhase SurfaceExpr
 typeWithoutParentheses (MkAstNode _ _ (TyParenthesized innerType)) = typeWithoutParentheses innerType
 typeWithoutParentheses (MkAstNode _ _ typeNode) = typeNode
+
+isQbitTypeWithoutParentheses : SurfaceTy -> Bool
+isQbitTypeWithoutParentheses writtenType =
+  case typeWithoutParentheses writtenType of
+    TyPrimitive TypPrimQbit => True
+    _                       => False
 
 -- The borrow kind of a qbit reference is not checked here: the general
 -- reference check reports `&mut qbit` at the borrow itself.
@@ -435,9 +495,9 @@ classifyQasmGateParameterType parameterType =
     -- A qualifier or a reference is accepted only around a single `qbit`.
     qbitParameterOrInvalid : SurfaceTy -> QasmGateParameter
     qbitParameterOrInvalid wrappedType =
-      case typeWithoutParentheses wrappedType of
-        TyPrimitive TypPrimQbit => QasmGateQbitParameter
-        _                       => QasmGateInvalidParameter parameterTypeSpan
+      if isQbitTypeWithoutParentheses wrappedType
+        then QasmGateQbitParameter
+        else QasmGateInvalidParameter parameterTypeSpan
 
 -- A receiver (`self`, `&self`) is never a gate parameter; its error points at
 -- the whole receiver, which has no separate type.
@@ -494,6 +554,55 @@ qasmGateSignatureErrors functionNameSpan functionParameters returnType =
         TyUnit => []
         _      => [QasmGateNonUnitReturnType writtenType.astInfo.span]
 
+-- A scalar `#[qasm_def]` type: one of `qasmDefScalarTypes`, or a `qbit` with a
+-- `linear` or `affine` qualifier.
+isQasmDefScalarType : SurfaceTy -> Bool
+isQasmDefScalarType writtenType =
+  case typeWithoutParentheses writtenType of
+    TyPrimitive primitiveName   => primitiveName `elem` qasmDefScalarTypes
+    TyQualified _ qualifiedType => isQbitTypeWithoutParentheses qualifiedType
+    _                           => False
+
+-- A type a `#[qasm_def]` function may take or return: unit, a scalar type, an
+-- array of a scalar type, or a reference to a `qbit` or to an array of
+-- `qbit`s. The borrow kind is not checked here: the general reference check
+-- reports `&mut` on a qbit type at the borrow itself.
+isQasmDefType : SurfaceTy -> Bool
+isQasmDefType writtenType =
+  case typeWithoutParentheses writtenType of
+    TyUnit                       => True
+    TyArray elementType _        => isQasmDefScalarType elementType
+    TyReference _ referencedType => isQbitOrQbitArrayType referencedType
+    _                            => isQasmDefScalarType writtenType
+  where
+    isQbitOrQbitArrayType : SurfaceTy -> Bool
+    isQbitOrQbitArrayType referencedType =
+      case typeWithoutParentheses referencedType of
+        TyArray elementType _ => isQbitTypeWithoutParentheses elementType
+        _                     => isQbitTypeWithoutParentheses referencedType
+
+-- The signature rules of a `#[qasm_def]` function: every parameter type and
+-- the return type satisfy `isQasmDefType`; an omitted return type is unit.
+-- Errors come in source order: each parameter, then the return type.
+qasmDefSignatureErrors : List SurfaceFunctionParameter -> Maybe SurfaceTy -> List ValidationError
+qasmDefSignatureErrors functionParameters returnType =
+  mapMaybe invalidParameterTypeError functionParameters ++ invalidReturnTypeErrors returnType
+  where
+    -- A receiver error points at the whole receiver, which has no separate type.
+    invalidParameterTypeError : SurfaceFunctionParameter -> Maybe ValidationError
+    invalidParameterTypeError (MkAstNode parameterInfo _ parameterNode) =
+      case parameterNode of
+        NormalParameter _ _ _ parameterType =>
+          if isQasmDefType parameterType
+            then Nothing
+            else Just (QasmDefInvalidParameterType parameterType.astInfo.span)
+        ReceiverParameter _ _ => Just (QasmDefInvalidParameterType parameterInfo.span)
+
+    invalidReturnTypeErrors : Maybe SurfaceTy -> List ValidationError
+    invalidReturnTypeErrors Nothing = []
+    invalidReturnTypeErrors (Just writtenType) =
+      if isQasmDefType writtenType then [] else [QasmDefInvalidReturnType writtenType.astInfo.span]
+
 --------------------------------------------------------------------------------
 -- The traversal
 --------------------------------------------------------------------------------
@@ -540,12 +649,16 @@ mutual
   validateFunctionDeclaration
     (MkFunctionDeclarationNode _ functionAttributes _ _ _ (MkAstNode functionNameInfo _ _)
                                functionParameters returnType _ _ functionBody) =
-       validateAttributeList functionAttributes
-    ++ (if any isQasmGateAttribute functionAttributes
-          then qasmGateSignatureErrors functionNameInfo.span functionParameters returnType
-          else [])
-    ++ validateParameterList functionParameters
-    ++ validateOptionalType topLevelContext returnType
+       errorsInSourceOrder
+         (   validateAttributeList functionAttributes
+          ++ (if hasKnownAttribute KnownQasmGate functionAttributes
+                then qasmGateSignatureErrors functionNameInfo.span functionParameters returnType
+                else [])
+          ++ (if hasKnownAttribute KnownQasmDef functionAttributes
+                then qasmDefSignatureErrors functionParameters returnType
+                else [])
+          ++ validateParameterList functionParameters
+          ++ validateOptionalType topLevelContext returnType)
     ++ validateBlock functionBodyContext functionBody
 
   -- Parameter names require resolution, but every type still needs the

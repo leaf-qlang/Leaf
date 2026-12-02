@@ -67,16 +67,34 @@ qasmGateMixedAngleWidthsAt position firstAngleType mismatchedAngleType =
                       "angle parameter is `\{firstAngleType}`, and the angle parameters of a " ++
                       "`qasm_gate` function must be all `angle32` or all `angle64`")
 
-||| Run each signature on line two with both spellings of the gate attribute.
-testQasmGateSignatures :
-     (testDescription : String)
+||| The types a `qasm_def` signature accepts, as its error messages list them.
+qasmDefAllowedTypes : String
+qasmDefAllowedTypes =
+  "`()`, one of `bit`, `qbit`, `bool`, `i8`, `i16`, `i32`, `i64`, `i128`, `u8`, `u16`, `u32`, " ++
+  "`u64`, `u128`, `f32`, `f64`, `angle32`, `angle64`, an array of one of those, or a reference " ++
+  "to a `qbit` or to an array of `qbit`s"
+
+qasmDefInvalidParameterTypeAt : (Nat, Nat) -> String
+qasmDefInvalidParameterTypeAt position =
+  messageAt position "a `qasm_def` function parameter must have type \{qasmDefAllowedTypes}"
+
+qasmDefInvalidReturnTypeAt : (Nat, Nat) -> String
+qasmDefInvalidReturnTypeAt position =
+  messageAt position "a `qasm_def` function must return a single value of type \{qasmDefAllowedTypes}"
+
+||| Run each signature on line two under both spellings of the attribute:
+||| without and with a string argument.
+testSignaturesUnderAttribute :
+     (attributeName : String)
+  -> (testDescription : String)
   -> (signatures : List String)
   -> (expectedMessages : List String)
   -> List TestResult
-testQasmGateSignatures testDescription signatures expectedMessages =
+testSignaturesUnderAttribute attributeName testDescription signatures expectedMessages =
   testEach testDescription validationMessages
     [ (attribute ++ "\n" ++ signature, Right expectedMessages)
-    | signature <- signatures, attribute <- ["#[qasm_gate]", "#[qasm_gate(\"my_gate\")]"] ]
+    | signature <- signatures
+    , attribute <- ["#[\{attributeName}]", "#[\{attributeName}(\"my_subroutine\")]"] ]
 
 export
 runPostParseValidationTests : IO Bool
@@ -270,69 +288,69 @@ runPostParseValidationTests = runTests $ Test.do
       Right [messageAt (1, 21) ("control basis contains 2 states, but the control expression " ++
                                 "has 1 control qbits")]
 
-  testQasmGateSignatures "an omitted or explicit unit return type of a qasm_gate function is accepted"
+  testSignaturesUnderAttribute "qasm_gate" "an omitted or explicit unit return type of a qasm_gate function is accepted"
     ["fn g(q: qbit) {}", "fn g(q: qbit) -> () {}", "fn g(q: qbit) -> (()) {}"]
     []
 
-  testQasmGateSignatures "a non-unit return type of a qasm_gate function is rejected"
+  testSignaturesUnderAttribute "qasm_gate" "a non-unit return type of a qasm_gate function is rejected"
     (map (\returnType => "fn g(q: qbit) -> \{returnType} {}") ["bit", "qbit", "((),)"])
     [qasmGateNonUnitReturnTypeAt (2, 18)]
 
   -- A separate scalar qubit satisfies the minimum-qubit rule in these cases.
-  testQasmGateSignatures "a qasm_gate parameter of any other type is rejected"
+  testSignaturesUnderAttribute "qasm_gate" "a qasm_gate parameter of any other type is rejected"
     (map (\parameterType => "fn g(q: qbit, x: \{parameterType}) {}")
       ["i32", "f64", "bit", "param", "()", "CustomType", "(qbit,)", "(qbit, qbit)"])
     [qasmGateInvalidParameterTypeAt (2, 18)]
 
-  testQasmGateSignatures "a qasm_gate reference parameter to anything but a qbit is rejected"
+  testSignaturesUnderAttribute "qasm_gate" "a qasm_gate reference parameter to anything but a qbit is rejected"
     (map (\parameterType => "fn g(q: qbit, x: \{parameterType}) {}") ["&angle32", "&angle64", "&(&qbit)"])
     [qasmGateInvalidParameterTypeAt (2, 18)]
 
-  testQasmGateSignatures "a qasm_gate array or slice parameter of qbits or angles is rejected"
+  testSignaturesUnderAttribute "qasm_gate" "a qasm_gate array or slice parameter of qbits or angles is rejected"
     (map (\parameterType => "fn g(q: qbit, x: \{parameterType}) {}")
       ["[qbit; 2]", "[angle32; 2]", "[angle64; 2]", "[&qbit; 2]", "&[qbit; 2]", "&[qbit]", "&[angle64]"])
     [qasmGateInvalidParameterTypeAt (2, 18)]
 
-  testQasmGateSignatures "a qasm_gate array or tuple parameter of qualified qbits is rejected"
+  testSignaturesUnderAttribute "qasm_gate" "a qasm_gate array or tuple parameter of qualified qbits is rejected"
     (map (\parameterType => "fn g(q: qbit, x: \{parameterType}) {}")
       ["[linear qbit; 2]", "[affine qbit; 2]", "(affine qbit, linear qbit)"])
     [qasmGateInvalidParameterTypeAt (2, 18)]
 
-  testQasmGateSignatures "a qasm_gate function with a single qbit parameter is accepted"
+  testSignaturesUnderAttribute "qasm_gate" "a qasm_gate function with a single qbit parameter is accepted"
     (map (\qbitType => "fn g(q: \{qbitType}) {}") ["qbit", "&qbit", "linear qbit", "affine qbit"])
     []
 
-  testQasmGateSignatures "a qasm_gate function with several qbit parameters and no angles is accepted"
+  testSignaturesUnderAttribute "qasm_gate" "a qasm_gate function with several qbit parameters and no angles is accepted"
     ["fn g(q: qbit, r: &qbit) {}", "fn g(q: (affine qbit), r: (linear qbit)) {}"]
     []
 
-  testQasmGateSignatures "a qasm_gate function without parameters is rejected"
+  testSignaturesUnderAttribute "qasm_gate" "a qasm_gate function without parameters is rejected"
     ["fn g() {}"]
     [qasmGateWithoutQbitParameterAt (2, 4)]
 
-  testQasmGateSignatures "a qasm_gate function with only angle parameters is rejected"
+  testSignaturesUnderAttribute "qasm_gate" "a qasm_gate function with only angle parameters is rejected"
     ["fn g(theta: angle32, phi: angle32) {}", "fn g(theta: angle64) {}"]
     [qasmGateWithoutQbitParameterAt (2, 4)]
 
-  testQasmGateSignatures "a qasm_gate function with one angle parameter of either width is accepted"
+  testSignaturesUnderAttribute "qasm_gate" "a qasm_gate function with one angle parameter of either width is accepted"
     ["fn g(theta: (angle32), q: &(qbit)) {}", "fn g(theta: angle64, q: affine qbit) {}"]
     []
 
-  testQasmGateSignatures "a qasm_gate function with several angle parameters of one width is accepted"
+  testSignaturesUnderAttribute "qasm_gate" "a qasm_gate function with several angle parameters of one width is accepted"
     [ "fn g(theta: angle32, q: qbit, phi: angle32, r: &qbit) {}"
     , "fn g(q: &qbit, theta: angle64, phi: angle64) {}" ]
     []
 
-  testQasmGateSignatures "a qasm_gate angle64 parameter after an angle32 parameter is rejected"
+  testSignaturesUnderAttribute "qasm_gate" "a qasm_gate angle64 parameter after an angle32 parameter is rejected"
     ["fn g(theta: angle32, phi: angle64, q: qbit) {}"]
     [qasmGateMixedAngleWidthsAt (2, 27) "angle32" "angle64"]
 
-  testQasmGateSignatures "every qasm_gate angle32 parameter after a first angle64 parameter is rejected"
+  testSignaturesUnderAttribute "qasm_gate" "every qasm_gate angle32 parameter after a first angle64 parameter is rejected"
     ["fn g(a: angle64, q: qbit, b: angle32, c: angle64, d: angle32) {}"]
     [ qasmGateMixedAngleWidthsAt (2, 30) "angle64" "angle32"
     , qasmGateMixedAngleWidthsAt (2, 54) "angle64" "angle32" ]
 
-  testQasmGateSignatures "qasm_gate signature errors are reported in source order"
+  testSignaturesUnderAttribute "qasm_gate" "qasm_gate signature errors are reported in source order"
     ["fn g(x: i32, a: angle32, b: angle64, y: bit) -> bit {}"]
     [ qasmGateWithoutQbitParameterAt (2, 4)
     , qasmGateInvalidParameterTypeAt (2, 9)
@@ -340,7 +358,11 @@ runPostParseValidationTests = runTests $ Test.do
     , qasmGateInvalidParameterTypeAt (2, 41)
     , qasmGateNonUnitReturnTypeAt (2, 49) ]
 
-  testQasmGateSignatures "a mutable qbit reference parameter of a qasm_gate function is rejected only as a mutable reference"
+  testSignaturesUnderAttribute "qasm_gate" "qasm_gate and general signature errors are reported together in source order"
+    ["fn g(q: &mut qbit, x: i32) -> bit {}"]
+    [mutQbitReferenceAt (2, 9), qasmGateInvalidParameterTypeAt (2, 23), qasmGateNonUnitReturnTypeAt (2, 31)]
+
+  testSignaturesUnderAttribute "qasm_gate" "a mutable qbit reference parameter of a qasm_gate function is rejected only as a mutable reference"
     ["fn g(q: &mut qbit) {}"]
     [mutQbitReferenceAt (2, 9)]
 
@@ -348,7 +370,86 @@ runPostParseValidationTests = runTests $ Test.do
     validationMessages "#[qasm_def]\nfn g(xs: [qbit; 2], n: i32) -> bit {}\nfn h() -> bit {}" `shouldBe`
       Right []
 
+  -- qasm_def signatures: each rule is tested on its own, with every other rule
+  -- satisfied, and with the attribute written with and without a name.
+  testSignaturesUnderAttribute "qasm_def" "a qasm_def parameter of a scalar or unit type is accepted"
+    (map (\parameterType => "fn d(x: \{parameterType}) {}")
+      [ "bit", "qbit", "bool", "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128"
+      , "f32", "f64", "angle32", "angle64", "linear qbit", "affine qbit", "()", "(bit)" ])
+    []
+
+  testSignaturesUnderAttribute "qasm_def" "a qasm_def array parameter of a scalar type is accepted"
+    (map (\parameterType => "fn d(x: \{parameterType}) {}")
+      [ "[bit; 2]", "[qbit; 3]", "[affine qbit; 2]", "[linear qbit; 2]", "[angle64; N]", "[u128; 1]"
+      , "[(f32); 2]" ])
+    []
+
+  testSignaturesUnderAttribute "qasm_def" "a qasm_def reference parameter to a qbit or a qbit array is accepted"
+    (map (\parameterType => "fn d(x: \{parameterType}) {}") ["&qbit", "&[qbit; 2]", "&(qbit)", "&[(qbit); N]"])
+    []
+
+  testSignaturesUnderAttribute "qasm_def" "a qasm_def function with any number of parameters is accepted"
+    [ "fn d() {}"
+    , "fn d(q: qbit) -> bit {}"
+    , "fn d(q: &qbit, r: [qbit; 2], theta: angle32, n: i64, flag: bool, xs: [f64; 4]) -> [bit; 3] {}" ]
+    []
+
+  testSignaturesUnderAttribute "qasm_def" "a qasm_def parameter of any other type is rejected"
+    (map (\parameterType => "fn d(q: qbit, x: \{parameterType}) {}")
+      ["usize", "param", "(bit, bit)", "(bit,)", "CustomType", "fn(q: qbit) -> qbit", "[qbit]"])
+    [qasmDefInvalidParameterTypeAt (2, 18)]
+
+  testSignaturesUnderAttribute "qasm_def" "a qasm_def reference parameter to anything but a qbit or a qbit array is rejected"
+    (map (\parameterType => "fn d(q: qbit, x: \{parameterType}) {}")
+      ["&bit", "&mut i32", "&[bit; 2]", "&[qbit]", "&(qbit, qbit)", "&[[qbit; 2]; 2]", "&(&qbit)"])
+    [qasmDefInvalidParameterTypeAt (2, 18)]
+
+  testSignaturesUnderAttribute "qasm_def" "a qasm_def array parameter of anything but a scalar type is rejected"
+    (map (\parameterType => "fn d(q: qbit, x: \{parameterType}) {}")
+      ["[(); 2]", "[[bit; 2]; 2]", "[usize; 2]", "[&qbit; 2]", "[(bit, bit); 2]"])
+    [qasmDefInvalidParameterTypeAt (2, 18)]
+
+  testSignaturesUnderAttribute "qasm_def" "a mutable qbit reference parameter of a qasm_def function is rejected only as a mutable reference"
+    ["fn d(q: &mut qbit) {}", "fn d(q: &mut [qbit; 2]) {}"]
+    [mutQbitReferenceAt (2, 9)]
+
+  testSignaturesUnderAttribute "qasm_def" "a qasm_def return type of an accepted type is accepted"
+    (map (\returnType => "fn d(q: qbit) -> \{returnType} {}")
+      ["bit", "qbit", "affine qbit", "angle64", "u8", "()", "[bit; 2]", "[qbit; 2]", "&qbit", "&[qbit; 2]"])
+    []
+
+  testSignaturesUnderAttribute "qasm_def" "a qasm_def return type of any other type is rejected"
+    (map (\returnType => "fn d(q: qbit) -> \{returnType} {}")
+      ["(bit, bit)", "(bit,)", "usize", "param", "&bit", "[(); 2]", "[[bit; 2]; 2]"])
+    [qasmDefInvalidReturnTypeAt (2, 18)]
+
+  testSignaturesUnderAttribute "qasm_def" "qasm_def signature errors are reported in source order"
+    ["fn d(a: usize, b: bit, c: &bit) -> (bit, bit) {}"]
+    [ qasmDefInvalidParameterTypeAt (2, 9)
+    , qasmDefInvalidParameterTypeAt (2, 27)
+    , qasmDefInvalidReturnTypeAt (2, 36) ]
+
+  testSignaturesUnderAttribute "qasm_def" "qasm_def and general signature errors are reported together in source order"
+    ["fn bad(q: &mut qbit, x: usize) {}"]
+    [mutQbitReferenceAt (2, 11), qasmDefInvalidParameterTypeAt (2, 25)]
+
+  test "a repeated qasm_def attribute does not skip the qasm_def signature rules" $
+    validationMessages "#[qasm_def]\n#[qasm_def]\nfn f(x: &bit) {}" `shouldBe`
+      Right [duplicateAttributeAt (2, 1) "qasm_def", qasmDefInvalidParameterTypeAt (3, 9)]
+
+  test "qasm_gate together with qasm_def gets the signature rules of both" $
+    validationMessages "#[qasm_gate]\n#[qasm_def]\nfn f(q: &qbit, x: usize) -> bit {}" `shouldBe`
+      Right [ conflictingAttributeAt (2, 1) "qasm_def"
+            , qasmGateInvalidParameterTypeAt (3, 19)
+            , qasmDefInvalidParameterTypeAt (3, 19)
+            , qasmGateNonUnitReturnTypeAt (3, 29) ]
+
+  test "qasm_def signature rules do not apply to other functions" $
+    validationMessages ("fn f(x: usize, r: &bit) -> (bit, bit) {}\n" ++
+                        "#[qasm_gate]\nfn g(theta: angle32, q: &qbit) {}") `shouldBe`
+      Right []
+
   test "valid contextual forms pass post-parse validation" $
-    validationMessages ("#[qasm_def]\nfn f(x: &mut i32) {loop {break;} while ready {continue;} " ++
+    validationMessages ("fn f(x: &mut i32) {loop {break;} while ready {continue;} " ++
                         "return}") `shouldBe`
       Right []
