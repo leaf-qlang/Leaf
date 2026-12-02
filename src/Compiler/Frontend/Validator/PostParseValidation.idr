@@ -48,9 +48,9 @@ import Compiler.Frontend.Syntax.Type
 --       `linear` or `affine` qualifier), an array of such a scalar type, or a
 --       reference to a `qbit` or to an array of `qbit`s (no slices, tuples,
 --       nested arrays, other references or receivers)
---   * `&mut` on a SYNTACTICALLY-qbit type (`&mut qbit`, `&mut [qbit]`,
---       `&mut [qbit; 2]`, `&mut (qbit, i32)`, through parens/qualifiers),
---       wherever a type occurs;
+--   * `&mut` on a type holding qbits, i.e. one with an owned position
+--       (`&mut qbit`, `&mut [qbit]`, `&mut [qbit; 2]`, `&mut (qbit, i32)`,
+--       through parens/qualifiers), wherever a type occurs;
 --   * `break` outside a loop, while still walking and validating its optional
 --       value expression
 --   * `continue` outside a loop
@@ -88,8 +88,9 @@ import Compiler.Frontend.Syntax.Type
 -- Idris 2's size-change checker credits CONSTRUCTOR PATTERNS ONLY. A record
 -- dot-projection feeding a recursive argument (`validateBlock context
 -- functionDeclaration.functionBody`) is size-unknown, and one unknown edge poisons the whole
--- SCC -- and this walk is ONE SCC, because expressions and types are mutual
--- (casts contain types; array sizes contain expressions). So: destructure
+-- SCC -- and the walk over blocks, statements, expressions and types is ONE
+-- SCC, because they are mutual (casts contain types; array sizes contain
+-- expressions). So: destructure
 -- every record in the pattern head or in a constructor pattern; never
 -- project in a recursive position. Projections remain fine on non-recursive
 -- data (ValidationContext, SourceSpan).
@@ -425,30 +426,6 @@ validateAttributesAfterEarlierOnes earlierAttributes (MkAstNode attributeInfo _ 
 validateAttributeList : List SurfaceAttribute -> List ValidationError
 validateAttributeList = validateAttributesAfterEarlierOnes []
 
-mutual
-  -- Is this type SYNTACTICALLY a qbit-carrying type? Only the cases visible
-  -- without resolution: qbit itself, and arrays, slices and tuples holding
-  -- one, through parens and qualifiers. A reference inside the type is not
-  -- entered: it borrows quantum data without holding it. Path types that
-  -- CONTAIN qbits are typing's problem.
-  isSyntacticallyQbitType : TyNode SurfaceAstPhase SurfaceExpr -> Bool
-  isSyntacticallyQbitType typeNode =
-    case typeNode of
-      TyPrimitive TypPrimQbit                     => True
-      TyParenthesized (MkAstNode _ _ innerType)   => isSyntacticallyQbitType innerType
-      TyQualified _ (MkAstNode _ _ qualifiedType) => isSyntacticallyQbitType qualifiedType
-      TySlice (MkAstNode _ _ elementType)         => isSyntacticallyQbitType elementType
-      TyArray (MkAstNode _ _ elementType) _       => isSyntacticallyQbitType elementType
-      TyTuple (MkAstNode _ _ firstElementType ::: remainingElementTypes) =>
-        isSyntacticallyQbitType firstElementType
-          || anyTypeIsSyntacticallyQbitType remainingElementTypes
-      _                                           => False
-
-  anyTypeIsSyntacticallyQbitType : List SurfaceTy -> Bool
-  anyTypeIsSyntacticallyQbitType [] = False
-  anyTypeIsSyntacticallyQbitType (MkAstNode _ _ elementType :: remainingElementTypes) =
-    isSyntacticallyQbitType elementType || anyTypeIsSyntacticallyQbitType remainingElementTypes
-
 -- Quantum usage qualifiers written at the owned positions of a type.
 ownedPositionQualifiers : SurfaceTy -> List (SurfaceAstNode QuantumUsageQualifier)
 ownedPositionQualifiers = mapMaybe positionQualifier . ownedPositions
@@ -471,11 +448,11 @@ letQuantumUsageConflicts letQualifiers (Just typeAnnotation) =
 -- A reference's referent holds no quantum usage qualifier at an owned position.
 -- Qualifiers behind a nested reference are reported when the walk reaches
 -- that reference, since owned positions do not enter references.
-qualifiersBehindReference : SurfaceTy -> List ValidationError
-qualifiersBehindReference referencedType =
+qualifiersBehindReference : (referentOwnedPositions : List SurfaceTy) -> List ValidationError
+qualifiersBehindReference referentOwnedPositions =
   map (\(MkAstNode qualifierInfo _ qualifier) =>
          QuantumUsageQualifierBehindReference qualifierInfo.span qualifier)
-      (ownedPositionQualifiers referencedType)
+      (mapMaybe positionQualifier referentOwnedPositions)
 
 -- An array length literal may carry only a usize suffix, and its value
 -- must fit that type. Parentheses are looked
@@ -668,136 +645,28 @@ qasmDefSignatureErrors functionParameters returnType =
 -- Every function here destructures records with constructor patterns, per
 -- the totality discipline in the header. Unused fields are wildcards; the
 -- field ORDER in each pattern must track the record declarations in AST.idr.
+--
+-- Blocks, statements, expressions and types form one mutual group: casts
+-- contain types, array lengths contain expressions, and blocks contain both.
+-- No expression or type contains an item, so the item validators follow that
+-- group, and only items and inline modules, which contain each other, need a
+-- mutual group of their own.
 --------------------------------------------------------------------------------
 
+-- `rawBasis` is the selector as written, `bs"…"`: four characters are the
+-- `bs` prefix and the quotes, the rest are one state per control.
+validateControlBasis :
+    List1 SurfaceExpr -> Maybe (SurfaceAstNode String) -> List ValidationError
+validateControlBasis _ Nothing = []
+validateControlBasis controlQbits
+    (Just (MkAstNode basisInfo _ rawBasis)) =
+  let controlCount = length controlQbits
+      basisLength = length (unpack rawBasis) `minus` 4
+  in if controlCount == basisLength
+      then []
+      else [ControlBasisLengthMismatch basisInfo.span controlCount basisLength]
+
 mutual
-
-  -- Entry point: validate one parsed source file.
-  public export
-  validateSourceFile : SurfaceSourceFile -> List ValidationError
-  validateSourceFile (MkAstNode _ _ (MkSourceFileNode _ sourceFileItems)) =
-    validateItemList sourceFileItems
-
-  ------------------------------------------------------------------
-  -- Items and declarations
-  ------------------------------------------------------------------
-
-  validateItemList : List SurfaceItem -> List ValidationError
-  validateItemList [] = []
-  validateItemList (item :: remainingItems) = validateItem item ++ validateItemList remainingItems
-
-  validateItem : SurfaceItem -> List ValidationError
-  validateItem (MkAstNode _ _ itemNode) =
-    case itemNode of
-      ItemFunction functionDeclaration => validateFunctionDeclaration functionDeclaration
-      ItemStruct structDeclaration     => validateStructDeclaration structDeclaration
-      ItemEnum enumDeclaration         => validateEnumDeclaration enumDeclaration
-      ItemQEnum qenumDeclaration       => validateQEnumDeclaration qenumDeclaration
-      ItemImpl implDeclaration         => validateImplDeclaration implDeclaration
-      ItemConst constDeclaration       => validateConstDeclaration constDeclaration
-      -- `use` has no attributes, types, or expressions to walk.
-      ItemUse _                        => []
-      ItemModule moduleDeclaration     => validateModuleDeclaration moduleDeclaration
-
-  -- Fields (in declaration order): docs, attributes, visibility, constness,
-  -- effect, name, parameters, returnType, supports, contracts, body.
-  -- `supports` and `contracts` are not walked here: the parser rejects
-  -- `supports` and `requires`/`ensures` outright, so those fields are
-  -- always empty by construction.
-  validateFunctionDeclaration : FunctionDeclarationNode SurfaceAstPhase -> List ValidationError
-  validateFunctionDeclaration
-    (MkFunctionDeclarationNode _ functionAttributes _ _ _ (MkAstNode functionNameInfo _ _)
-                               functionParameters returnType _ _ functionBody) =
-       errorsInSourceOrder
-         (   validateAttributeList functionAttributes
-          ++ (if hasKnownAttribute KnownQasmGate functionAttributes
-                then qasmGateSignatureErrors functionNameInfo.span functionParameters returnType
-                else [])
-          ++ (if hasKnownAttribute KnownQasmDef functionAttributes
-                then qasmDefSignatureErrors functionParameters returnType
-                else [])
-          ++ validateParameterList functionParameters
-          ++ validateOptionalType returnType)
-    ++ validateBlock functionBodyContext functionBody
-
-  -- Parameter names require resolution, but every type still needs the
-  -- syntactic and contextual checks performed by this pass.
-  validateParameterList : List SurfaceFunctionParameter -> List ValidationError
-  validateParameterList [] = []
-  validateParameterList (MkAstNode _ _ parameterNode :: remainingParameters) =
-    case parameterNode of
-      NormalParameter _ _ _ parameterType =>
-        validateType parameterType ++ validateParameterList remainingParameters
-      ReceiverParameter _ _ =>
-        validateParameterList remainingParameters
-
-  validateStructDeclaration : StructDeclarationNode SurfaceAstPhase -> List ValidationError
-  validateStructDeclaration (MkStructDeclarationNode _ structAttributes _ _ structFields) =
-       validateAttributeList structAttributes
-    ++ validateStructFieldList structFields
-
-  validateStructFieldList :
-       List (AstNode SurfaceAstPhase (StructFieldNode SurfaceAstPhase))
-    -> List ValidationError
-  validateStructFieldList [] = []
-  validateStructFieldList
-    (MkAstNode _ _ (MkStructFieldNode _ _ fieldType) :: remainingFields) =
-    validateType fieldType ++ validateStructFieldList remainingFields
-
-  validateEnumDeclaration : EnumDeclarationNode SurfaceAstPhase -> List ValidationError
-  validateEnumDeclaration (MkEnumDeclarationNode _ enumAttributes _ _ enumVariants) =
-       validateAttributeList enumAttributes
-    ++ validateEnumVariantList enumVariants
-
-  validateEnumVariantList :
-       List (AstNode SurfaceAstPhase (EnumVariantNode SurfaceAstPhase))
-    -> List ValidationError
-  validateEnumVariantList [] = []
-  validateEnumVariantList
-    (MkAstNode _ _ (MkEnumVariantNode _ _ variantBody) :: remainingVariants) =
-    (case variantBody of
-       VariantUnit                => []
-       VariantTuple payloadTypes  => validateTypeList1 payloadTypes
-       VariantStruct payloadFields => validateStructFieldList payloadFields)
-      ++ validateEnumVariantList remainingVariants
-
-  validateQEnumDeclaration : QEnumDeclarationNode SurfaceAstPhase -> List ValidationError
-  validateQEnumDeclaration (MkQEnumDeclarationNode _ qenumAttributes _ _ qenumVariants) =
-       validateAttributeList qenumAttributes
-    ++ validateQEnumVariantList qenumVariants
-
-  validateQEnumVariantList :
-       List (AstNode SurfaceAstPhase (QEnumVariantNode SurfaceAstPhase))
-    -> List ValidationError
-  validateQEnumVariantList [] = []
-  validateQEnumVariantList
-    (MkAstNode _ _ (MkQEnumVariantNode _ _ payloadTypes) :: remainingVariants) =
-    validateTypeList1 payloadTypes
-      ++ validateQEnumVariantList remainingVariants
-
-  validateImplDeclaration : ImplDeclarationNode SurfaceAstPhase -> List ValidationError
-  validateImplDeclaration (MkImplDeclarationNode _ _ implFunctions) =
-    validateImplFunctionList implFunctions
-
-  validateImplFunctionList :
-       List SurfaceFunctionDeclaration
-    -> List ValidationError
-  validateImplFunctionList [] = []
-  validateImplFunctionList (MkAstNode _ _ functionDeclaration :: remainingFunctions) =
-    validateFunctionDeclaration functionDeclaration ++ validateImplFunctionList remainingFunctions
-
-  -- Const initializers are NOT function bodies: `return` inside one is an
-  -- error, which topLevelContext encodes.
-  validateConstDeclaration : ConstDeclarationNode SurfaceAstPhase -> List ValidationError
-  validateConstDeclaration (MkConstDeclarationNode _ _ _ constType constValue) =
-       validateType constType
-    ++ validateExpression topLevelContext constValue
-
-  validateModuleDeclaration : ModuleDeclarationNode SurfaceAstPhase -> List ValidationError
-  validateModuleDeclaration (MkModuleDeclarationNode _ _ _ moduleBody) =
-    case moduleBody of
-      ModuleInline _ moduleItems => validateItemList moduleItems
-      ModuleExternal             => []
 
   ------------------------------------------------------------------
   -- Blocks and statements
@@ -1007,19 +876,6 @@ mutual
     (MkAstNode _ _ (MkQuantumMatchArmNode _ armBody) :: remainingArms) =
     validateExpression context armBody ++ validateQuantumArmBodies context remainingArms
 
-  -- `rawBasis` is the selector as written, `bs"…"`: four characters are the
-  -- `bs` prefix and the quotes, the rest are one state per control.
-  validateControlBasis :
-      List1 SurfaceExpr -> Maybe (SurfaceAstNode String) -> List ValidationError
-  validateControlBasis _ Nothing = []
-  validateControlBasis controlQbits
-      (Just (MkAstNode basisInfo _ rawBasis)) =
-    let controlCount = length controlQbits
-        basisLength = length (unpack rawBasis) `minus` 4
-    in if controlCount == basisLength
-        then []
-        else [ControlBasisLengthMismatch basisInfo.span controlCount basisLength]
-
   validateControlExpression :
        ValidationContext -> ControlExpressionNode SurfaceAstPhase -> List ValidationError
   validateControlExpression context controlExpression =
@@ -1074,19 +930,22 @@ mutual
         ++ arrayLengthErrors sizeExpression
         ++ validateExpression arrayLengthContext sizeExpression
       TySlice elementType              => validateType elementType
-      -- The qualifier check collects every qualifier behind this reference
+      -- `&mut` is rejected on a type holding qbits, i.e. one with an owned
+      -- position (see "Owned positions" in Compiler.Frontend.Syntax.Type).
+      -- The owned positions are collected once and shared with the qualifier
+      -- check. That check collects every qualifier behind this reference
       -- before the walk reaches a nested reference, so the errors are sorted.
-      TyReference (MkAstNode borrowInfo _ borrowKind)
-                  referencedType@(MkAstNode _ _ referencedTypeNode) =>
-        errorsInSourceOrder
-          (   (case borrowKind of
-                 MutableBorrow =>
-                   if isSyntacticallyQbitType referencedTypeNode
-                     then [MutableBorrowOfQbit borrowInfo.span]
-                     else []
-                 SharedBorrow  => [])
-           ++ qualifiersBehindReference referencedType
-           ++ validateType referencedType)
+      TyReference (MkAstNode borrowInfo _ borrowKind) referencedType =>
+        let referentOwnedPositions = ownedPositions referencedType
+        in errorsInSourceOrder
+             (   (case borrowKind of
+                    MutableBorrow =>
+                      if null referentOwnedPositions
+                        then []
+                        else [MutableBorrowOfQbit borrowInfo.span]
+                    SharedBorrow  => [])
+              ++ qualifiersBehindReference referentOwnedPositions
+              ++ validateType referencedType)
       TyQualified _ qualifiedType => validateType qualifiedType
       TyFunction _ functionParameters returnType =>
         validateFunctionTypeParameterList functionParameters
@@ -1099,3 +958,132 @@ mutual
   validateFunctionTypeParameterList
     (MkAstNode _ _ (MkFunctionTypeParameterNode _ parameterType) :: remainingParameters) =
     validateType parameterType ++ validateFunctionTypeParameterList remainingParameters
+
+--------------------------------------------------------------------------------
+-- Items and declarations
+--------------------------------------------------------------------------------
+
+-- Parameter names require resolution, but every type still needs the
+-- syntactic and contextual checks performed by this pass.
+validateParameterList : List SurfaceFunctionParameter -> List ValidationError
+validateParameterList [] = []
+validateParameterList (MkAstNode _ _ parameterNode :: remainingParameters) =
+  case parameterNode of
+    NormalParameter _ _ _ parameterType =>
+      validateType parameterType ++ validateParameterList remainingParameters
+    ReceiverParameter _ _ =>
+      validateParameterList remainingParameters
+
+-- Fields (in declaration order): docs, attributes, visibility, constness,
+-- effect, name, parameters, returnType, supports, contracts, body.
+-- `supports` and `contracts` are not walked here: the parser rejects
+-- `supports` and `requires`/`ensures` outright, so those fields are
+-- always empty by construction.
+validateFunctionDeclaration : FunctionDeclarationNode SurfaceAstPhase -> List ValidationError
+validateFunctionDeclaration
+  (MkFunctionDeclarationNode _ functionAttributes _ _ _ (MkAstNode functionNameInfo _ _)
+                             functionParameters returnType _ _ functionBody) =
+     errorsInSourceOrder
+       (   validateAttributeList functionAttributes
+        ++ (if hasKnownAttribute KnownQasmGate functionAttributes
+              then qasmGateSignatureErrors functionNameInfo.span functionParameters returnType
+              else [])
+        ++ (if hasKnownAttribute KnownQasmDef functionAttributes
+              then qasmDefSignatureErrors functionParameters returnType
+              else [])
+        ++ validateParameterList functionParameters
+        ++ validateOptionalType returnType)
+  ++ validateBlock functionBodyContext functionBody
+
+validateStructFieldList :
+     List (AstNode SurfaceAstPhase (StructFieldNode SurfaceAstPhase))
+  -> List ValidationError
+validateStructFieldList [] = []
+validateStructFieldList
+  (MkAstNode _ _ (MkStructFieldNode _ _ fieldType) :: remainingFields) =
+  validateType fieldType ++ validateStructFieldList remainingFields
+
+validateStructDeclaration : StructDeclarationNode SurfaceAstPhase -> List ValidationError
+validateStructDeclaration (MkStructDeclarationNode _ structAttributes _ _ structFields) =
+     validateAttributeList structAttributes
+  ++ validateStructFieldList structFields
+
+validateEnumVariantList :
+     List (AstNode SurfaceAstPhase (EnumVariantNode SurfaceAstPhase))
+  -> List ValidationError
+validateEnumVariantList [] = []
+validateEnumVariantList
+  (MkAstNode _ _ (MkEnumVariantNode _ _ variantBody) :: remainingVariants) =
+  (case variantBody of
+     VariantUnit                => []
+     VariantTuple payloadTypes  => validateTypeList1 payloadTypes
+     VariantStruct payloadFields => validateStructFieldList payloadFields)
+    ++ validateEnumVariantList remainingVariants
+
+validateEnumDeclaration : EnumDeclarationNode SurfaceAstPhase -> List ValidationError
+validateEnumDeclaration (MkEnumDeclarationNode _ enumAttributes _ _ enumVariants) =
+     validateAttributeList enumAttributes
+  ++ validateEnumVariantList enumVariants
+
+validateQEnumVariantList :
+     List (AstNode SurfaceAstPhase (QEnumVariantNode SurfaceAstPhase))
+  -> List ValidationError
+validateQEnumVariantList [] = []
+validateQEnumVariantList
+  (MkAstNode _ _ (MkQEnumVariantNode _ _ payloadTypes) :: remainingVariants) =
+  validateTypeList1 payloadTypes
+    ++ validateQEnumVariantList remainingVariants
+
+validateQEnumDeclaration : QEnumDeclarationNode SurfaceAstPhase -> List ValidationError
+validateQEnumDeclaration (MkQEnumDeclarationNode _ qenumAttributes _ _ qenumVariants) =
+     validateAttributeList qenumAttributes
+  ++ validateQEnumVariantList qenumVariants
+
+validateImplFunctionList :
+     List SurfaceFunctionDeclaration
+  -> List ValidationError
+validateImplFunctionList [] = []
+validateImplFunctionList (MkAstNode _ _ functionDeclaration :: remainingFunctions) =
+  validateFunctionDeclaration functionDeclaration ++ validateImplFunctionList remainingFunctions
+
+validateImplDeclaration : ImplDeclarationNode SurfaceAstPhase -> List ValidationError
+validateImplDeclaration (MkImplDeclarationNode _ _ implFunctions) =
+  validateImplFunctionList implFunctions
+
+-- Const initializers are NOT function bodies: `return` inside one is an
+-- error, which topLevelContext encodes.
+validateConstDeclaration : ConstDeclarationNode SurfaceAstPhase -> List ValidationError
+validateConstDeclaration (MkConstDeclarationNode _ _ _ constType constValue) =
+     validateType constType
+  ++ validateExpression topLevelContext constValue
+
+mutual
+
+  validateItemList : List SurfaceItem -> List ValidationError
+  validateItemList [] = []
+  validateItemList (item :: remainingItems) = validateItem item ++ validateItemList remainingItems
+
+  validateItem : SurfaceItem -> List ValidationError
+  validateItem (MkAstNode _ _ itemNode) =
+    case itemNode of
+      ItemFunction functionDeclaration => validateFunctionDeclaration functionDeclaration
+      ItemStruct structDeclaration     => validateStructDeclaration structDeclaration
+      ItemEnum enumDeclaration         => validateEnumDeclaration enumDeclaration
+      ItemQEnum qenumDeclaration       => validateQEnumDeclaration qenumDeclaration
+      ItemImpl implDeclaration         => validateImplDeclaration implDeclaration
+      ItemConst constDeclaration       => validateConstDeclaration constDeclaration
+      -- `use` has no attributes, types, or expressions to walk.
+      ItemUse _                        => []
+      ItemModule moduleDeclaration     => validateModuleDeclaration moduleDeclaration
+
+  validateModuleDeclaration : ModuleDeclarationNode SurfaceAstPhase -> List ValidationError
+  validateModuleDeclaration (MkModuleDeclarationNode _ _ _ moduleBody) =
+    case moduleBody of
+      ModuleInline _ moduleItems => validateItemList moduleItems
+      ModuleExternal             => []
+
+-- Entry point: validate one parsed source file.
+public export
+validateSourceFile : SurfaceSourceFile -> List ValidationError
+validateSourceFile (MkAstNode _ _ (MkSourceFileNode _ sourceFileItems)) =
+  validateItemList sourceFileItems
