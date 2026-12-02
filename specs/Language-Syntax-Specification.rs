@@ -530,16 +530,34 @@ let qs: [affine qbit; 2] = qalloc(2);
 
 // in a type, a linear/affine qualifier applies to a single qubit only: arrays and tuples qualify each of their qubits
 let qs: [affine qbit; 2] = qalloc(2);                          // valid
-let p: (affine qbit, affine qbit) = (qalloc(), qalloc());     // valid
+let p: (affine qbit, affine qbit) = (qalloc(), qalloc());      // valid
 let qs: affine [qbit; 2] = qalloc(2);                          // INVALID
-let p: affine (qbit, qbit) = (qalloc(), qalloc());            // INVALID
+let p: affine (qbit, qbit) = (qalloc(), qalloc());             // INVALID
 
 // a reference borrows its referent without owning it, so no linear/affine qualifier is ever written behind a reference:
 // borrowing a linear qubit and borrowing an affine qubit both give a &qbit
 let r: &qbit = &q;                                             // valid, whether q is linear or affine
 let v: &[qbit] = &qs[..];                                      // valid, whether qs holds linear or affine qubits
+let a: &[qbit; 2] = &qs;                                       // valid, whether qs holds linear or affine qubits
 let r: &affine qbit = &q;                                      // INVALID
+let r: &linear qbit = &q;                                      // INVALID
+let r: &(affine qbit) = &q;                                    // INVALID, parentheses do not change the type
 let v: &[linear qbit] = &qs[..];                               // INVALID
+let a: &[affine qbit; 2] = &qs;                                // INVALID
+let p: &(linear qbit, i32) = &pair;                            // INVALID, the qualifier is nested in the borrowed tuple
+
+// a linear/affine qualifier applies to a qubit, never to a reference
+let r: affine &qbit = &q;                                      // INVALID
+let v: linear &[qbit] = &qs[..];                               // INVALID
+
+// qubit references are mutable by default, so 'mut' is never written on a qubit reference (see (9))
+let r: &mut qbit = &mut q;                                     // INVALID, write: let r: &qbit = &q;
+let v: &mut [qbit] = &mut qs[..];                              // INVALID, write: let v: &[qbit] = &qs[..];
+let a: &mut [qbit; 2] = &mut qs;                               // INVALID, write: let a: &[qbit; 2] = &qs;
+H(&mut q);                                                     // INVALID, write: H(&q);
+
+// scratch belongs to a let binding and never appears in a type, so it is never written behind a reference either
+let r: &scratch qbit = &q;                                     // INVALID
 
 // scratch qubits are automatically uncomputed when they go out of scope and reclaimed automatically (no explicit discard is needed)
 // the scratch qualifier belongs to let binding and CANNOT appear on qubit type specifications

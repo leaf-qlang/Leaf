@@ -28,3 +28,7 @@ general fn myfun(q: qbit) -> bit {
 }
 ```
 
+**Note on `qasm_gate` signatures.** A function annotated with `qasm_gate` must return the unit type `()`, which is also what an omitted return type means. Its parameters can only be of type `angle32`, `angle64`, `qbit` (also written `linear qbit` or `affine qbit`) or `&qbit`; arrays, slices and tuples are not accepted. It must have at least one `qbit` or `&qbit` parameter, and its angle parameters, if it has any, must be either all `angle32` or all `angle64`.
+
+**Note on `qasm_def` signatures.** A function annotated with `qasm_def` can take any number of parameters and returns a single value. Every parameter type and the return type must be the unit type `()` (an omitted return type is unit), one of `bit`, `qbit` (also written `linear qbit` or `affine qbit`), `bool`, `i8`, `i16`, `i32`, `i64`, `i128`, `u8`, `u16`, `u32`, `u64`, `u128`, `f32`, `f64`, `angle32` or `angle64`, an array of one of these types, or a reference to a `qbit` or to an array of `qbit`s, such as `&[qbit; 4]`. Slices, tuples and nested arrays are not accepted.
+
