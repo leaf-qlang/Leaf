@@ -454,6 +454,20 @@ cu3 : {0 ctx : ClassicalContext} ->
          Circuit ctx inputWidth outputWidth UnitType
 cu3 theta phi lambda c t circ = Sequence circ (SingleGate (CU3 theta phi lambda c t))
 
+public export
+cu : {0 ctx : ClassicalContext} ->
+         {0 inputWidth : Nat} ->
+         {0 outputWidth : Nat} ->
+         Radians ->
+         Radians ->
+         Radians ->
+         Radians ->
+         (c, t : Fin outputWidth) ->
+         {auto 0 neq : Not (c = t)} ->
+         Circuit ctx inputWidth outputWidth UnitType ->
+         Circuit ctx inputWidth outputWidth UnitType
+cu theta phi lambda gamma c t circ = Sequence circ (SingleGate (CU theta phi lambda gamma c t))
+
 -- Two-qbit interaction gates
 public export
 rxx : {0 ctx : ClassicalContext} ->

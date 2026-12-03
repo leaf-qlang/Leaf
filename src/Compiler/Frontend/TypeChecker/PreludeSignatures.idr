@@ -100,6 +100,7 @@ preludeSignature preludeName =
     -- 2 and 3 angle arguments, 1 qbit argument
     "U2"   => Just (GateSignature 2 1)
     "U3"   => Just (GateSignature 3 1)
+    "U"    => Just (GateSignature 3 1)
     -- 0 angle arguments, 2 qbit arguments
     "CNOT"  => Just (GateSignature 0 2)
     "CX"    => Just (GateSignature 0 2)
@@ -123,8 +124,10 @@ preludeSignature preludeName =
     "ZZ"  => Just (GateSignature 1 2)
     -- 2 and 3 angle arguments, 2 qbit arguments
     "CU2" => Just (GateSignature 2 2)
-    "MS"  => Just (GateSignature 2 2)
     "CU3" => Just (GateSignature 3 2)
+    "MS"  => Just (GateSignature 3 2)
+    -- 4 angle arguments, 2 qbit arguments
+    "CU"  => Just (GateSignature 4 2)
     -- 0 angle arguments, 3 qbit arguments
     "CCX"   => Just (GateSignature 0 3)
     "CSWAP" => Just (GateSignature 0 3)

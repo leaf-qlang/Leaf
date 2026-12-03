@@ -150,9 +150,8 @@ additionalEventTests = Test.do
   test "passing a mutable classical reference reborrows it for each call" $
     typeCheckOutcome "fn set(a: &mut [i32]) { a[0] = 1; } fn f(a: &mut [i32]) { set(a); set(a); }" `shouldBe` accepted
 
-  test "an owned barrier transfers its input to its result" $
-    typeCheckOutcome "fn f(q: qbit) { let r = barrier(q); discard(q); discard(r); }"
-      `shouldBe` rejectedWith (UseAfterMove "q" (spanAt 1 45))
+  test "a barrier borrows its qubit and leaves it usable" $
+    typeCheckOutcome "fn f(q: qbit) { barrier(&q); discard(q); }" `shouldBe` accepted
 
   test "owned control capture consumes the old control binding" $
     typeCheckOutcome "fn f(c: qbit, q: qbit) { let pair = ctrl(c).apply(X)(q); discard(c); discard(pair.0, pair.1); }"

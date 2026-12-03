@@ -155,6 +155,9 @@ unitaryToCore (CU2 ph la c t {neq}) =
 unitaryToCore (CU3 th ph la c t {neq}) =
   MkCoreGate [] "cu3" [th, ph, la] [c, t]
 
+unitaryToCore (CU th ph la ga c t {neq}) =
+  MkCoreGate [] "cu" [th, ph, la, ga] [c, t]
+
 -- Two-qbit non-controlled interactions
 
 unitaryToCore (SWAP a b {neq}) =

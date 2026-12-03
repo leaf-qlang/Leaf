@@ -98,6 +98,12 @@ smallU2PhaseIsPreserved :
     CU3 (MkRadians (Prelude.negate (DSL.AngleConstants.onePi / 2))) (MkRadians 0.0) (MkRadians (-1.0e-16)) 0 1 )
 smallU2PhaseIsPreserved = (Refl, Refl)
 
+-- CU negates all four angles and swaps φ with λ, keeping both wires.
+adjointOfCUNegatesAnglesAndSwapsPhiWithLambda : {n : Nat} -> (theta, phi, lambda, gamma : Radians) -> (c, t : Fin n) ->
+  {auto 0 neq : Not (c = t)} ->
+  adjointUnitary (CU theta phi lambda gamma c t) = CU (-theta) (-lambda) (-phi) (-gamma) c t
+adjointOfCUNegatesAnglesAndSwapsPhiWithLambda theta phi lambda gamma c t = Refl
+
 -- Self-adjoint two-wire gates keep their operands in order.
 adjointOfSelfAdjointTwoWireGates : {n : Nat} -> (c, t : Fin n) ->
   {auto 0 neq : Not (c = t)} ->

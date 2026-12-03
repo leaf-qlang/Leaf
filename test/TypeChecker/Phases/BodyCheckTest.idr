@@ -244,6 +244,18 @@ nameTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let g: bool = GPHASE; }"
       `shouldBe` rejectedWith (TypeMismatch bool (LeafFunctionType EffectUnitary [SupportAdjoint, SupportCtrl] [angle64] LeafUnitType) (spanAt 1 24))
 
+  test "MS is a unitary gate that takes three angles and two qubits and returns both qubits" $
+    signaturesAndBodiesOutcome "fn f() { let g: bool = MS; }"
+      `shouldBe` rejectedWith (TypeMismatch bool (LeafFunctionType EffectUnitary [SupportAdjoint, SupportCtrl] [angle64, angle64, angle64, linearQbit, linearQbit] (tuple [linearQbit, linearQbit])) (spanAt 1 24))
+
+  test "U is a unitary gate that takes three angles and one qubit and returns the qubit" $
+    signaturesAndBodiesOutcome "fn f() { let g: bool = U; }"
+      `shouldBe` rejectedWith (TypeMismatch bool (LeafFunctionType EffectUnitary [SupportAdjoint, SupportCtrl] [angle64, angle64, angle64, linearQbit] linearQbit) (spanAt 1 24))
+
+  test "CU is a unitary gate that takes four angles and two qubits and returns both qubits" $
+    signaturesAndBodiesOutcome "fn f() { let g: bool = CU; }"
+      `shouldBe` rejectedWith (TypeMismatch bool (LeafFunctionType EffectUnitary [SupportAdjoint, SupportCtrl] [angle64, angle64, angle64, angle64, linearQbit, linearQbit] (tuple [linearQbit, linearQbit])) (spanAt 1 24))
+
   -- Waits for step 6 (binary operators).
   -- test "a local may shadow a prelude function" $
   --   signaturesAndBodiesOutcome "fn f() -> i32 { let sin = 3; sin + 1 }" `shouldBe` accepted
@@ -999,7 +1011,7 @@ gateTests = Test.do
       `shouldBe` accepted
 
   test "parametric single-qubit gates take their angles before the qubit" $
-    signaturesAndBodiesOutcome "fn f(q: qbit) -> qbit { let q = RX(1.0, q); let q = RY(1.0, q); let q = RZ(1.0, q); let q = U1(1.0, q); let q = U2(1.0, 2.0, q); let q = U3(1.0, 2.0, 3.0, q); let q = GPI(1.0, q); let q = GPI2(1.0, q); U3(1.0, 2.0, 3.0, &q); q }"
+    signaturesAndBodiesOutcome "fn f(q: qbit) -> qbit { let q = RX(1.0, q); let q = RY(1.0, q); let q = RZ(1.0, q); let q = U(1.0, 2.0, 3.0, q); let q = U1(1.0, q); let q = U2(1.0, 2.0, q); let q = U3(1.0, 2.0, 3.0, q); let q = GPI(1.0, q); let q = GPI2(1.0, q); U3(1.0, 2.0, 3.0, &q); q }"
       `shouldBe` accepted
 
   test "two-qubit gates return both qubits" $
@@ -1007,7 +1019,7 @@ gateTests = Test.do
       `shouldBe` accepted
 
   test "parametric two-qubit gates take their angles first" $
-    signaturesAndBodiesOutcome "fn f(q0: qbit, q1: qbit) -> (qbit, qbit) { let (q0, q1) = CRX(1.0, q0, q1); let (q0, q1) = CRY(1.0, q0, q1); let (q0, q1) = CRZ(1.0, q0, q1); let (q0, q1) = CU1(1.0, q0, q1); let (q0, q1) = CU2(1.0, 2.0, q0, q1); let (q0, q1) = CU3(1.0, 2.0, 3.0, q0, q1); let (q0, q1) = RXX(1.0, q0, q1); let (q0, q1) = RYY(1.0, q0, q1); let (q0, q1) = RZZ(1.0, q0, q1); let (q0, q1) = MS(1.0, 2.0, q0, q1); let (q0, q1) = ZZ(1.0, q0, q1); (q0, q1) }"
+    signaturesAndBodiesOutcome "fn f(q0: qbit, q1: qbit) -> (qbit, qbit) { let (q0, q1) = CRX(1.0, q0, q1); let (q0, q1) = CRY(1.0, q0, q1); let (q0, q1) = CRZ(1.0, q0, q1); let (q0, q1) = CU1(1.0, q0, q1); let (q0, q1) = CU2(1.0, 2.0, q0, q1); let (q0, q1) = CU3(1.0, 2.0, 3.0, q0, q1); let (q0, q1) = CU(1.0, 2.0, 3.0, 4.0, q0, q1); let (q0, q1) = RXX(1.0, q0, q1); let (q0, q1) = RYY(1.0, q0, q1); let (q0, q1) = RZZ(1.0, q0, q1); let (q0, q1) = MS(1.0, 2.0, 3.0, q0, q1); let (q0, q1) = ZZ(1.0, q0, q1); (q0, q1) }"
       `shouldBe` accepted
 
   test "three-qubit gates return all three qubits" $
@@ -1058,7 +1070,7 @@ gateTests = Test.do
       `shouldBe` accepted
 
   test "parametric two-qubit gates have borrowed forms" $
-    signaturesAndBodiesOutcome "fn f(a: &qbit, b: &qbit) { CRX(1.0, a, b); CRY(1.0, a, b); CRZ(1.0, a, b); CU1(1.0, a, b); CU2(1.0, 2.0, a, b); CU3(1.0, 2.0, 3.0, a, b); RXX(1.0, a, b); RYY(1.0, a, b); RZZ(1.0, a, b); MS(1.0, 2.0, a, b); ZZ(1.0, a, b); }"
+    signaturesAndBodiesOutcome "fn f(a: &qbit, b: &qbit) { CRX(1.0, a, b); CRY(1.0, a, b); CRZ(1.0, a, b); CU1(1.0, a, b); CU2(1.0, 2.0, a, b); CU3(1.0, 2.0, 3.0, a, b); CU(1.0, 2.0, 3.0, 4.0, a, b); RXX(1.0, a, b); RYY(1.0, a, b); RZZ(1.0, a, b); MS(1.0, 2.0, 3.0, a, b); ZZ(1.0, a, b); }"
       `shouldBe` accepted
 
 -- Builtins (spec §38 to §44)
@@ -1076,9 +1088,13 @@ builtinTests = Test.do
     signaturesAndBodiesOutcome "fn f() -> i32 { let q = qalloc(); discard(q) }"
       `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 35))
 
-  test "barrier accepts no qubits, owned qubits or borrowed qubits" $
-    signaturesAndBodiesOutcome "fn f() { barrier(); let q0 = qalloc(); let q1 = qalloc(); let (q0, q1) = barrier(q0, q1); barrier(&q0, &q1); let qs = qalloc(2); let qs = barrier(qs); barrier(&qs); discard(q0, q1); discard(qs); }"
+  test "barrier accepts no qubits or borrowed qubits" $
+    signaturesAndBodiesOutcome "fn f() { barrier(); let q0 = qalloc(); let q1 = qalloc(); barrier(&q0, &q1); let qs = qalloc(2); barrier(&qs); discard(q0, q1); discard(qs); }"
       `shouldBe` accepted
+
+  test "barrier does not accept an owned qubit" $
+    signaturesAndBodiesOutcome "fn f(q: qbit) { barrier(q); discard(q); }"
+      `shouldBe` rejectedWith (TypeMismatch qbitRef linearQbit (spanAt 1 25))
 
   test "borrowed builtins accept a qubit slice" $
     signaturesAndBodiesOutcome "fn f(qs: &[qbit]) { reset(qs); barrier(qs); }" `shouldBe` accepted

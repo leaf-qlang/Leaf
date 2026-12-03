@@ -20,6 +20,10 @@ runSerializerTests = runTests $ Test.do
   test "an uncontrolled rotation keeps its angle and register name" $
     unitaryToOpenQasm3 "q" (RX {n = 1} (MkRadians 0.25) 0) `shouldBe` "rx(0.25) q[0];"
 
+  test "a four-angle controlled U keeps its angles in order before the control and target" $
+    unitaryToOpenQasm3 "q" (CU {n = 2} (MkRadians 0.25) (MkRadians 0.5) (MkRadians 0.75) (MkRadians 1.0) 0 1) `shouldBe`
+      "cu(0.25, 0.5, 0.75, 1.0) q[0], q[1];"
+
   test "a global phase has no operands and no space before the semicolon" $
     unitaryToOpenQasm3 "q" (GPHASE {n = 1} (MkRadians 0.25)) `shouldBe` "gphase(0.25);"
 

@@ -613,12 +613,15 @@ CX(&q0, &q1);
 // (14) Prelude quantum gates, CAN be shadowed by a local declaration
 //////////////////////////////////////////////////////////////////////
 
-I, X, Y, Z, H, S, SDG, T, TDG, SX, SXDG, RX, RY, RZ, U1, U2, U3, CNOT, CX, CY, CZ, CS, CSDG, CT, CTDG, CSX, CSXDG, CRX, CRY, CRZ, CU1, CU2, CU3, SWAP, RXX, RYY, RZZ, CCX, CSWAP, GPI, GPI2, MS, ZZ, GPHASE
+I, X, Y, Z, H, S, SDG, T, TDG, SX, SXDG, RX, RY, RZ, U, U1, U2, U3, CNOT, CX, CY, CZ, CS, CSDG, CT, CTDG, CSX, CSXDG, CRX, CRY, CRZ, CU, CU1, CU2, CU3, SWAP, RXX, RYY, RZZ, CCX, CSWAP, GPI, GPI2, MS, ZZ, GPHASE
 
-// Handling parameterized gates in general: the angle input arguments can be of type: param, angle32, angle64 or floating point numbers
+// Handling parameterized gates in general: the angle input arguments can be of type param, angle32 or angle64, or be float literals
 
-// (i) when the angle argument is a float32/ float64 number, it will be casted to an angle32/ angle64 value.
+// (i) a float literal is read as an angle, just as in let a: angle32 = 1.12;
+// a value of type f32 or f64 is never converted to an angle implicitly: convert it explicitly with `as`
 let q: qbit = U1(0.25, q);
+let x: f64 = 0.25;
+let q: qbit = U1(x as angle64, q);
 
 // (ii) angle32 and angle64 represent radians modulo 4π as floating point numbers in the range [-2π, 2π), using 32 or 64 bits
 let angle: angle64 = 3.141592653589793;
@@ -646,16 +649,17 @@ let q: qbit = SX(q);
 let q: qbit = SXDG(q);
 
 // Parametric Single-Qubit Gates
-// the angle input arguments can be of type: param, angle32, angle64 or floating point numbers
+// the angle input arguments can be of type param, angle32 or angle64, or be float literals
 let q: qbit = RX(1.0, q);
 let q: qbit = RY(1.0, q);
 let q: qbit = RZ(1.0, q);
+let q: qbit = U(1.0, 2.0, 3.0, q);
 let q: qbit = U1(1.0, q);
 let q: qbit = U2(1.0, 2.0, q);
 let q: qbit = U3(1.0, 2.0, 3.0, q);
 
 // Controlled Gates
-// the angle input arguments can be of type: param, angle32, angle64 or floating point numbers
+// the angle input arguments can be of type param, angle32 or angle64, or be float literals
 let (q0, q1): (qbit, qbit) = CNOT(q0, q1);
 let (q0, q1) = CX(q0, q1);
 let (q0, q1) = CY(q0, q1);
@@ -668,16 +672,18 @@ let (q0, q1) = CSX(q0, q1);
 let (q0, q1) = CSXDG(q0, q1);
 
 // Controlled Gates with parameters
-// the angle input arguments can be of type: param, angle32, angle64 or floating point numbers
+// the angle input arguments can be of type param, angle32 or angle64, or be float literals
 let (q0, q1) = CRX(1.0, q0, q1);
 let (q0, q1) = CRY(1.0, q0, q1);
 let (q0, q1) = CRZ(1.0, q0, q1);
 let (q0, q1) = CU1(1.0, q0, q1);
 let (q0, q1) = CU2(1.0, 2.0, q0, q1);
 let (q0, q1) = CU3(1.0, 2.0, 3.0, q0, q1);
+// CU(θ, φ, λ, γ) is OpenQASM 3's cu gate: γ adds a relative phase on the control qubit
+let (q0, q1) = CU(1.0, 2.0, 3.0, 4.0, q0, q1);
 
 // Two-Qubit Interaction Gates
-// the angle input arguments when present can be of type angle32, angle64 or floating point numbers
+// the angle input arguments when present can be of type param, angle32 or angle64, or be float literals
 let (q0, q1) = SWAP(q0, q1);
 let (q0, q1) = RXX(1.0, q0, q1);
 let (q0, q1) = RYY(1.0, q0, q1);
@@ -690,7 +696,7 @@ let (q0, q1, q2) = CSWAP(q0, q1, q2);
 // Ion-Native Gates
 let q: qbit = GPI(1.0, q);
 let q: qbit = GPI2(1.0, q);
-let (q0, q1) = MS(1.0, 2.0, q0, q1);
+let (q0, q1) = MS(1.0, 2.0, 3.0, q0, q1);
 let (q0, q1) = ZZ(1.0, q0, q1);
 
 // Global Phase Gate
@@ -702,13 +708,13 @@ ctrl(&q) {
   GPHASE(1.0);
 }
 
-// Parameterized gates rotation angle arguments can be of type: param, angle32, angle64.
+// Parameterized gates rotation angle arguments can be of type param, angle32 or angle64, or be float literals.
 
 // angle32 and angle64 represent radians modulo 4π as floating point numbers in the range [-2π, 2π), using 32 or 64 bits
 let angle: angle64 = 3.141592653589793;
 let q: qbit = U1(angle, q);
 
-// use the turns() prelude function to convert integer to angles: turns(0.25) = π/2
+// use the turns() prelude function to convert a fraction of a full turn, given as an f32 or f64, into an angle32 or angle64: turns(0.25) = π/2
 let q: qbit = U1(turns(0.25), q);
 
 // use of symbolic compile-time parameters for parameterized gates:
@@ -1342,11 +1348,11 @@ let [b0, b1, b2]: [bit; 3] = measr(qs);
 // (44) Barrier syntax:
 ////////////////////////
 
-barrier();
-let (q0, q1, q2) = barrier(q0, q1, q2);
+// barrier cannot consume qubits, so its qubit arguments are always borrowed and it returns ():
+barrier();                        // with no arguments, a barrier applies to every qubit
 barrier(&q0, &q1);
-let qs = barrier(qs);
 barrier(&qs);
+let (q0, q1) = barrier(q0, q1);   // INVALID: barrier only borrows its qubit arguments
 
 ////////////////////////////////////////////////////////////////////
 // (45) declaring and using modules and imports follows Rust syntax:

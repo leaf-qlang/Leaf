@@ -54,7 +54,7 @@ data Coercion
 public export
 data BuiltinForm                           -- which documented overload of a builtin was chosen
   = SingleQbit                             -- measr(q), qalloc(), barrier()
-  | SelectedQbits Nat                      -- measr(q1, q2, q3), barrier(q1, q2, q3)
+  | SelectedQbits Nat                      -- measr(q1, q2, q3), barrier(&q1, &q2, &q3)
   | QbitArray Nat                          -- measr(qs), qalloc(3)
   | NoOverload                             -- len(a), rev(0..n)
 

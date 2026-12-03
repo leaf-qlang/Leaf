@@ -211,6 +211,15 @@ failing "Can't find an implementation for Void"
 cu3WithDistinctWires : UnitaryGate 2
 cu3WithDistinctWires = CU3 testAngle testAngle testAngle 0 1
 
+-- Rejects CU with the same wire as control and target.
+failing "Can't find an implementation for Void"
+  cuWithRepeatedWire : UnitaryGate 1
+  cuWithRepeatedWire = CU testAngle testAngle testAngle testAngle 0 0
+
+-- Accepts CU on two distinct wires.
+cuWithDistinctWires : UnitaryGate 2
+cuWithDistinctWires = CU testAngle testAngle testAngle testAngle 0 1
+
 -- Rejects SWAP of a wire with itself.
 failing "Can't find an implementation for Void"
   swapWithRepeatedWire : UnitaryGate 1

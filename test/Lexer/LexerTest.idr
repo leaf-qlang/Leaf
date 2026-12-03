@@ -646,9 +646,9 @@ runLexerTests = runTests $ Test.do
           , "ceil", "cos", "exp", "floor", "ln", "log2", "log10"
           , "max", "min", "round", "sin", "sqrt", "tan"
           , "I", "X", "Y", "Z", "H", "S", "SDG", "T", "TDG"
-          , "SX", "SXDG", "RX", "RY", "RZ", "U1", "U2", "U3"
+          , "SX", "SXDG", "RX", "RY", "RZ", "U", "U1", "U2", "U3"
           , "CNOT", "CX", "CY", "CZ", "CS", "CSDG", "CT", "CTDG"
-          , "CSX", "CSXDG", "CRX", "CRY", "CRZ", "CU1", "CU2"
+          , "CSX", "CSXDG", "CRX", "CRY", "CRZ", "CU", "CU1", "CU2"
           , "CU3", "SWAP", "RXX", "RYY", "RZZ", "CCX", "CSWAP"
           , "GPI", "GPI2", "MS", "ZZ", "GPHASE"
           ]

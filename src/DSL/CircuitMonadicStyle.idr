@@ -228,6 +228,10 @@ cu3 : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> Radians -> Radians
 cu3 theta phi lambda c t = SingleGate (CU3 theta phi lambda c t)
 
 public export
+cu : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> Radians -> Radians -> Radians -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
+cu theta phi lambda gamma c t = SingleGate (CU theta phi lambda gamma c t)
+
+public export
 rxx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> (a, b : Fin n) -> {auto 0 neq : Not (a = b)} -> Circuit ctx n n UnitType
 rxx angle a b = SingleGate (RXX angle a b)
 

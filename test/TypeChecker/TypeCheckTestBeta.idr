@@ -255,10 +255,9 @@ builtinsProgram = """
       let q0 = qalloc();
       let q1 = qalloc();
       let q2 = qalloc();
-      let (q0, q1, q2) = barrier(q0, q1, q2);
+      barrier(&q0, &q1, &q2);
       barrier(&q0, &q1);
       let qs = qalloc(2);
-      let qs = barrier(qs);
       barrier(&qs);
       discard(q0, q1, q2);
       discard(qs);

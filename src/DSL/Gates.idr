@@ -63,6 +63,7 @@ mutual
     CU1   : Radians -> (c,t : Fin n) -> {auto 0 neq : Not (c = t)} -> UnitaryGate n
     CU2   : Radians -> Radians -> (c,t : Fin n) -> {auto 0 neq : Not (c = t)} -> UnitaryGate n
     CU3   : Radians -> Radians -> Radians -> (c,t : Fin n) -> {auto 0 neq : Not (c = t)} -> UnitaryGate n
+    CU    : Radians -> Radians -> Radians -> Radians -> (c,t : Fin n) -> {auto 0 neq : Not (c = t)} -> UnitaryGate n
 
     SWAP  : (a,b : Fin n) -> {auto 0 neq : Not (a = b)} -> UnitaryGate n
     RXX   : Radians -> (a,b : Fin n) -> {auto 0 neq : Not (a = b)} -> UnitaryGate n
@@ -131,6 +132,7 @@ mutual
   wiresUnitary (CU1 _ c t)               = (2 ** [c, t])
   wiresUnitary (CU2 _ _ c t)             = (2 ** [c, t])
   wiresUnitary (CU3 _ _ _ c t)           = (2 ** [c, t])
+  wiresUnitary (CU _ _ _ _ c t)          = (2 ** [c, t])
   wiresUnitary (SWAP a b)                = (2 ** [a, b])
   wiresUnitary (RXX _ a b)               = (2 ** [a, b])
   wiresUnitary (RYY _ a b)               = (2 ** [a, b])

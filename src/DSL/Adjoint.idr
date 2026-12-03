@@ -72,6 +72,10 @@ mutual
     CU3 (MkRadians (Prelude.negate (onePi / 2))) (-lambda) (-phi) c t {neq = neq}
   adjointUnitary (CU3 theta phi lambda c t {neq}) =
     CU3 (-theta) (-lambda) (-phi) c t {neq = neq}
+  -- Inverting p(γ-θ/2) on c and ctrl @ U(θ, φ, λ) gives p(-γ+θ/2) on c and
+  -- ctrl @ U(-θ, -λ, -φ), which is CU(-θ, -λ, -φ, -γ).
+  adjointUnitary (CU theta phi lambda gamma c t {neq}) =
+    CU (-theta) (-lambda) (-phi) (-gamma) c t {neq = neq}
 
   adjointUnitary (SWAP a b {neq})     = SWAP a b {neq = neq}
   adjointUnitary (RXX theta a b {neq}) =
@@ -134,6 +138,7 @@ mutual
   adjointUnitaryPreservesWires (CU1 lambda c t {neq}) = Refl
   adjointUnitaryPreservesWires (CU2 phi lambda c t {neq}) = Refl
   adjointUnitaryPreservesWires (CU3 theta phi lambda c t {neq}) = Refl
+  adjointUnitaryPreservesWires (CU theta phi lambda gamma c t {neq}) = Refl
   adjointUnitaryPreservesWires (SWAP a b {neq}) = Refl
   adjointUnitaryPreservesWires (RXX theta a b {neq}) = Refl
   adjointUnitaryPreservesWires (RYY theta a b {neq}) = Refl
