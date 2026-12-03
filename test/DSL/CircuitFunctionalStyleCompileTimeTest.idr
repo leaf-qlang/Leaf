@@ -183,6 +183,11 @@ singleWireHelpersAppendTheirGate : (circuit : Circuit [] 2 2 UnitType) ->
   ]
 singleWireHelpersAppendTheirGate circuit = Refl
 
+-- The global phase helper appends a global phase, which takes no wire.
+gphaseHelperAppendsGlobalPhase : (circuit : Circuit [] 2 2 UnitType) ->
+  DSL.CircuitFunctionalStyle.gphase (MkRadians 0.25) circuit = Sequence circuit (SingleGate (GPHASE (MkRadians 0.25)))
+gphaseHelperAppendsGlobalPhase circuit = Refl
+
 -- Controlled helpers with a fixed gate append the controlled gate of their name.
 fixedControlledHelpersAppendTheirGate : (circuit : Circuit [] 2 2 UnitType) ->
   the (List (Circuit [] 2 2 UnitType)) [ DSL.CircuitFunctionalStyle.cy 0 1 circuit

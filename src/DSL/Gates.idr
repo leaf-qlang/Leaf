@@ -40,6 +40,11 @@ mutual
     U2    : Radians -> Radians -> (q : Fin n) -> UnitaryGate n                 -- U2(φ,λ) == gphase(-(φ+λ+π/2)/2) U(π/2, φ, λ), as in OpenQASM 3
     U3    : Radians -> Radians -> Radians -> (q : Fin n) -> UnitaryGate n      -- U3(θ,φ,λ) == gphase(-(φ+λ+θ)/2) U(θ, φ, λ), as in OpenQASM 3
 
+    -- Global phase e^{iθ} on the whole register. It has no qubit operands, so a
+    -- register of any width accepts it. Alone it cannot be observed; under
+    -- Controlled it becomes a phase on the control wires.
+    GPHASE : Radians -> UnitaryGate n
+
     -- 2-qbit (with a proof that control ≠ target)
     CX    : (c,t : Fin n) -> {auto 0 neq : Not (c = t)} -> UnitaryGate n
     CY    : (c,t : Fin n) -> {auto 0 neq : Not (c = t)} -> UnitaryGate n
@@ -109,6 +114,7 @@ mutual
   wiresUnitary (U1 _ q)                  = (1 ** [q])
   wiresUnitary (U2 _ _ q)                = (1 ** [q])
   wiresUnitary (U3 _ _ _ q)              = (1 ** [q])
+  wiresUnitary (GPHASE _)                = (0 ** [])
   wiresUnitary (CX c t)                  = (2 ** [c, t])
   wiresUnitary (CY c t)                  = (2 ** [c, t])
   wiresUnitary (CZ c t)                  = (2 ** [c, t])

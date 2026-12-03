@@ -120,6 +120,11 @@ public export
 u3 : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> Radians -> Radians -> (q : Fin n) -> Circuit ctx n n UnitType
 u3 theta phi lambda q = SingleGate (U3 theta phi lambda q)
 
+-- Global phase: it uses no wire, so it takes only the angle.
+public export
+gphase : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> Circuit ctx n n UnitType
+gphase angle = SingleGate (GPHASE angle)
+
 public export
 measure : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ctx n n BitType
 measure q = Measure q

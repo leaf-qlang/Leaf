@@ -525,6 +525,12 @@ singleWireHelpersBuildTheirGate :
   ]
 singleWireHelpersBuildTheirGate = Refl
 
+-- The global phase operation is the single-gate circuit of a global phase. It
+-- takes no wire, so it also fits a register with no wires.
+gphaseOperationIsSingleGateCircuit :
+  the (Circuit [] 0 0 UnitType) (DSL.CircuitMonadicStyle.gphase (MkRadians 0.25)) = SingleGate (GPHASE (MkRadians 0.25))
+gphaseOperationIsSingleGateCircuit = Refl
+
 -- Controlled helpers with a fixed gate append the controlled gate of their name.
 fixedControlledHelpersBuildTheirGate :
   the (List (Circuit [] 2 2 UnitType)) [ the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.cy 0 1)

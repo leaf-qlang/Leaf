@@ -45,6 +45,8 @@ mutual
   adjointUnitary (U3 theta phi lambda q) =
     U3 (-theta) (-lambda) (-phi) q
 
+  adjointUnitary (GPHASE theta) = GPHASE (-theta)
+
   -- 2-qbit + 3-qbit: many of these are self-adjoint
   adjointUnitary (CX c t {neq})       = CX c t {neq = neq}
   adjointUnitary (CY c t {neq})       = CY c t {neq = neq}
@@ -115,6 +117,7 @@ mutual
   adjointUnitaryPreservesWires (U1 lambda q) = Refl
   adjointUnitaryPreservesWires (U2 phi lambda q) = Refl
   adjointUnitaryPreservesWires (U3 theta phi lambda q) = Refl
+  adjointUnitaryPreservesWires (GPHASE theta) = Refl
   adjointUnitaryPreservesWires (CX c t {neq}) = Refl
   adjointUnitaryPreservesWires (CY c t {neq}) = Refl
   adjointUnitaryPreservesWires (CZ c t {neq}) = Refl

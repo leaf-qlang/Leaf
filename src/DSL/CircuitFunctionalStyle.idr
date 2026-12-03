@@ -189,6 +189,16 @@ u3 : {0 ctx : ClassicalContext} ->
      Circuit ctx inputWidth outputWidth UnitType
 u3 theta phi lambda q circ = Sequence circ (SingleGate (U3 theta phi lambda q))
 
+-- Global phase: it uses no wire, so it takes only the angle.
+public export
+gphase : {0 ctx : ClassicalContext} ->
+         {0 inputWidth : Nat} ->
+         {0 outputWidth : Nat} ->
+         Radians ->
+         Circuit ctx inputWidth outputWidth UnitType ->
+         Circuit ctx inputWidth outputWidth UnitType
+gphase angle circ = Sequence circ (SingleGate (GPHASE angle))
+
 
 -- Additional operations
 

@@ -537,6 +537,26 @@ wiresOfFredkinListControlThenTargets : {n : Nat} -> (c, a, b : Fin n) ->
   {auto 0 cb : Not (c = b)} -> wiresUnitary (CSWAP c a b) = (3 ** [c, a, b])
 wiresOfFredkinListControlThenTargets c a b = Refl
 
+-- A global phase uses no wire, for any angle and register width.
+wiresOfGlobalPhaseIsEmpty : {n : Nat} -> (theta : Radians) -> wiresUnitary (GPHASE {n} theta) = (0 ** [])
+wiresOfGlobalPhaseIsEmpty theta = Refl
+
+-- Accepts a global phase in a register with no wires.
+globalPhaseInEmptyRegister : UnitaryGate 0
+globalPhaseInEmptyRegister = GPHASE testAngle
+
+-- A controlled global phase uses exactly its control wires, since the inner
+-- gate has none, so any distinct controls are accepted.
+wiresOfControlledGlobalPhaseAreItsControls :
+  wiresUnitary (the (UnitaryGate 2) (Controlled [1, 0] [One, Zero] (GPHASE testAngle)))
+    = (2 ** [1, 0])
+wiresOfControlledGlobalPhaseAreItsControls = Refl
+
+-- Rejects a repeated control wire on a global phase: the controls must still be distinct.
+failing "Can't find an implementation for AllDistinct"
+  globalPhaseWithRepeatedControl : UnitaryGate 2
+  globalPhaseWithRepeatedControl = Controlled [0, 0] [One, One] (GPHASE testAngle)
+
 -- Generic controls come first, in order, followed by the inner gate's wires.
 wiresOfControlledGateListControlsFirst :
   wiresUnitary (the (UnitaryGate 3) (Controlled [0, 1] [One, Zero] (X 2)))

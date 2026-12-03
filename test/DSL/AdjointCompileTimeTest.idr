@@ -68,6 +68,17 @@ adjointOfLiteralRotationsReduces :
   )
 adjointOfLiteralRotationsReduces = (Refl, Refl, Refl)
 
+-- A global phase negates its angle, for any angle and register width.
+adjointOfGlobalPhaseNegatesAngle : {n : Nat} -> (theta : Radians) ->
+  adjointUnitary (GPHASE {n} theta) = GPHASE (-theta)
+adjointOfGlobalPhaseNegatesAngle theta = Refl
+
+-- A controlled global phase keeps its controls and negates the angle.
+adjointOfControlledGlobalPhaseKeepsControls :
+  adjointUnitary (the (UnitaryGate 1) (Controlled [0] [One] (GPHASE (MkRadians 0.25))))
+    = Controlled [0] [One] (GPHASE (MkRadians (-0.25)))
+adjointOfControlledGlobalPhaseKeepsControls = Refl
+
 -- OpenQASM's U2 is U3 with first angle π/2. Both representations have the same adjoint.
 adjointOfU2MatchesU3 : {n : Nat} -> (phi, lambda : Radians) -> (q : Fin n) ->
   adjointUnitary (U2 phi lambda q) = adjointUnitary (U3 (MkRadians (DSL.AngleConstants.onePi / 2)) phi lambda q)
