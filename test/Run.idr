@@ -9,15 +9,12 @@ import DSL.CircuitCompileTimeTest
 import DSL.CircuitFunctionalStyleCompileTimeTest
 import DSL.CircuitInverseSupportCompileTimeTest
 import DSL.CircuitMonadicStyleCompileTimeTest
-import DSL.CircuitRenamingCompileTimeTest
-import DSL.CircuitWireLayoutCompileTimeTest
+import DSL.ClassicalCompileTimeTest
 import DSL.ControlCompileTimeTest
-import DSL.GateRenamingCompileTimeTest
 import DSL.GatesCompileTimeTest
 import DSL.RadiansCompileTimeTest
 import DSL.RadiansTest
 import DSL.ReduceModulo4PiTest
-import DSL.WireMappingCompileTimeTest
 import Examples.CompileCodeExamples
 import Examples.CompileCodeExamplesTest
 import Desugarer.DesugaringTest

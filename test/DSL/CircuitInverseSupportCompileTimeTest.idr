@@ -8,7 +8,6 @@ module DSL.CircuitInverseSupportCompileTimeTest
 import Data.Fin
 import Data.Maybe
 import DSL.CircuitInverse
-import DSL.CircuitRenaming
 import DSL.Core
 import DSL.Gates
 
@@ -50,11 +49,6 @@ balancedAllocationAndDiscardAreUnsupported supported = absurd (supportedCircuitH
                                          (SingleGate (CX {n = 2} 1 0)))
                     (Sequence (SingleGate (CX {n = 2} 1 0)) (Parallel (SingleGate (SDG {n = 1} 0)) (SingleGate (TDG {n = 1} 0))))
 nestedInverseShape = successfulInverseHasStructure _ Refl
-
--- Weakening an open circuit before inversion gives exactly the weakened result, including failure.
-0 weakenBeforeInverse : (extension : ContextExtension ctx extended) -> (circuit : Circuit ctx n m UnitType) ->
-  inv (weakenCircuit extension circuit) = map (weakenCircuit extension) (inv circuit)
-weakenBeforeInverse extension = renamingCommutesWithInverse (variableInExtendedContext extension)
 
 -- Positive repetition is supported whenever its body is supported.
 0 supportedBodySupportsPositivePower : (count : Nat) -> (body : Circuit ctx n n UnitType) ->

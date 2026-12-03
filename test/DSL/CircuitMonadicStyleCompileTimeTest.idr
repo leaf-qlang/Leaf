@@ -364,6 +364,26 @@ contextPolymorphicCircuitAfterMeasurement = do
   oneWireCircuitInAnyContext
   Return outcome
 
+-- Rejects a local closed block that uses the enclosing measurement's handle, even
+-- when its own measurement has the same result type and context depth. The accepted
+-- counterpart is outerMeasurementKeepsItsBinding below.
+failing "ContextExtension"
+  capturedByIndependentMeasurement : (outerWire, innerWire : Fin n) -> Circuit [] n n BitType
+  capturedByIndependentMeasurement outerWire innerWire = do
+    outer <- measure outerWire
+    let closed : Circuit [] n n BitType
+        closed = do
+          inner <- measure innerWire
+          Return outer
+    Return outer
+
+-- In an actual lexical descendant, the same outer name reaches across a
+-- second bit binding and refers to the first measurement.
+0 outerMeasurementKeepsItsBinding : (outerWire, innerWire : Fin n) ->
+  the (Circuit [] n n BitType) (do outer <- measure outerWire; inner <- measure innerWire; Return outer) =
+    Bind (Measure outerWire) (Bind (Measure innerWire) (Return (There Here)))
+outerMeasurementKeepsItsBinding outerWire innerWire = Refl
+
 -- Outcomes bound in a do block are typed and well scoped.
 
 -- Rejects a measurement line without `<-` before another line of a do block.

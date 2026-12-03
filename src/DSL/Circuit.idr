@@ -33,7 +33,7 @@ data Circuit : (ctx : ClassicalContext) -> (n, m : Nat) -> (t : ClassicalType) -
              Circuit ctx l n t
 
   -- The left branch occupies the first n1 input slots and the first m1 output
-  -- slots. Both offsets are kept at run time (see DSL.WireMapping).
+  -- slots. Both offsets are kept at run time.
   Parallel : {0 ctx : ClassicalContext} ->
              {n1, m1 : Nat} ->
              {0 n2, m2 : Nat} ->
@@ -45,8 +45,7 @@ data Circuit : (ctx : ClassicalContext) -> (n, m : Nat) -> (t : ClassicalType) -
   AllocateQubits : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (states : List QState) ->
                    Circuit ctx n (n + length states) UnitType
 
-  -- Drop slot q, preserving the order of the surviving wires. DSL.WireMapping
-  -- relates their positions before and after this operation.
+  -- Drop slot q, preserving the order of the surviving wires.
   DiscardQubit : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin (S n)) ->
                  Circuit ctx (S n) n UnitType
 

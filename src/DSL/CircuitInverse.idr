@@ -5,7 +5,6 @@ import Data.Maybe
 import Data.Nat
 import Data.Vect
 import public DSL.Circuit
-import DSL.CircuitRenaming
 import DSL.Core
 import DSL.Gates
 
@@ -132,42 +131,3 @@ export
 0 powerSupportsInverse : (count : Nat) -> SupportsInverse circuit -> SupportsInverse (pow count circuit)
 powerSupportsInverse Z supported = InvertEmptyCircuit
 powerSupportsInverse (S count) supported = InvertSequence supported (powerSupportsInverse count supported)
-
-0 renameEmptyAtEqualWidths : (rename : VariableRenaming source target) -> (equalWidths : n = m) ->
-  renameCircuitVariables rename (emptyCircuitAtEqualWidths equalWidths) = emptyCircuitAtEqualWidths equalWidths
-renameEmptyAtEqualWidths rename Refl = Refl
-
--- Sequence and Parallel each combine two Maybe results. Mapping a successful
--- result distributes over that combination when it distributes over the constructor.
-0 mapCombinedResults : (first : Maybe a) -> (second : Maybe b) ->
-  (combine : a -> b -> c) -> (combineAfter : d -> e -> f) ->
-  (mapFirst : a -> d) -> (mapSecond : b -> e) -> (mapResult : c -> f) ->
-  ((x : a) -> (y : b) -> combineAfter (mapFirst x) (mapSecond y) = mapResult (combine x y)) ->
-  (do x <- map mapFirst first; y <- map mapSecond second; pure (combineAfter x y)) =
-    map mapResult (do x <- first; y <- second; pure (combine x y))
-mapCombinedResults Nothing _ _ _ _ _ _ _ = Refl
-mapCombinedResults (Just _) Nothing _ _ _ _ _ _ = Refl
-mapCombinedResults (Just x) (Just y) _ _ _ _ _ distributes = cong Just (distributes x y)
-
-export
-0 renamingCommutesWithInverse : (rename : VariableRenaming source target) -> (circuit : Circuit source n m UnitType) ->
-  inv (renameCircuitVariables rename circuit) = map (renameCircuitVariables rename) (inv circuit)
-renamingCommutesWithInverse rename EmptyCircuit = Refl
-renamingCommutesWithInverse rename (SingleGate _) = Refl
-renamingCommutesWithInverse rename (Sequence first second) =
-  rewrite renamingCommutesWithInverse rename first in
-  rewrite renamingCommutesWithInverse rename second in
-  mapCombinedResults (inv first) (inv second) (flip Sequence) (flip Sequence)
-    (renameCircuitVariables rename) (renameCircuitVariables rename) (renameCircuitVariables rename) (\x, y => Refl)
-renamingCommutesWithInverse rename (Parallel left right) =
-  rewrite renamingCommutesWithInverse rename left in
-  rewrite renamingCommutesWithInverse rename right in
-  mapCombinedResults (inv left) (inv right) Parallel Parallel
-    (renameCircuitVariables rename) (renameCircuitVariables rename) (renameCircuitVariables rename) (\x, y => Refl)
-renamingCommutesWithInverse rename (AllocateQubits {n} []) =
-  cong Just (sym (renameEmptyAtEqualWidths rename (plusZeroRightNeutral n)))
-renamingCommutesWithInverse rename (AllocateQubits (_ :: _)) = Refl
-renamingCommutesWithInverse rename (DiscardQubit _) = Refl
-renamingCommutesWithInverse rename (Reset _) = Refl
-renamingCommutesWithInverse rename (Bind _ _) = Refl
-renamingCommutesWithInverse rename (Return _) = Refl

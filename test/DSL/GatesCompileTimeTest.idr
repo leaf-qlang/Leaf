@@ -3,8 +3,8 @@ module DSL.GatesCompileTimeTest
 -- Compile-time checks for DSL.Gates. The types of the gate constructors reject
 -- wires outside the register, repeated wires, controls that overlap the
 -- controlled gate, control states that do not match the controls, and
--- nonunitary operations under quantum control. The functions wiresUnitary,
--- controlView and flattenUnitaryControls evaluate while this module type checks.
+-- nonunitary operations under quantum control. The function wiresUnitary
+-- evaluates while this module type checks.
 --
 -- Each rejection sits in a failing block, which the compiler accepts only if
 -- the code inside fails to type check with the expected error. Each rejection
@@ -555,66 +555,6 @@ failing "Mismatch between"
     wiresUnitary (the (UnitaryGate 4) (Controlled [0] [Zero] (Controlled [1] [One] (CX 2 3))))
       = (3 ** [0, 2, 3])
   wiresOfNestedControlledGateOmitInnerControls = Refl
-
--- controlView tells a Controlled wrapper apart from a primitive gate.
-
--- A primitive gate is classified as primitive for any wires.
-controlViewOfPrimitiveGateIsPrimitive : {n : Nat} -> (c, t : Fin n) ->
-  {auto 0 neq : Not (c = t)} -> controlView (CX c t) = IsPrimitive Oh ()
-controlViewOfPrimitiveGateIsPrimitive c t = Refl
-
--- A Controlled wrapper is classified as controlled, with its own controls,
--- states and inner gate.
-controlViewOfControlledGateIsControlled :
-  controlView (the (UnitaryGate 2) (Controlled [0] [One] (X 1))) = IsControlled [0] [One] (X 1)
-controlViewOfControlledGateIsControlled = Refl
-
--- Only the outer layer of nested controls is unwrapped.
-controlViewOfNestedControlledGateUnwrapsOuterLayer :
-  controlView (the (UnitaryGate 3) (Controlled [0] [One] (Controlled [1] [Zero] (X 2))))
-    = IsControlled [0] [One] (Controlled [1] [Zero] (X 2))
-controlViewOfNestedControlledGateUnwrapsOuterLayer = Refl
-
--- flattenUnitaryControls merges nested control layers into one.
-
--- Flattening leaves a primitive gate unchanged, for any wire.
-flatteningKeepsPrimitiveGate : {n : Nat} -> (q : Fin n) -> flattenUnitaryControls (H q) = H q
-flatteningKeepsPrimitiveGate q = Refl
-
--- Flattening leaves a single control layer unchanged.
-flatteningKeepsSingleControlLayer :
-  flattenUnitaryControls (the (UnitaryGate 2) (Controlled [0] [One] (X 1))) = Controlled [0] [One] (X 1)
-flatteningKeepsSingleControlLayer = Refl
-
--- Match exactly one wrapper around X so another control layer would fail the test.
-singleControlLayerOnX : UnitaryGate n -> Maybe (List (Fin n), List QState, Fin n)
-singleControlLayerOnX (Controlled controls states (X target)) = Just (toList controls, toList states, target)
-singleControlLayerOnX _ = Nothing
-
--- Three differently polarized layers become one wrapper with the same ordered controls.
-flattenThreeControlLayers :
-  singleControlLayerOnX (flattenUnitaryControls
-    (Controlled {n = 4} [2] [MinusI] (Controlled [0] [Plus] (Controlled [3] [Zero] (X 1))))) =
-    Just ([2, 0, 3], [MinusI, Plus, Zero], 1)
-flattenThreeControlLayers = Refl
-
--- Rejects an equation in which flattening keeps two control layers.
-failing "Mismatch between"
-  flatteningKeepsTwoControlLayers :
-    flattenUnitaryControls (the (UnitaryGate 3) (Controlled [0] [One] (Controlled [1] [Zero] (X 2))))
-      = Controlled [0] [One] (Controlled [1] [Zero] (X 2))
-  flatteningKeepsTwoControlLayers = Refl
-
--- A flattened gate has at most one control layer, checked by evaluation.
-flattenedNestedGateHasOneControlLayer :
-  ControlLayersAreFlat (flattenUnitaryControls (the (UnitaryGate 3) (Controlled [0] [One] (Controlled [1] [Zero] (X 2)))))
-flattenedNestedGateHasOneControlLayer = Oh
-
--- Rejects a nested gate that has not been flattened as having one control layer.
-failing "Mismatch between"
-  nestedGateHasOneControlLayer :
-    ControlLayersAreFlat (the (UnitaryGate 3) (Controlled [0] [One] (Controlled [1] [Zero] (X 2))))
-  nestedGateHasOneControlLayer = Oh
 
 -- Rejects an outer control on the primitive CRX control or its target. The accepted
 -- counterpart is separateRotationControl below.
