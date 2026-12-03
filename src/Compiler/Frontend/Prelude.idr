@@ -31,5 +31,5 @@ preludeFunctionNames =
     "RX", "RY", "RZ", "U1", "U2", "U3", "CNOT", "CX", "CY", "CZ",
     "CS", "CSDG", "CT", "CTDG", "CSX", "CSXDG", "CRX", "CRY", "CRZ",
     "CU1", "CU2", "CU3", "SWAP", "RXX", "RYY", "RZZ", "CCX", "CSWAP",
-    "GPI", "GPI2", "MS", "ZZ"
+    "GPI", "GPI2", "MS", "ZZ", "GPHASE"
   ]

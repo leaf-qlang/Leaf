@@ -240,6 +240,10 @@ nameTests = Test.do
   test "a shadowing local has its own type" $
     signaturesAndBodiesOutcome "fn f() -> bool { let x = 1; let x = true; x }" `shouldBe` accepted
 
+  test "GPHASE is a unitary gate that takes one angle and no qubit and returns unit" $
+    signaturesAndBodiesOutcome "fn f() { let g: bool = GPHASE; }"
+      `shouldBe` rejectedWith (TypeMismatch bool (LeafFunctionType EffectUnitary [SupportAdjoint, SupportCtrl] [angle64] LeafUnitType) (spanAt 1 24))
+
   -- Waits for step 6 (binary operators).
   -- test "a local may shadow a prelude function" $
   --   signaturesAndBodiesOutcome "fn f() -> i32 { let sin = 3; sin + 1 }" `shouldBe` accepted
@@ -1009,6 +1013,14 @@ gateTests = Test.do
   test "three-qubit gates return all three qubits" $
     signaturesAndBodiesOutcome "fn f(q0: qbit, q1: qbit, q2: qbit) -> (qbit, qbit, qbit) { let (q0, q1, q2) = CCX(q0, q1, q2); let (q0, q1, q2) = CSWAP(q0, q1, q2); CCX(&q0, &q1, &q2); (q0, q1, q2) }"
       `shouldBe` accepted
+
+  test "the global phase gate takes only an angle and returns unit" $
+    signaturesAndBodiesOutcome "fn f() { let u: () = GPHASE(1.0); GPHASE(turns(0.25)); }"
+      `shouldBe` accepted
+
+  test "the global phase gate takes no qubit" $
+    signaturesAndBodiesOutcome "fn f(q: &qbit) { GPHASE(1.0, q); }"
+      `shouldBe` rejectedWith (WrongArgumentCount 1 2 (spanAt 1 18))
 
   test "a gate takes its declared number of qubits" $
     signaturesAndBodiesOutcome "fn f(q0: qbit, q1: qbit) -> qbit { H(q0, q1) }"

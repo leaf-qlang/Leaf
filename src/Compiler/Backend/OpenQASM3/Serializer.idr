@@ -97,6 +97,12 @@ unitaryToCore (U2 ph la q) =
 unitaryToCore (U3 th ph la q) =
   MkCoreGate [] "u3" [th, ph, la] [q]
 
+-- Global phase: no qubit operands. Under Controlled it becomes
+-- ctrl @ gphase(θ) on the control qbits.
+
+unitaryToCore (GPHASE th) =
+  MkCoreGate [] "gphase" [th] []
+
 -- 2-qbit gates
 
 unitaryToCore (CX c t {neq}) =
@@ -270,14 +276,18 @@ coreGateToOpenQasm3 qregName (MkCoreGate ctrls name params qbits) =
         []    => ""
         ps    => "(" ++ joinWith ", " (map angleToStr ps) ++ ")"
 
+    -- Includes the space that separates the operands from the gate name, so a
+    -- gate without qbits, such as gphase(θ), ends directly with ";".
     qbitsStr : String
     qbitsStr =
-      joinWith ", " (map (qasmQbit qregName) qbits)
+      case qbits of
+        [] => ""
+        qs => " " ++ joinWith ", " (map (qasmQbit qregName) qs)
 
     basisChanges : (List String, List String)
     basisChanges = controlBasisChanges qregName ctrls qbits
   in
-    joinWith "\n" (fst basisChanges ++ [modsStr ++ name ++ paramsStr ++ " " ++ qbitsStr ++ ";"] ++ snd basisChanges)
+    joinWith "\n" (fst basisChanges ++ [modsStr ++ name ++ paramsStr ++ qbitsStr ++ ";"] ++ snd basisChanges)
 
 --------------------------------------------------------------------------------
 -- Public entry: UnitaryGate n -> OpenQASM 3 statements

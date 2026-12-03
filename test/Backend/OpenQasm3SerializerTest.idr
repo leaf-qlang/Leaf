@@ -20,6 +20,20 @@ runSerializerTests = runTests $ Test.do
   test "an uncontrolled rotation keeps its angle and register name" $
     unitaryToOpenQasm3 "q" (RX {n = 1} (MkRadians 0.25) 0) `shouldBe` "rx(0.25) q[0];"
 
+  test "a global phase has no operands and no space before the semicolon" $
+    unitaryToOpenQasm3 "q" (GPHASE {n = 1} (MkRadians 0.25)) `shouldBe` "gphase(0.25);"
+
+  test "a global phase is serialized for a register with no wires" $
+    unitaryToOpenQasm3 "q" (GPHASE {n = 0} (MkRadians 0.25)) `shouldBe` "gphase(0.25);"
+
+  test "a controlled global phase lists only its control wires" $
+    unitaryToOpenQasm3 "q" (Controlled {n = 2} [1, 0] [One, Zero] (GPHASE (MkRadians 0.25))) `shouldBe`
+      "ctrl @ negctrl @ gphase(0.25) q[1], q[0];"
+
+  test "a plus control on a global phase changes the control's basis around it" $
+    unitaryToOpenQasm3 "q" (Controlled {n = 1} [0] [Plus] (GPHASE (MkRadians 0.25))) `shouldBe`
+      "h q[0];\nnegctrl @ gphase(0.25) q[0];\nh q[0];"
+
   test "a zero control uses negctrl" $
     unitaryToOpenQasm3 "q" (Controlled {n = 2} [0] [Zero] (X 1)) `shouldBe`
       "negctrl @ x q[0], q[1];"

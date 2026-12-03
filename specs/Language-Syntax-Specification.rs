@@ -613,7 +613,7 @@ CX(&q0, &q1);
 // (14) Prelude quantum gates, CAN be shadowed by a local declaration
 //////////////////////////////////////////////////////////////////////
 
-I, X, Y, Z, H, S, SDG, T, TDG, SX, SXDG, RX, RY, RZ, U1, U2, U3, CNOT, CX, CY, CZ, CS, CSDG, CT, CTDG, CSX, CSXDG, CRX, CRY, CRZ, CU1, CU2, CU3, SWAP, RXX, RYY, RZZ, CCX, CSWAP, GPI, GPI2, MS, ZZ
+I, X, Y, Z, H, S, SDG, T, TDG, SX, SXDG, RX, RY, RZ, U1, U2, U3, CNOT, CX, CY, CZ, CS, CSDG, CT, CTDG, CSX, CSXDG, CRX, CRY, CRZ, CU1, CU2, CU3, SWAP, RXX, RYY, RZZ, CCX, CSWAP, GPI, GPI2, MS, ZZ, GPHASE
 
 // Handling parameterized gates in general: the angle input arguments can be of type: param, angle32, angle64 or floating point numbers
 
@@ -692,6 +692,15 @@ let q: qbit = GPI(1.0, q);
 let q: qbit = GPI2(1.0, q);
 let (q0, q1) = MS(1.0, 2.0, q0, q1);
 let (q0, q1) = ZZ(1.0, q0, q1);
+
+// Global Phase Gate
+// GPHASE(theta) multiplies the whole quantum state by exp(i * theta). It takes no qubit
+// argument and returns unit. On its own the phase cannot be observed; under ctrl it
+// becomes a relative phase on the control qubits.
+GPHASE(1.0);
+ctrl(&q) {
+  GPHASE(1.0);
+}
 
 // Parameterized gates rotation angle arguments can be of type: param, angle32, angle64.
 

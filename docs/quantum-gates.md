@@ -115,6 +115,18 @@ MS(1.0, 2.0, &q1, &q2);
 ZZ(1.0, &q1, &q2);
 ```
 
+### Global Phase Gate
+
+`GPHASE(theta)` multiplies the whole quantum state by exp(i * theta). It takes no qubit argument and returns `()`. On its own the phase cannot be observed; under `ctrl` it becomes a relative phase on the control qubits. It compiles to the OpenQASM 3 `gphase` instruction.
+
+```leaf
+GPHASE(1.0);
+
+ctrl(&q) {
+  GPHASE(1.0);
+}
+```
+
 ### Barrier
 Barrier is a built-in function not a quantum gate and is compiled directly to an OpenQasm3 barrier instruction:
 ```leaf

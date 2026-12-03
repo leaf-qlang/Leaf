@@ -128,6 +128,8 @@ preludeSignature preludeName =
     -- 0 angle arguments, 3 qbit arguments
     "CCX"   => Just (GateSignature 0 3)
     "CSWAP" => Just (GateSignature 0 3)
+    -- 1 angle argument, 0 qbit arguments
+    "GPHASE" => Just (GateSignature 1 0)
     -- math: abs accepts signed integers and floats; min/max accept every
     -- numeric primitive; every other math function accepts f32 and f64
     "abs" => Just (MathSignature signedNumericClasses (LeafPrimitiveType TypPrimF64))
@@ -171,9 +173,9 @@ mathArity "min" = 2
 mathArity "max" = 2
 mathArity _     = 1
 
--- every Leaf gate returns the qbits it was given
+-- every Leaf gate returns the qbits it was given; GPHASE is given none and returns unit
 gateReturnType : (qbitArgumentCount : Nat) -> (qbitType : LeafType) -> LeafType
-gateReturnType Z _ = unreachable __FILE__ {function = "gateReturnType"} {reason = "every prelude gate returns at least one qbit"}
+gateReturnType Z _ = LeafUnitType
 gateReturnType (S Z) qbitType = qbitType
 gateReturnType (S (S qbitCountBeyondTwo)) qbitType = LeafTupleType (qbitType ::: replicate (S qbitCountBeyondTwo) qbitType)
 
