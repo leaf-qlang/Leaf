@@ -35,6 +35,14 @@ Qubits are mutable by default, so the `H(&q)` syntax accepted by Leaf would have
 I(&q);
 ```
 
+### Global Phase Gate
+
+`GPHASE(λ)` multiplies the whole quantum state by e^{iλ}. It takes no qubit argument and returns `()`. On its own the phase cannot be observed; under `ctrl` it becomes a relative phase on the control qubits. It compiles to the OpenQASM 3 `gphase` instruction. The angle λ is 2π-periodic.
+
+```leaf
+GPHASE(λ);
+```
+
 ### Single-Qubit Gates
 
 ```leaf
@@ -90,7 +98,29 @@ It follows that U3(θ, φ, λ) = RZ(φ) · RY(θ) · RZ(λ). The periods of the 
 
 Up to a global phase every angle has period 2π. When one of these gates is controlled, for example with `ctrl` or as CU1, CU2 or CU3, the global phase becomes a relative phase, so the 4π periods in the table become observable. Storing angles modulo 4π is therefore safe for all four gates.
 
-### Controlled Gates
+### Controlled Phase Gates
+
+The phase `P(λ)` gate is the controlled version of GPHASE, as defined by the OpenQASM 3 stdgates.inc library. It multiplies the |1⟩ component of its qubit by e^{iλ}, and λ is 2π-periodic. These two forms are equivalent:
+
+```leaf
+P(λ, &q);
+
+ctrl(&q) {
+  GPHASE(λ);
+}
+```
+
+The controlled phase `CP(λ)` gate is the controlled version of P, mirroring the definition in the OpenQASM 3 stdgates.inc library. It multiplies the |11⟩ component of its two qubits by e^{iλ}, so it does not matter which qubit is the control, and λ is 2π-periodic. CP(λ) equals CU1(λ). These two forms are equivalent:
+
+```leaf
+CP(λ, &q1, &q2);
+
+ctrl(&q1) {
+  P(λ, &q2);
+}
+```
+
+### Other Controlled Gates
 
 Except for CU (described below), each controlled gate applies `ctrl @` to the corresponding OpenQASM 3 gate, so a global phase in that gate's definition becomes a relative phase on the control qubit.
 
@@ -152,34 +182,6 @@ GPI(φ, &q);
 GPI2(φ, &q);
 MS(φ0, φ1, θ, &q1, &q2);
 ZZ(θ, &q1, &q2);
-```
-
-### Global Phase Gate
-
-`GPHASE(λ)` multiplies the whole quantum state by e^{iλ}. It takes no qubit argument and returns `()`. On its own the phase cannot be observed; under `ctrl` it becomes a relative phase on the control qubits. It compiles to the OpenQASM 3 `gphase` instruction. The angle λ is 2π-periodic.
-
-```leaf
-GPHASE(λ);
-```
-
-The phase `P(λ)` gate is the controlled version of GPHASE, as defined by the OpenQASM 3 stdgates.inc library. It multiplies the |1⟩ component of its qubit by e^{iλ}, and λ is 2π-periodic. These two forms are equivalent:
-
-```leaf
-P(λ, &q);
-
-ctrl(&q) {
-  GPHASE(λ);
-}
-```
-
-The controlled phase `CP(λ)` gate is the controlled version of P, mirroring the definition in the OpenQASM 3 stdgates.inc library. It multiplies the |11⟩ component of its two qubits by e^{iλ}, so it does not matter which qubit is the control, and λ is 2π-periodic. CP(λ) equals CU1(λ). These two forms are equivalent:
-
-```leaf
-CP(λ, &q1, &q2);
-
-ctrl(&q1) {
-  P(λ, &q2);
-}
 ```
 
 ### Barrier
