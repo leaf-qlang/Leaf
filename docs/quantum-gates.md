@@ -80,7 +80,7 @@ U2(φ, λ, &q);             // U2(φ,λ) = U3(π/2,φ,λ) = e^{−i(φ+λ+π/2)/
 U3(θ, φ, λ, &q);          // U3(θ,φ,λ) = e^{−i(θ+φ+λ)/2} · U(θ,φ,λ)
 ```
 
-The U gate uses the OpenQASM 3 deffinition which differs by the global phase e^{iθ/2} from Qiskit's U gate:
+The U gate uses the OpenQASM 3 definition which differs by the global phase e^{iθ/2} from Qiskit's U gate:
 
 ```text
 U(θ, φ, λ) = e^{iθ/2} · | cos(θ/2)           −e^{iλ} sin(θ/2)     |
