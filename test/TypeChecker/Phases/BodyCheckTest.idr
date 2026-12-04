@@ -244,8 +244,8 @@ nameTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let g: bool = GPHASE; }"
       `shouldBe` rejectedWith (TypeMismatch bool (LeafFunctionType EffectUnitary [SupportAdjoint, SupportCtrl] [angle64] LeafUnitType) (spanAt 1 24))
 
-  test "MS is a unitary gate that takes three angles and two qubits and returns both qubits" $
-    signaturesAndBodiesOutcome "fn f() { let g: bool = MS; }"
+  test "CU3 is a unitary gate that takes three angles and two qubits and returns both qubits" $
+    signaturesAndBodiesOutcome "fn f() { let g: bool = CU3; }"
       `shouldBe` rejectedWith (TypeMismatch bool (LeafFunctionType EffectUnitary [SupportAdjoint, SupportCtrl] [angle64, angle64, angle64, linearQbit, linearQbit] (tuple [linearQbit, linearQbit])) (spanAt 1 24))
 
   test "U is a unitary gate that takes three angles and one qubit and returns the qubit" $
@@ -1027,7 +1027,7 @@ gateTests = Test.do
       `shouldBe` accepted
 
   test "parametric single-qubit gates take their angles before the qubit" $
-    signaturesAndBodiesOutcome "fn f(q: qbit) -> qbit { let q = RX(1.0, q); let q = RY(1.0, q); let q = RZ(1.0, q); let q = U(1.0, 2.0, 3.0, q); let q = U1(1.0, q); let q = U2(1.0, 2.0, q); let q = U3(1.0, 2.0, 3.0, q); let q = GPI(1.0, q); let q = GPI2(1.0, q); let q = P(1.0, q); U3(1.0, 2.0, 3.0, &q); q }"
+    signaturesAndBodiesOutcome "fn f(q: qbit) -> qbit { let q = RX(1.0, q); let q = RY(1.0, q); let q = RZ(1.0, q); let q = U(1.0, 2.0, 3.0, q); let q = U1(1.0, q); let q = U2(1.0, 2.0, q); let q = U3(1.0, 2.0, 3.0, q); let q = P(1.0, q); U3(1.0, 2.0, 3.0, &q); q }"
       `shouldBe` accepted
 
   test "two-qubit gates return both qubits" $
@@ -1035,7 +1035,7 @@ gateTests = Test.do
       `shouldBe` accepted
 
   test "parametric two-qubit gates take their angles first" $
-    signaturesAndBodiesOutcome "fn f(q0: qbit, q1: qbit) -> (qbit, qbit) { let (q0, q1) = CRX(1.0, q0, q1); let (q0, q1) = CRY(1.0, q0, q1); let (q0, q1) = CRZ(1.0, q0, q1); let (q0, q1) = CU1(1.0, q0, q1); let (q0, q1) = CU2(1.0, 2.0, q0, q1); let (q0, q1) = CU3(1.0, 2.0, 3.0, q0, q1); let (q0, q1) = CU(1.0, 2.0, 3.0, 4.0, q0, q1); let (q0, q1) = CP(1.0, q0, q1); let (q0, q1) = RXX(1.0, q0, q1); let (q0, q1) = RYY(1.0, q0, q1); let (q0, q1) = RZZ(1.0, q0, q1); let (q0, q1) = RZX(1.0, q0, q1); let (q0, q1) = MS(1.0, 2.0, 3.0, q0, q1); let (q0, q1) = ZZ(1.0, q0, q1); (q0, q1) }"
+    signaturesAndBodiesOutcome "fn f(q0: qbit, q1: qbit) -> (qbit, qbit) { let (q0, q1) = CRX(1.0, q0, q1); let (q0, q1) = CRY(1.0, q0, q1); let (q0, q1) = CRZ(1.0, q0, q1); let (q0, q1) = CU1(1.0, q0, q1); let (q0, q1) = CU2(1.0, 2.0, q0, q1); let (q0, q1) = CU3(1.0, 2.0, 3.0, q0, q1); let (q0, q1) = CU(1.0, 2.0, 3.0, 4.0, q0, q1); let (q0, q1) = CP(1.0, q0, q1); let (q0, q1) = RXX(1.0, q0, q1); let (q0, q1) = RYY(1.0, q0, q1); let (q0, q1) = RZZ(1.0, q0, q1); let (q0, q1) = RZX(1.0, q0, q1); (q0, q1) }"
       `shouldBe` accepted
 
   test "three-qubit gates return all three qubits" $
@@ -1078,7 +1078,7 @@ gateTests = Test.do
       `shouldBe` rejectedWith (TypeMismatch angle64 i32 (spanAt 1 21))
 
   test "parametric single-qubit gates have borrowed forms" $
-    signaturesAndBodiesOutcome "fn f(q: &qbit) { RX(1.0, q); RY(1.0, q); RZ(1.0, q); U1(1.0, q); U2(1.0, 2.0, q); U3(1.0, 2.0, 3.0, q); GPI(1.0, q); GPI2(1.0, q); P(1.0, q); }"
+    signaturesAndBodiesOutcome "fn f(q: &qbit) { RX(1.0, q); RY(1.0, q); RZ(1.0, q); U1(1.0, q); U2(1.0, 2.0, q); U3(1.0, 2.0, 3.0, q); P(1.0, q); }"
       `shouldBe` accepted
 
   test "two-qubit gates have borrowed forms" $
@@ -1086,7 +1086,7 @@ gateTests = Test.do
       `shouldBe` accepted
 
   test "parametric two-qubit gates have borrowed forms" $
-    signaturesAndBodiesOutcome "fn f(a: &qbit, b: &qbit) { CRX(1.0, a, b); CRY(1.0, a, b); CRZ(1.0, a, b); CU1(1.0, a, b); CU2(1.0, 2.0, a, b); CU3(1.0, 2.0, 3.0, a, b); CU(1.0, 2.0, 3.0, 4.0, a, b); CP(1.0, a, b); RXX(1.0, a, b); RYY(1.0, a, b); RZZ(1.0, a, b); RZX(1.0, a, b); MS(1.0, 2.0, 3.0, a, b); ZZ(1.0, a, b); }"
+    signaturesAndBodiesOutcome "fn f(a: &qbit, b: &qbit) { CRX(1.0, a, b); CRY(1.0, a, b); CRZ(1.0, a, b); CU1(1.0, a, b); CU2(1.0, 2.0, a, b); CU3(1.0, 2.0, 3.0, a, b); CU(1.0, 2.0, 3.0, 4.0, a, b); CP(1.0, a, b); RXX(1.0, a, b); RYY(1.0, a, b); RZZ(1.0, a, b); RZX(1.0, a, b); }"
       `shouldBe` accepted
 
 -- Builtins (spec §38 to §44)

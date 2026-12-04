@@ -177,17 +177,6 @@ CCX(&q1, &q2, &q3);
 CSWAP(&q1, &q2, &q3);
 ```
 
-### IonQ-Native Gates
-
-Below, φ, φ0 and φ1 are 2π-periodic and θ is 4π-periodic.
-
-```leaf
-GPI(φ, &q);
-GPI2(φ, &q);
-MS(φ0, φ1, θ, &q1, &q2);
-ZZ(θ, &q1, &q2);
-```
-
 ### Barrier
 
 Barrier is a built-in function, not a quantum gate, and is compiled directly to an OpenQASM 3 barrier instruction:

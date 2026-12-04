@@ -613,7 +613,7 @@ CX(&q0, &q1);
 // (14) Prelude quantum gates, CAN be shadowed by a local declaration
 //////////////////////////////////////////////////////////////////////
 
-I, X, Y, Z, H, S, SDG, T, TDG, SX, SXDG, RX, RY, RZ, U, U1, U2, U3, CNOT, CX, CY, CZ, CH, CS, CSDG, CT, CTDG, CSX, CSXDG, CRX, CRY, CRZ, CU, CU1, CU2, CU3, SWAP, RXX, RYY, RZZ, RZX, CCX, CSWAP, GPI, GPI2, MS, ZZ, GPHASE, P, CP
+I, X, Y, Z, H, S, SDG, T, TDG, SX, SXDG, RX, RY, RZ, U, U1, U2, U3, CNOT, CX, CY, CZ, CH, CS, CSDG, CT, CTDG, CSX, CSXDG, CRX, CRY, CRZ, CU, CU1, CU2, CU3, SWAP, RXX, RYY, RZZ, RZX, CCX, CSWAP, GPHASE, P, CP
 
 // Handling parameterized gates in general: the angle input arguments can be of type param, angle32 or angle64, or be float literals
 
@@ -695,12 +695,6 @@ let (q0, q1) = RZX(1.0, q0, q1);
 // Three-Qubit Gates
 let (q0, q1, q2) = CCX(q0, q1, q2);
 let (q0, q1, q2) = CSWAP(q0, q1, q2);
-
-// Ion-Native Gates
-let q: qbit = GPI(1.0, q);
-let q: qbit = GPI2(1.0, q);
-let (q0, q1) = MS(1.0, 2.0, 3.0, q0, q1);
-let (q0, q1) = ZZ(1.0, q0, q1);
 
 // Global Phase Gate
 // GPHASE(theta) multiplies the whole quantum state by exp(i * theta). It takes no qubit
