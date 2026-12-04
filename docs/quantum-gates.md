@@ -116,9 +116,10 @@ CU(θ, φ, λ, γ, &q1, &q2);
 CU3(θ, φ, λ, &q1, &q2);
 CU2(φ, λ, &q1, &q2);
 CU1(λ, &q1, &q2);
+CP(λ, &q1, &q2);
 ```
 
-CRX, CRY and CRZ have period 4π in θ. CU1, CU2 and CU3 have the periods of U1, U2 and U3 in the table above.
+CRX, CRY and CRZ have period 4π in θ. CU1, CU2 and CU3 have the periods of U1, U2 and U3 in the table above. CP, the controlled phase gate described with the phase gate below, has period 2π in λ.
 
 `CU(θ, φ, λ, γ)` is the OpenQASM 3 `cu` gate from stdgates.inc. Its fourth angle γ adds a relative phase on the control qubit:
 
@@ -172,6 +173,16 @@ P(λ, &q);
 
 ctrl(&q) {
   GPHASE(λ);
+}
+```
+
+The controlled phase `CP(λ)` gate is the controlled version of P, mirroring the definition in the OpenQASM 3 stdgates.inc library. It multiplies the |11⟩ component of its two qubits by e^{iλ}, so it does not matter which qubit is the control, and λ is 2π-periodic. CP(λ) equals CU1(λ). These two forms are equivalent:
+
+```leaf
+CP(λ, &q1, &q2);
+
+ctrl(&q1) {
+  P(λ, &q2);
 }
 ```
 

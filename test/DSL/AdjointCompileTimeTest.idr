@@ -109,6 +109,12 @@ adjointOfCUNegatesAnglesAndSwapsPhiWithLambda : {n : Nat} -> (theta, phi, lambda
   adjointUnitary (CU theta phi lambda gamma c t) = CU (-theta) (-lambda) (-phi) (-gamma) c t
 adjointOfCUNegatesAnglesAndSwapsPhiWithLambda theta phi lambda gamma c t = Refl
 
+-- A controlled phase gate negates its angle and keeps both wires.
+adjointOfControlledPhaseGateNegatesAngle : {n : Nat} -> (lambda : Radians) -> (c, t : Fin n) ->
+  {auto 0 neq : Not (c = t)} ->
+  adjointUnitary (CP lambda c t) = CP (-lambda) c t
+adjointOfControlledPhaseGateNegatesAngle lambda c t = Refl
+
 -- Self-adjoint two-wire gates keep their operands in order.
 adjointOfSelfAdjointTwoWireGates : {n : Nat} -> (c, t : Fin n) ->
   {auto 0 neq : Not (c = t)} ->

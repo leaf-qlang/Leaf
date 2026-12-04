@@ -85,7 +85,7 @@ unitaryToCore (RZ th q) = MkCoreGate [] "rz" [th] [q]
 
 -- U-family (you can map these to stdgates.inc semantics or keep as user gates)
 
-unitaryToCore (U th ph la q) 
+unitaryToCore (U th ph la q) =
   MkCoreGate [] "U" [th, ph, la] [q]
 
 unitaryToCore (U1 la q) =
@@ -161,6 +161,11 @@ unitaryToCore (CU3 th ph la c t {neq}) =
 
 unitaryToCore (CU th ph la ga c t {neq}) =
   MkCoreGate [] "cu" [th, ph, la, ga] [c, t]
+
+-- Controlled phase gate
+
+unitaryToCore (CP la c t {neq}) =
+  MkCoreGate [] "cp" [la] [c, t]
 
 -- Two-qbit non-controlled interactions
 

@@ -479,6 +479,18 @@ cu : {0 ctx : ClassicalContext} ->
          Circuit ctx inputWidth outputWidth UnitType
 cu theta phi lambda gamma c t circ = Sequence circ (SingleGate (CU theta phi lambda gamma c t))
 
+-- Controlled phase gate: a phase gate on t controlled by c.
+public export
+cp : {0 ctx : ClassicalContext} ->
+     {0 inputWidth : Nat} ->
+     {0 outputWidth : Nat} ->
+     Radians ->
+     (c, t : Fin outputWidth) ->
+     {auto 0 neq : Not (c = t)} ->
+     Circuit ctx inputWidth outputWidth UnitType ->
+     Circuit ctx inputWidth outputWidth UnitType
+cp lambda c t circ = Sequence circ (SingleGate (CP lambda c t))
+
 -- Two-qbit interaction gates
 public export
 rxx : {0 ctx : ClassicalContext} ->

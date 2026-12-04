@@ -223,6 +223,7 @@ parametricTwoWireHelpersAppendTheirGate : (circuit : Circuit [] 2 2 UnitType) ->
   , DSL.CircuitFunctionalStyle.cu2 (MkRadians 0.25) (MkRadians 0.5) 0 1 circuit
   , DSL.CircuitFunctionalStyle.cu3 (MkRadians 0.25) (MkRadians 0.5) (MkRadians 0.75) 0 1 circuit
   , DSL.CircuitFunctionalStyle.cu (MkRadians 0.25) (MkRadians 0.5) (MkRadians 0.75) (MkRadians 1.0) 0 1 circuit
+  , DSL.CircuitFunctionalStyle.cp (MkRadians 0.25) 0 1 circuit
   , DSL.CircuitFunctionalStyle.rxx (MkRadians 0.25) 0 1 circuit
   , DSL.CircuitFunctionalStyle.ryy (MkRadians 0.25) 0 1 circuit
   , DSL.CircuitFunctionalStyle.rzz (MkRadians 0.25) 0 1 circuit
@@ -235,6 +236,7 @@ parametricTwoWireHelpersAppendTheirGate : (circuit : Circuit [] 2 2 UnitType) ->
   , Sequence circuit (SingleGate (CU2 (MkRadians 0.25) (MkRadians 0.5) 0 1))
   , Sequence circuit (SingleGate (CU3 (MkRadians 0.25) (MkRadians 0.5) (MkRadians 0.75) 0 1))
   , Sequence circuit (SingleGate (CU (MkRadians 0.25) (MkRadians 0.5) (MkRadians 0.75) (MkRadians 1.0) 0 1))
+  , Sequence circuit (SingleGate (CP (MkRadians 0.25) 0 1))
   , Sequence circuit (SingleGate (RXX (MkRadians 0.25) 0 1))
   , Sequence circuit (SingleGate (RYY (MkRadians 0.25) 0 1))
   , Sequence circuit (SingleGate (RZZ (MkRadians 0.25) 0 1))

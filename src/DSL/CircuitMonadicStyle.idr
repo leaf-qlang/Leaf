@@ -125,7 +125,6 @@ public export
 gphase : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> Circuit ctx n n UnitType
 gphase angle = SingleGate (GPHASE angle)
 
--- Phase gate: a global phase controlled by q.
 public export
 p : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> (q : Fin n) -> Circuit ctx n n UnitType
 p lambda q = SingleGate (P lambda q)
@@ -170,7 +169,6 @@ cx c t = SingleGate (CX c t)
 
 public export
 cy : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
-cy c t = SingleGate (CY c t)
 
 public export
 cz : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
@@ -235,6 +233,10 @@ cu3 theta phi lambda c t = SingleGate (CU3 theta phi lambda c t)
 public export
 cu : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> Radians -> Radians -> Radians -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
 cu theta phi lambda gamma c t = SingleGate (CU theta phi lambda gamma c t)
+
+public export
+cp : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
+cp lambda c t = SingleGate (CP lambda c t)
 
 public export
 rxx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> (a, b : Fin n) -> {auto 0 neq : Not (a = b)} -> Circuit ctx n n UnitType

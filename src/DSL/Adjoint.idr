@@ -78,6 +78,8 @@ mutual
   -- ctrl @ U(-θ, -λ, -φ), which is CU(-θ, -λ, -φ, -γ).
   adjointUnitary (CU theta phi lambda gamma c t {neq}) =
     CU (-theta) (-lambda) (-phi) (-gamma) c t {neq = neq}
+  adjointUnitary (CP lambda c t {neq}) =
+    CP (-lambda) c t {neq = neq}
 
   adjointUnitary (SWAP a b {neq})     = SWAP a b {neq = neq}
   adjointUnitary (RXX theta a b {neq}) =
@@ -142,6 +144,7 @@ mutual
   adjointUnitaryPreservesWires (CU2 phi lambda c t {neq}) = Refl
   adjointUnitaryPreservesWires (CU3 theta phi lambda c t {neq}) = Refl
   adjointUnitaryPreservesWires (CU theta phi lambda gamma c t {neq}) = Refl
+  adjointUnitaryPreservesWires (CP lambda c t {neq}) = Refl
   adjointUnitaryPreservesWires (SWAP a b {neq}) = Refl
   adjointUnitaryPreservesWires (RXX theta a b {neq}) = Refl
   adjointUnitaryPreservesWires (RYY theta a b {neq}) = Refl

@@ -119,6 +119,7 @@ preludeSignature preludeName =
     "CRY" => Just (GateSignature 1 2)
     "CRZ" => Just (GateSignature 1 2)
     "CU1" => Just (GateSignature 1 2)
+    "CP"  => Just (GateSignature 1 2)
     "RXX" => Just (GateSignature 1 2)
     "RYY" => Just (GateSignature 1 2)
     "RZZ" => Just (GateSignature 1 2)

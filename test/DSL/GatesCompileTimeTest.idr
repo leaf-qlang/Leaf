@@ -193,6 +193,15 @@ failing "Can't find an implementation for Void"
 cu1WithDistinctWires : UnitaryGate 2
 cu1WithDistinctWires = CU1 testAngle 0 1
 
+-- Rejects CP with the same wire as control and target.
+failing "Can't find an implementation for Void"
+  cpWithRepeatedWire : UnitaryGate 1
+  cpWithRepeatedWire = CP testAngle 0 0
+
+-- Accepts CP on two distinct wires.
+cpWithDistinctWires : UnitaryGate 2
+cpWithDistinctWires = CP testAngle 0 1
+
 -- Rejects CU2 with the same wire as control and target.
 failing "Can't find an implementation for Void"
   cu2WithRepeatedWire : UnitaryGate 1

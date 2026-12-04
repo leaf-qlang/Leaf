@@ -260,6 +260,10 @@ nameTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let g: bool = P; }"
       `shouldBe` rejectedWith (TypeMismatch bool (LeafFunctionType EffectUnitary [SupportAdjoint, SupportCtrl] [angle64, linearQbit] linearQbit) (spanAt 1 24))
 
+  test "CP is a unitary gate that takes one angle and two qubits and returns both qubits" $
+    signaturesAndBodiesOutcome "fn f() { let g: bool = CP; }"
+      `shouldBe` rejectedWith (TypeMismatch bool (LeafFunctionType EffectUnitary [SupportAdjoint, SupportCtrl] [angle64, linearQbit, linearQbit] (tuple [linearQbit, linearQbit])) (spanAt 1 24))
+
   -- Waits for step 6 (binary operators).
   -- test "a local may shadow a prelude function" $
   --   signaturesAndBodiesOutcome "fn f() -> i32 { let sin = 3; sin + 1 }" `shouldBe` accepted
@@ -1023,7 +1027,7 @@ gateTests = Test.do
       `shouldBe` accepted
 
   test "parametric two-qubit gates take their angles first" $
-    signaturesAndBodiesOutcome "fn f(q0: qbit, q1: qbit) -> (qbit, qbit) { let (q0, q1) = CRX(1.0, q0, q1); let (q0, q1) = CRY(1.0, q0, q1); let (q0, q1) = CRZ(1.0, q0, q1); let (q0, q1) = CU1(1.0, q0, q1); let (q0, q1) = CU2(1.0, 2.0, q0, q1); let (q0, q1) = CU3(1.0, 2.0, 3.0, q0, q1); let (q0, q1) = CU(1.0, 2.0, 3.0, 4.0, q0, q1); let (q0, q1) = RXX(1.0, q0, q1); let (q0, q1) = RYY(1.0, q0, q1); let (q0, q1) = RZZ(1.0, q0, q1); let (q0, q1) = MS(1.0, 2.0, 3.0, q0, q1); let (q0, q1) = ZZ(1.0, q0, q1); (q0, q1) }"
+    signaturesAndBodiesOutcome "fn f(q0: qbit, q1: qbit) -> (qbit, qbit) { let (q0, q1) = CRX(1.0, q0, q1); let (q0, q1) = CRY(1.0, q0, q1); let (q0, q1) = CRZ(1.0, q0, q1); let (q0, q1) = CU1(1.0, q0, q1); let (q0, q1) = CU2(1.0, 2.0, q0, q1); let (q0, q1) = CU3(1.0, 2.0, 3.0, q0, q1); let (q0, q1) = CU(1.0, 2.0, 3.0, 4.0, q0, q1); let (q0, q1) = CP(1.0, q0, q1); let (q0, q1) = RXX(1.0, q0, q1); let (q0, q1) = RYY(1.0, q0, q1); let (q0, q1) = RZZ(1.0, q0, q1); let (q0, q1) = MS(1.0, 2.0, 3.0, q0, q1); let (q0, q1) = ZZ(1.0, q0, q1); (q0, q1) }"
       `shouldBe` accepted
 
   test "three-qubit gates return all three qubits" $
@@ -1074,7 +1078,7 @@ gateTests = Test.do
       `shouldBe` accepted
 
   test "parametric two-qubit gates have borrowed forms" $
-    signaturesAndBodiesOutcome "fn f(a: &qbit, b: &qbit) { CRX(1.0, a, b); CRY(1.0, a, b); CRZ(1.0, a, b); CU1(1.0, a, b); CU2(1.0, 2.0, a, b); CU3(1.0, 2.0, 3.0, a, b); CU(1.0, 2.0, 3.0, 4.0, a, b); RXX(1.0, a, b); RYY(1.0, a, b); RZZ(1.0, a, b); MS(1.0, 2.0, 3.0, a, b); ZZ(1.0, a, b); }"
+    signaturesAndBodiesOutcome "fn f(a: &qbit, b: &qbit) { CRX(1.0, a, b); CRY(1.0, a, b); CRZ(1.0, a, b); CU1(1.0, a, b); CU2(1.0, 2.0, a, b); CU3(1.0, 2.0, 3.0, a, b); CU(1.0, 2.0, 3.0, 4.0, a, b); CP(1.0, a, b); RXX(1.0, a, b); RYY(1.0, a, b); RZZ(1.0, a, b); MS(1.0, 2.0, 3.0, a, b); ZZ(1.0, a, b); }"
       `shouldBe` accepted
 
 -- Builtins (spec §38 to §44)
