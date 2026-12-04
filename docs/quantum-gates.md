@@ -27,11 +27,7 @@ H(&q);
 CNOT(&q1, &q2);
 ```
 
-Qubits are mutable by default, so the `H(&q)` syntax accepted by Leaf would have been written in Rust as: `H(&mut q)`.
-
-All prelude quantum gates CAN be shadowed by a local declaration.
-
-Gate angles are in radians. Angle values (angle32, angle64 and float literals) are stored modulo 4π in the [-2π, 2π) range. Each section below gives the periods of its angles.
+Qubits are mutable by default, so the `H(&q)` syntax accepted by Leaf would have been written in Rust as: `H(&mut q)`. All prelude quantum gates CAN be shadowed by a local declaration. Gate angles are in radians. Angle values (angle32, angle64 and float literals) are stored modulo 4π in the [-2π, 2π) range. Each section below gives the periods of its angles.
 
 ### Identity
 
@@ -76,14 +72,14 @@ U2(φ, λ, &q);             // U2(φ,λ) = U3(π/2,φ,λ) = e^{−i(φ+λ+π/2)/
 U3(θ, φ, λ, &q);          // U3(θ,φ,λ) = e^{−i(θ+φ+λ)/2} · U(θ,φ,λ)
 ```
 
-The OpenQASM 3 U gate differs by the global phase e^{iθ/2} from the usual matrix (the one Qiskit's U gate uses):
+The U gate uses the OpenQASM 3 deffinition which differs by the global phase e^{iθ/2} from Qiskit's U gate:
 
 ```text
 U(θ, φ, λ) = e^{iθ/2} · | cos(θ/2)           −e^{iλ} sin(θ/2)     |
                         | e^{iφ} sin(θ/2)     e^{i(φ+λ)} cos(θ/2)  |
 ```
 
-It follows that U3(θ, φ, λ) = RZ(φ) · RY(θ) · RZ(λ). Because of these phases, the periods of the angles differ from gate to gate:
+It follows that U3(θ, φ, λ) = RZ(φ) · RY(θ) · RZ(λ). The periods of the angles differ from gate to gate:
 
 | Gate | θ  | φ  | λ  |
 | ---- | -- | -- | -- |
@@ -121,7 +117,7 @@ CP(λ, &q1, &q2);
 
 CRX, CRY and CRZ have period 4π in θ. CU1, CU2 and CU3 have the periods of U1, U2 and U3 in the table above. CP, the controlled phase gate described with the phase gate below, has period 2π in λ.
 
-`CU(θ, φ, λ, γ)` is the OpenQASM 3 `cu` gate from stdgates.inc. Its fourth angle γ adds a relative phase on the control qubit:
+`CU(θ, φ, λ, γ)` has the same definition as the OpenQASM 3 `cu` gate from stdgates.inc. Its fourth angle γ adds a relative phase on the control qubit:
 
 ```qasm
 gate cu(θ, φ, λ, γ) a, b { p(γ-θ/2) a; ctrl @ U(θ, φ, λ) a, b; }
@@ -196,11 +192,11 @@ barrier(&q1, &q2);
 barrier(&qs);
 ```
 
-A barrier cannot consume qubits, so its qubit arguments must be borrowed, either with `&` (as above) or as a reference you already hold, such as a `&[qbit]` slice parameter. With no arguments, `barrier()` applies to every qubit, like OpenQASM 3's `barrier;`. It returns `()`.
+A barrier cannot consume qubits, so its qubit arguments must be borrowed. With no arguments, `barrier()` applies to every qubit, like OpenQASM 3's `barrier;`. It returns `()`.
 
 ### Handling Parameterized Gates
 
-The angle arguments of parameterized gates can be of type param, angle32 or angle64, or be float literals.
+The angle arguments of parameterized gates can be of type param, angle32 or angle64, or it can be float literals.
 
 (i) angle32 and angle64 represent radians modulo 4π as floating point numbers in the [-2π, 2π) range, using 32 or 64 bits:
 
@@ -218,13 +214,18 @@ let x: f64 = 0.25;
 let q: qbit = U1(x as angle64, q);
 ```
 
-(iii) use the turns() prelude function to convert a fraction of a full turn, given as an f32 or f64, into an angle32 or angle64: turns(0.25) = π/2, turns(-0.25) = -π/2:
+(iii) use the turns() prelude function to convert a fraction of a full turn, given as an f32 or f64, into an angle32 or angle64: 
+
+```leaf
+turns(0.25) = π/2
+turns(-0.25) = -π/2:
+```
 
 ```leaf
 let q: qbit = U1(turns(0.25), q);
 ```
 
-(iv) use symbolic compile-time parameters:
+(iv) use symbolic compile-time parameters that get compiled to OpenQASM "input" parameters.
 
 ```leaf
 let theta: param = Param("theta");
