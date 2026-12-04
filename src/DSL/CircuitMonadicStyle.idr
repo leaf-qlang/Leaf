@@ -169,6 +169,7 @@ cx c t = SingleGate (CX c t)
 
 public export
 cy : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
+cy c t = SingleGate (CY c t)
 
 public export
 cz : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitType
