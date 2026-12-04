@@ -107,6 +107,7 @@ preludeSignature preludeName =
     "CX"    => Just (GateSignature 0 2)
     "CY"    => Just (GateSignature 0 2)
     "CZ"    => Just (GateSignature 0 2)
+    "CH"    => Just (GateSignature 0 2)
     "CS"    => Just (GateSignature 0 2)
     "CSDG"  => Just (GateSignature 0 2)
     "CT"    => Just (GateSignature 0 2)
@@ -123,6 +124,7 @@ preludeSignature preludeName =
     "RXX" => Just (GateSignature 1 2)
     "RYY" => Just (GateSignature 1 2)
     "RZZ" => Just (GateSignature 1 2)
+    "RZX" => Just (GateSignature 1 2)
     "ZZ"  => Just (GateSignature 1 2)
     -- 2 and 3 angle arguments, 2 qbit arguments
     "CU2" => Just (GateSignature 2 2)

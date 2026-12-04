@@ -129,6 +129,7 @@ CX(&q1, &q2);
 CNOT(&q1, &q2);
 CY(&q1, &q2);
 CZ(&q1, &q2);
+CH(&q1, &q2);
 CS(&q1, &q2);
 CSDG(&q1, &q2);
 CSX(&q1, &q2);
@@ -145,7 +146,7 @@ CU1(λ, &q1, &q2);
 CP(λ, &q1, &q2);
 ```
 
-CRX, CRY and CRZ have period 4π in θ. CU1, CU2 and CU3 have the periods of U1, U2 and U3 in the table above. CP, the controlled phase gate described with the phase gate below, has period 2π in λ.
+CRX, CRY and CRZ have period 4π in θ. CU1, CU2 and CU3 have the periods of U1, U2 and U3 in the table above. CP, the controlled phase gate described above, has period 2π in λ.
 
 `CU(θ, φ, λ, γ)` Leaf gate compiles to the OpenQASM 3 `cu` gate from stdgates.inc. Its fourth angle γ adds a relative phase on the control qubit as shown in its OpenQASM definition:
 
@@ -164,7 +165,10 @@ SWAP(&q1, &q2);
 RXX(θ, &q1, &q2);
 RYY(θ, &q1, &q2);
 RZZ(θ, &q1, &q2);
+RZX(θ, &q1, &q2);
 ```
+
+RXX, RYY and RZZ treat their two qubits alike. RZX does not: RZX(θ) = exp(−iθ/2 · Z⊗X), so Z acts on the first qubit and X on the second.
 
 ### Three-Qubit Gates
 

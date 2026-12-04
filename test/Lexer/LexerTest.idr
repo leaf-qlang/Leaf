@@ -647,9 +647,9 @@ runLexerTests = runTests $ Test.do
           , "max", "min", "round", "sin", "sqrt", "tan"
           , "I", "X", "Y", "Z", "H", "S", "SDG", "T", "TDG"
           , "SX", "SXDG", "RX", "RY", "RZ", "U", "U1", "U2", "U3"
-          , "CNOT", "CX", "CY", "CZ", "CS", "CSDG", "CT", "CTDG"
+          , "CNOT", "CX", "CY", "CZ", "CH", "CS", "CSDG", "CT", "CTDG"
           , "CSX", "CSXDG", "CRX", "CRY", "CRZ", "CU", "CU1", "CU2"
-          , "CU3", "SWAP", "RXX", "RYY", "RZZ", "CCX", "CSWAP"
+          , "CU3", "SWAP", "RXX", "RYY", "RZZ", "RZX", "CCX", "CSWAP"
           , "GPI", "GPI2", "MS", "ZZ", "GPHASE", "P", "CP"
           ]
      in lexTokenValues (spaceSeparated names) `shouldBe` Right (identTokens names)
