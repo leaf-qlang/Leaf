@@ -492,7 +492,7 @@ failing "Can't find an implementation for IsSucc"
   builderEmptyControls : Circuit [] 2 2 UnitType
   builderEmptyControls = DSL.CircuitMonadicStyle.ctrl [] [] (X 1)
 
--- Single-wire helpers, including the rotations and the U family, append the gate
+-- Single-wire helpers, including the rotations, the U family and the phase gate, append the gate
 -- their name gives, on the wire and with the angles they are passed.
 singleWireHelpersBuildTheirGate :
   the (List (Circuit [] 2 2 UnitType)) [ the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.y 0)
@@ -508,6 +508,7 @@ singleWireHelpersBuildTheirGate :
   , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.u1 (MkRadians 0.25) 0)
   , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.u2 (MkRadians 0.25) (MkRadians 0.5) 0)
   , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.u3 (MkRadians 0.25) (MkRadians 0.5) (MkRadians 0.75) 0)
+  , the (Circuit [] 2 2 UnitType) (DSL.CircuitMonadicStyle.p (MkRadians 0.25) 0)
   ]
   = [ SingleGate (Y 0)
   , SingleGate (Z 0)
@@ -522,6 +523,7 @@ singleWireHelpersBuildTheirGate :
   , SingleGate (U1 (MkRadians 0.25) 0)
   , SingleGate (U2 (MkRadians 0.25) (MkRadians 0.5) 0)
   , SingleGate (U3 (MkRadians 0.25) (MkRadians 0.5) (MkRadians 0.75) 0)
+  , SingleGate (P (MkRadians 0.25) 0)
   ]
 singleWireHelpersBuildTheirGate = Refl
 

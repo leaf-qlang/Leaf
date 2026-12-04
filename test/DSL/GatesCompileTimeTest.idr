@@ -550,6 +550,10 @@ wiresOfFredkinListControlThenTargets c a b = Refl
 wiresOfGlobalPhaseIsEmpty : {n : Nat} -> (theta : Radians) -> wiresUnitary (GPHASE {n} theta) = (0 ** [])
 wiresOfGlobalPhaseIsEmpty theta = Refl
 
+-- A phase gate uses only its target wire, although it is a controlled global phase.
+wiresOfPhaseGateIsItsWire : {n : Nat} -> (lambda : Radians) -> (q : Fin n) -> wiresUnitary (P lambda q) = (1 ** [q])
+wiresOfPhaseGateIsItsWire lambda q = Refl
+
 -- Accepts a global phase in a register with no wires.
 globalPhaseInEmptyRegister : UnitaryGate 0
 globalPhaseInEmptyRegister = GPHASE testAngle

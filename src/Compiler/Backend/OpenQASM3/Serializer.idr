@@ -85,7 +85,7 @@ unitaryToCore (RZ th q) = MkCoreGate [] "rz" [th] [q]
 
 -- U-family (you can map these to stdgates.inc semantics or keep as user gates)
 
-unitaryToCore (U th ph la q) =
+unitaryToCore (U th ph la q) 
   MkCoreGate [] "U" [th, ph, la] [q]
 
 unitaryToCore (U1 la q) =
@@ -97,11 +97,15 @@ unitaryToCore (U2 ph la q) =
 unitaryToCore (U3 th ph la q) =
   MkCoreGate [] "u3" [th, ph, la] [q]
 
--- Global phase: no qubit operands. Under Controlled it becomes
--- ctrl @ gphase(θ) on the control qbits.
+-- Global phase: no qubit operands
 
 unitaryToCore (GPHASE th) =
   MkCoreGate [] "gphase" [th] []
+
+-- P (phase) gate is equivalent to controlled GPHASE(λ)
+
+unitaryToCore (P la q) =
+  MkCoreGate [] "p" [la] [q]
 
 -- 2-qbit gates
 

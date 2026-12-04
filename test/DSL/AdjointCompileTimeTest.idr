@@ -73,6 +73,11 @@ adjointOfGlobalPhaseNegatesAngle : {n : Nat} -> (theta : Radians) ->
   adjointUnitary (GPHASE {n} theta) = GPHASE (-theta)
 adjointOfGlobalPhaseNegatesAngle theta = Refl
 
+-- A phase gate negates its angle and keeps its wire.
+adjointOfPhaseGateNegatesAngle : {n : Nat} -> (lambda : Radians) -> (q : Fin n) ->
+  adjointUnitary (P lambda q) = P (-lambda) q
+adjointOfPhaseGateNegatesAngle lambda q = Refl
+
 -- A controlled global phase keeps its controls and negates the angle.
 adjointOfControlledGlobalPhaseKeepsControls :
   adjointUnitary (the (UnitaryGate 1) (Controlled [0] [One] (GPHASE (MkRadians 0.25))))

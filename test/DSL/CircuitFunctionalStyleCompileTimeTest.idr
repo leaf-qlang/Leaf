@@ -150,7 +150,7 @@ failing "Can't find an implementation for IsSucc"
   circuitHelperEmptyControls : Circuit [] 2 2 UnitType
   circuitHelperEmptyControls = DSL.CircuitFunctionalStyle.ctrl [] [] (X 1) EmptyCircuit
 
--- Single-wire helpers, including the rotations and the U family, append the gate
+-- Single-wire helpers, including the rotations, the U family and the phase gate, append the gate
 -- their name gives, on the wire and with the angles they are passed.
 singleWireHelpersAppendTheirGate : (circuit : Circuit [] 2 2 UnitType) ->
   the (List (Circuit [] 2 2 UnitType)) [ DSL.CircuitFunctionalStyle.y 0 circuit
@@ -166,6 +166,7 @@ singleWireHelpersAppendTheirGate : (circuit : Circuit [] 2 2 UnitType) ->
   , DSL.CircuitFunctionalStyle.u1 (MkRadians 0.25) 0 circuit
   , DSL.CircuitFunctionalStyle.u2 (MkRadians 0.25) (MkRadians 0.5) 0 circuit
   , DSL.CircuitFunctionalStyle.u3 (MkRadians 0.25) (MkRadians 0.5) (MkRadians 0.75) 0 circuit
+  , DSL.CircuitFunctionalStyle.p (MkRadians 0.25) 0 circuit
   ]
   = [ Sequence circuit (SingleGate (Y 0))
   , Sequence circuit (SingleGate (Z 0))
@@ -180,6 +181,7 @@ singleWireHelpersAppendTheirGate : (circuit : Circuit [] 2 2 UnitType) ->
   , Sequence circuit (SingleGate (U1 (MkRadians 0.25) 0))
   , Sequence circuit (SingleGate (U2 (MkRadians 0.25) (MkRadians 0.5) 0))
   , Sequence circuit (SingleGate (U3 (MkRadians 0.25) (MkRadians 0.5) (MkRadians 0.75) 0))
+  , Sequence circuit (SingleGate (P (MkRadians 0.25) 0))
   ]
 singleWireHelpersAppendTheirGate circuit = Refl
 

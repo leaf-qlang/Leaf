@@ -199,6 +199,17 @@ gphase : {0 ctx : ClassicalContext} ->
          Circuit ctx inputWidth outputWidth UnitType
 gphase angle circ = Sequence circ (SingleGate (GPHASE angle))
 
+-- Phase gate: a global phase controlled by q.
+public export
+p : {0 ctx : ClassicalContext} ->
+    {0 inputWidth : Nat} ->
+    {0 outputWidth : Nat} ->
+    Radians ->
+    (q : Fin outputWidth) ->
+    Circuit ctx inputWidth outputWidth UnitType ->
+    Circuit ctx inputWidth outputWidth UnitType
+p lambda q circ = Sequence circ (SingleGate (P lambda q))
+
 
 -- Additional operations
 

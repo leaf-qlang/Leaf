@@ -95,6 +95,7 @@ preludeSignature preludeName =
     "RY"   => Just (GateSignature 1 1)
     "RZ"   => Just (GateSignature 1 1)
     "U1"   => Just (GateSignature 1 1)
+    "P"    => Just (GateSignature 1 1)
     "GPI"  => Just (GateSignature 1 1)
     "GPI2" => Just (GateSignature 1 1)
     -- 2 and 3 angle arguments, 1 qbit argument

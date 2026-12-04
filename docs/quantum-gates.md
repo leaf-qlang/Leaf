@@ -163,6 +163,12 @@ ZZ(θ, &q1, &q2);
 
 ```leaf
 GPHASE(λ);
+```
+
+The phase `P(λ)` gate is the controlled version of GPHASE, as defined by the OpenQASM 3 stdgates.inc library. It multiplies the |1⟩ component of its qubit by e^{iλ}, and λ is 2π-periodic. These two forms are equivalent:
+
+```leaf
+P(λ, &q);
 
 ctrl(&q) {
   GPHASE(λ);

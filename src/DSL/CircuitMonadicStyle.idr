@@ -125,6 +125,11 @@ public export
 gphase : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> Circuit ctx n n UnitType
 gphase angle = SingleGate (GPHASE angle)
 
+-- Phase gate: a global phase controlled by q.
+public export
+p : {0 ctx : ClassicalContext} -> {0 n : Nat} -> Radians -> (q : Fin n) -> Circuit ctx n n UnitType
+p lambda q = SingleGate (P lambda q)
+
 public export
 measure : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ctx n n BitType
 measure q = Measure q

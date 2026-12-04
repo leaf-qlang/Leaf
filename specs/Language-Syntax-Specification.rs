@@ -613,7 +613,7 @@ CX(&q0, &q1);
 // (14) Prelude quantum gates, CAN be shadowed by a local declaration
 //////////////////////////////////////////////////////////////////////
 
-I, X, Y, Z, H, S, SDG, T, TDG, SX, SXDG, RX, RY, RZ, U, U1, U2, U3, CNOT, CX, CY, CZ, CS, CSDG, CT, CTDG, CSX, CSXDG, CRX, CRY, CRZ, CU, CU1, CU2, CU3, SWAP, RXX, RYY, RZZ, CCX, CSWAP, GPI, GPI2, MS, ZZ, GPHASE
+I, X, Y, Z, H, S, SDG, T, TDG, SX, SXDG, RX, RY, RZ, U, U1, U2, U3, CNOT, CX, CY, CZ, CS, CSDG, CT, CTDG, CSX, CSXDG, CRX, CRY, CRZ, CU, CU1, CU2, CU3, SWAP, RXX, RYY, RZZ, CCX, CSWAP, GPI, GPI2, MS, ZZ, GPHASE, P
 
 // Handling parameterized gates in general: the angle input arguments can be of type param, angle32 or angle64, or be float literals
 
@@ -707,6 +707,11 @@ GPHASE(1.0);
 ctrl(&q) {
   GPHASE(1.0);
 }
+
+// P(theta) is the controlled version of GPHASE, as OpenQASM 3's p gate: it multiplies the
+// |1⟩ component of its qubit by exp(i * theta), so P(1.0, &q) does the same as the ctrl block above
+let q: qbit = P(1.0, q);
+P(1.0, &q);
 
 // Parameterized gates rotation angle arguments can be of type param, angle32 or angle64, or be float literals.
 
