@@ -9,7 +9,10 @@ depends = leaf,
           parser
 
 modules = TestFramework,
-          Backend.OpenQasm3SerializerTest,
+          Backend.Helper,
+          Backend.OpenQasm3CircuitProgramTest,
+          Backend.OpenQasm3UnitaryGateSerializerTest,
+          Backend.OpenQasm3SingleGateProgramTest,
           DSL.AdjointCompileTimeTest,
           DSL.CircuitCompileTimeTest,
           DSL.CircuitFunctionalStyleCompileTimeTest,
