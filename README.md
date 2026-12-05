@@ -69,11 +69,11 @@ general fn main() -> bit {
 | Type Checker & Typed AST      | In progress |
 | Quantum Lambda Calculus IR    | Planned     |
 | Lambda Calculus Code Generator| Planned     |
-| Idris2 DSL                    | Protoype    |
+| Idris2 DSL                    | In progress |
 | Idris DSL Lowering Pass       | Planned     |
-| OpenQASM 3 Serializer         | Protoype    |
-| Alpha release                 | Fall 2026   |
+| OpenQASM 3 Serializer         | In progress |
 | Lean Interface                | Planned     |
+| Alpha release                 | Feb 2027    |
 
 ## Todo
 

@@ -8,15 +8,11 @@ import Backend.OpenQasm3UnitaryGateSerializerTest
 import Backend.OpenQasm3SingleGateProgramTest
 import DSL.AdjointCompileTimeTest
 import DSL.CircuitCompileTimeTest
-import DSL.CircuitFunctionalStyleCompileTimeTest
 import DSL.CircuitInverseSupportCompileTimeTest
-import DSL.CircuitMonadicStyleCompileTimeTest
 import DSL.ClassicalCompileTimeTest
 import DSL.ControlCompileTimeTest
 import DSL.GatesCompileTimeTest
-import DSL.RadiansCompileTimeTest
-import DSL.RadiansTest
-import DSL.ReduceModulo4PiTest
+import DSL.MonadicCircuitBuilderCompileTimeTest
 import Examples.CompileCodeExamples
 import Examples.CompileCodeExamplesTest
 import Desugarer.DesugaringTest
@@ -45,8 +41,6 @@ suites =
   , ("Backend.OpenQasm3UnitaryGateSerializerTest", runOpenQasm3UnitaryGateSerializerTests)
   , ("Backend.OpenQasm3SingleGateProgramTest", runOpenQasm3SingleGateProgramTests)
   , ("Backend.OpenQasm3CircuitProgramTest", runOpenQasm3CircuitProgramTests)
-  , ("DSL.ReduceModulo4PiTest", runReduceModulo4PiTests)
-  , ("DSL.RadiansTest", runRadiansTests)
   , ("Parser.ExpressionParseTest", runExpressionParseTests)
   , ("Utils.ASTDebugPrinterTest", runASTDebugPrinterTests)
   , ("Utils.ASTPrettyPrinterTest", runASTPrettyPrinterTests)

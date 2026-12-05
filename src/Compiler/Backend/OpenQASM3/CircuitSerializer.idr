@@ -144,8 +144,9 @@ copyBitVariablesIntoNewArray bitVariables variables =
 -- qubits. Returns the register qubits of the output wires and the variable that
 -- holds the circuit's result.
 serializeCircuit :
+  Int4PiAngle angle =>
   (qubitRegisterName : String) ->
-  Circuit ctx n m t ->
+  Circuit angle ctx n m t ->
   (wireQubits : Vect n RegisterQubit) ->
   OpenQasmVariablesInScope ctx ->
   State CircuitSerializationState (Vect m RegisterQubit, OpenQasmVariableFor t)
@@ -253,10 +254,11 @@ assembleOpenQasm3Program qubitRegisterName t finalState result =
 -- with n qubits.
 public export
 circuitToOpenQasm3 :
+  Int4PiAngle angle =>
   {n : Nat} ->
   {t : ClassicalType} ->
   (qubitRegisterName : String) ->
-  Circuit [] n m t ->
+  Circuit angle [] n m t ->
   String
 circuitToOpenQasm3 {n} {t} qubitRegisterName circuit =
   let

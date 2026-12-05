@@ -17,10 +17,15 @@ let plusAlias : qstate = 1/sqrt(2) * (zero + one);
 let oneAlias  : qstate = 1/sqrt(2) * (plus - minus);
 ```
 
-(2) Angle types: 32-bit or 64-bit floating-point values representing radians modulo 4π, in the range [-2π, 2π)
+(2) Angle types
+
 ```leaf
 angle32, angle64
 ```
+
+Leaf stores angles as signed fixed-point values. An `angle32` uses 32 bits and an `angle64` uses 64 bits.
+At width $w$, each step is $4\pi/2^w$ radians and the represented angles lie in $[-2\pi, 2\pi)$.
+Converting a floating-point value in radians to an angle reduces it modulo $4\pi$ and rounds it to the nearest step.
 
 (3) Param type:
 ```leaf

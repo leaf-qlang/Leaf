@@ -173,7 +173,8 @@ abs(), exp(), ceil(), floor(), ln(), log2(), log10(), max(), min(), round(), sqr
 Param()
 // phase() is a complex-valued helper function part of prelude needed for quantum states specification: phase(1.23) = exp(i * 1.23)
 phase()
-// turns() part of prelude translates floating point numbers representing fractions of 2π into angle types, so turns(0.25) = π/2, turns(0.5) = π, turns(1.0) = 2π, etc. The angle has the width of the float it is made from: turns() applied to an f32 gives an angle32 and applied to an f64 gives an angle64.
+// turns() converts a fraction of 2π to an angle. An f32 gives an angle32 and an f64 gives an angle64.
+// turns(0.25) gives π/2 and turns(0.5) gives π. One full turn, turns(1.0), is stored as -2π.
 turns()
 
 //////////////////////////////////////////////////////////////
@@ -190,7 +191,9 @@ turns()
 bit, qbit, qstate
 
 // additional quantum types:
-// - angle type is similar to OpenQasm3's angle type, but represents values modulo 4π, in the range [-2π, 2π), using 32 or 64 bits
+// - angle32 and angle64 store radians modulo 4π in signed fixed-point form. At width w (32 or 64),
+//   the stored integer r represents r × 4π/2^w radians in [-2π, 2π).
+//   Converting a floating-point value in radians reduces it modulo 4π and rounds it to the nearest step.
 // - symbolic compile-time parameters param type is similar to Qiskit's Parameter type
 angle32, angle64, param
 
@@ -623,8 +626,8 @@ let q: qbit = U1(0.25, q);
 let x: f64 = 0.25;
 let q: qbit = U1(x as angle64, q);
 
-// (ii) angle32 and angle64 represent radians modulo 4π as floating point numbers in the range [-2π, 2π), using 32 or 64 bits
-let angle: angle64 = 3.141592653589793;
+// (ii) a float literal assigned to an angle is reduced modulo 4π and rounded to the nearest step of that type
+let angle: angle64 = 1.07;
 let q: qbit = U1(angle, q);
 
 // (iii) angle32 and angle64 can be specified using the turns() prelude function to convert floating point numbers to angles: turns(0.25) = π/2
@@ -718,8 +721,8 @@ CP(1.0, &q0, &q1);
 
 // Parameterized gates rotation angle arguments can be of type param, angle32 or angle64, or be float literals.
 
-// angle32 and angle64 represent radians modulo 4π as floating point numbers in the range [-2π, 2π), using 32 or 64 bits
-let angle: angle64 = 3.141592653589793;
+// This literal is less than half an angle32 step (4π/2^32 radians per step), so it rounds to zero.
+let angle: angle32 = 1.0e-12;
 let q: qbit = U1(angle, q);
 
 // use the turns() prelude function to convert a fraction of a full turn, given as an f32 or f64, into an angle32 or angle64: turns(0.25) = π/2

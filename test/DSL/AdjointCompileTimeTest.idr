@@ -14,6 +14,7 @@ module DSL.AdjointCompileTimeTest
 import Data.Fin
 import Data.Vect
 import DSL.Adjoint
+import DSL.Angle
 import DSL.Core
 import DSL.Gates
 
@@ -50,69 +51,98 @@ adjointOfAdjointOfSIsS : {n : Nat} -> (q : Fin n) ->
   adjointUnitary (adjointUnitary (S q)) = S q
 adjointOfAdjointOfSIsS q = Refl
 
--- Single-wire rotations negate their angle, for any angle and wire. The angle
--- stays symbolic, so no floating-point arithmetic runs during type checking.
-adjointOfRotationsNegateAngle : {n : Nat} -> (theta : Radians) -> (q : Fin n) ->
-  ( adjointUnitary (RX theta q) = RX (-theta) q
-  , adjointUnitary (RY theta q) = RY (-theta) q
-  , adjointUnitary (RZ theta q) = RZ (-theta) q
+-- Single-wire rotations negate their angle, for any angle type, angle and
+-- wire. The angle and its type stay symbolic.
+adjointOfRotationsNegateAngle : Int4PiAngle angle => {n : Nat} -> (theta : angle) -> (q : Fin n) ->
+  ( adjointUnitary (RX theta q) = RX (negateAngle theta) q
+  , adjointUnitary (RY theta q) = RY (negateAngle theta) q
+  , adjointUnitary (RZ theta q) = RZ (negateAngle theta) q
   )
 adjointOfRotationsNegateAngle theta q = (Refl, Refl, Refl)
 
--- Concrete rotation adjoints evaluate the angle arithmetic and its bounds
--- check during type checking.
+-- Concrete rotation adjoints evaluate the integer arithmetic of the angle
+-- during type checking, for both angle widths.
 adjointOfLiteralRotationsReduces :
-  ( adjointUnitary (RX {n = 1} (MkRadians 0.25) 0) = RX (MkRadians (-0.25)) 0
-  , adjointUnitary (RY {n = 1} (MkRadians 0.25) 0) = RY (MkRadians (-0.25)) 0
-  , adjointUnitary (RZ {n = 1} (MkRadians 0.25) 0) = RZ (MkRadians (-0.25)) 0
+  ( adjointUnitary (RX {n = 1} (MkAngle32 1) 0) = RX (MkAngle32 (-1)) 0
+  , adjointUnitary (RY {n = 1} (MkAngle32 1) 0) = RY (MkAngle32 (-1)) 0
+  , adjointUnitary (RZ {n = 1} (MkAngle32 1) 0) = RZ (MkAngle32 (-1)) 0
+  , adjointUnitary (RX {n = 1} (MkAngle64 1) 0) = RX (MkAngle64 (-1)) 0
   )
-adjointOfLiteralRotationsReduces = (Refl, Refl, Refl)
+adjointOfLiteralRotationsReduces = (Refl, Refl, Refl, Refl)
+
+-- -2π, the lowest angle of each width, is 2π modulo 4π, so negating it wraps
+-- around to -2π.
+adjointOfRotationByMinusTwoPiWrapsAround :
+  ( adjointUnitary (RX {n = 1} (MkAngle32 (-2147483648)) 0) = RX (MkAngle32 (-2147483648)) 0
+  , adjointUnitary (RX {n = 1} (MkAngle64 (-9223372036854775808)) 0)
+      = RX (MkAngle64 (-9223372036854775808)) 0
+  )
+adjointOfRotationByMinusTwoPiWrapsAround = (Refl, Refl)
 
 -- A global phase negates its angle, for any angle and register width.
-adjointOfGlobalPhaseNegatesAngle : {n : Nat} -> (theta : Radians) ->
-  adjointUnitary (GPHASE {n} theta) = GPHASE (-theta)
+adjointOfGlobalPhaseNegatesAngle : Int4PiAngle angle => {n : Nat} -> (theta : angle) ->
+  adjointUnitary (GPHASE {n} theta) = GPHASE (negateAngle theta)
 adjointOfGlobalPhaseNegatesAngle theta = Refl
 
 -- A phase gate negates its angle and keeps its wire.
-adjointOfPhaseGateNegatesAngle : {n : Nat} -> (lambda : Radians) -> (q : Fin n) ->
-  adjointUnitary (P lambda q) = P (-lambda) q
+adjointOfPhaseGateNegatesAngle : Int4PiAngle angle => {n : Nat} -> (lambda : angle) -> (q : Fin n) ->
+  adjointUnitary (P lambda q) = P (negateAngle lambda) q
 adjointOfPhaseGateNegatesAngle lambda q = Refl
 
 -- A controlled global phase keeps its controls and negates the angle.
 adjointOfControlledGlobalPhaseKeepsControls :
-  adjointUnitary (the (UnitaryGate 1) (Controlled [0] [One] (GPHASE (MkRadians 0.25))))
-    = Controlled [0] [One] (GPHASE (MkRadians (-0.25)))
+  adjointUnitary (the (UnitaryGate Angle32 1) (Controlled [0] [One] (GPHASE (MkAngle32 1))))
+    = Controlled [0] [One] (GPHASE (MkAngle32 (-1)))
 adjointOfControlledGlobalPhaseKeepsControls = Refl
 
--- OpenQASM's U2 is U3 with first angle π/2. Both representations have the same adjoint.
-adjointOfU2MatchesU3 : {n : Nat} -> (phi, lambda : Radians) -> (q : Fin n) ->
-  adjointUnitary (U2 phi lambda q) = adjointUnitary (U3 (MkRadians (DSL.AngleConstants.onePi / 2)) phi lambda q)
-adjointOfU2MatchesU3 phi lambda q = Refl
+-- U and U3 negate their angles and swap φ with λ, for any angle type.
+adjointOfUAndU3NegateAnglesAndSwapPhiWithLambda :
+  Int4PiAngle angle => {n : Nat} -> (theta, phi, lambda : angle) -> (q : Fin n) ->
+  ( adjointUnitary (U theta phi lambda q) = U (negateAngle theta) (negateAngle lambda) (negateAngle phi) q
+  , adjointUnitary (U3 theta phi lambda q) = U3 (negateAngle theta) (negateAngle lambda) (negateAngle phi) q
+  )
+adjointOfUAndU3NegateAnglesAndSwapPhiWithLambda theta phi lambda q = (Refl, Refl)
+
+-- OpenQASM's U2 is U3 with first angle π/2, whose raw value is 2^29 for a 32-bit
+-- angle and 2^61 for a 64-bit angle. Both representations have the same adjoint.
+adjointOfU2MatchesU3For32BitAngles : {n : Nat} -> (phi, lambda : Angle32) -> (q : Fin n) ->
+  adjointUnitary (U2 phi lambda q) = adjointUnitary (U3 (MkAngle32 536870912) phi lambda q)
+adjointOfU2MatchesU3For32BitAngles phi lambda q = Refl
+
+adjointOfU2MatchesU3For64BitAngles : {n : Nat} -> (phi, lambda : Angle64) -> (q : Fin n) ->
+  adjointUnitary (U2 phi lambda q) = adjointUnitary (U3 (MkAngle64 2305843009213693952) phi lambda q)
+adjointOfU2MatchesU3For64BitAngles phi lambda q = Refl
 
 -- The controlled form retains both wires and the U3 phase convention.
-adjointOfCU2MatchesCU3 : {n : Nat} -> (phi, lambda : Radians) -> (c, t : Fin n) ->
+adjointOfCU2MatchesCU3For32BitAngles : {n : Nat} -> (phi, lambda : Angle32) -> (c, t : Fin n) ->
   {auto 0 neq : Not (c = t)} ->
-  adjointUnitary (CU2 phi lambda c t) = adjointUnitary (CU3 (MkRadians (DSL.AngleConstants.onePi / 2)) phi lambda c t)
-adjointOfCU2MatchesCU3 phi lambda c t = Refl
+  adjointUnitary (CU2 phi lambda c t) = adjointUnitary (CU3 (MkAngle32 536870912) phi lambda c t)
+adjointOfCU2MatchesCU3For32BitAngles phi lambda c t = Refl
 
--- The input phase 1e-16 survives the first adjoint for both gate forms.
-smallU2PhaseIsPreserved :
-  ( adjointUnitary (U2 {n = 1} (MkRadians 1.0e-16) (MkRadians 0.0) 0) =
-    U3 (MkRadians (Prelude.negate (DSL.AngleConstants.onePi / 2))) (MkRadians 0.0) (MkRadians (-1.0e-16)) 0
-  , adjointUnitary (CU2 {n = 2} (MkRadians 1.0e-16) (MkRadians 0.0) 0 1) =
-    CU3 (MkRadians (Prelude.negate (DSL.AngleConstants.onePi / 2))) (MkRadians 0.0) (MkRadians (-1.0e-16)) 0 1 )
-smallU2PhaseIsPreserved = (Refl, Refl)
+adjointOfCU2MatchesCU3For64BitAngles : {n : Nat} -> (phi, lambda : Angle64) -> (c, t : Fin n) ->
+  {auto 0 neq : Not (c = t)} ->
+  adjointUnitary (CU2 phi lambda c t) = adjointUnitary (CU3 (MkAngle64 2305843009213693952) phi lambda c t)
+adjointOfCU2MatchesCU3For64BitAngles phi lambda c t = Refl
+
+-- CU3 negates its angles and swaps φ with λ, keeping both wires.
+adjointOfCU3NegatesAnglesAndSwapsPhiWithLambda :
+  Int4PiAngle angle => {n : Nat} -> (theta, phi, lambda : angle) -> (c, t : Fin n) ->
+  {auto 0 neq : Not (c = t)} ->
+  adjointUnitary (CU3 theta phi lambda c t) = CU3 (negateAngle theta) (negateAngle lambda) (negateAngle phi) c t
+adjointOfCU3NegatesAnglesAndSwapsPhiWithLambda theta phi lambda c t = Refl
 
 -- CU negates all four angles and swaps φ with λ, keeping both wires.
-adjointOfCUNegatesAnglesAndSwapsPhiWithLambda : {n : Nat} -> (theta, phi, lambda, gamma : Radians) -> (c, t : Fin n) ->
+adjointOfCUNegatesAnglesAndSwapsPhiWithLambda :
+  Int4PiAngle angle => {n : Nat} -> (theta, phi, lambda, gamma : angle) -> (c, t : Fin n) ->
   {auto 0 neq : Not (c = t)} ->
-  adjointUnitary (CU theta phi lambda gamma c t) = CU (-theta) (-lambda) (-phi) (-gamma) c t
+  adjointUnitary (CU theta phi lambda gamma c t)
+    = CU (negateAngle theta) (negateAngle lambda) (negateAngle phi) (negateAngle gamma) c t
 adjointOfCUNegatesAnglesAndSwapsPhiWithLambda theta phi lambda gamma c t = Refl
 
 -- A controlled phase gate negates its angle and keeps both wires.
-adjointOfControlledPhaseGateNegatesAngle : {n : Nat} -> (lambda : Radians) -> (c, t : Fin n) ->
+adjointOfControlledPhaseGateNegatesAngle : Int4PiAngle angle => {n : Nat} -> (lambda : angle) -> (c, t : Fin n) ->
   {auto 0 neq : Not (c = t)} ->
-  adjointUnitary (CP lambda c t) = CP (-lambda) c t
+  adjointUnitary (CP lambda c t) = CP (negateAngle lambda) c t
 adjointOfControlledPhaseGateNegatesAngle lambda c t = Refl
 
 -- Self-adjoint two-wire gates keep their operands in order.
@@ -134,10 +164,10 @@ adjointOfControlledPhaseGatesSwapsDaggeredVersions : {n : Nat} -> (c, t : Fin n)
 adjointOfControlledPhaseGatesSwapsDaggeredVersions c t = (Refl, Refl, Refl)
 
 -- Two-wire rotations negate their angle and keep their operands.
-adjointOfTwoWireRotationsNegateAngle : {n : Nat} -> (theta : Radians) ->
+adjointOfTwoWireRotationsNegateAngle : Int4PiAngle angle => {n : Nat} -> (theta : angle) ->
   (c, t : Fin n) -> {auto 0 neq : Not (c = t)} ->
-  ( adjointUnitary (CRZ theta c t) = CRZ (-theta) c t
-  , adjointUnitary (RZZ theta c t) = RZZ (-theta) c t
+  ( adjointUnitary (CRZ theta c t) = CRZ (negateAngle theta) c t
+  , adjointUnitary (RZZ theta c t) = RZZ (negateAngle theta) c t
   )
 adjointOfTwoWireRotationsNegateAngle theta c t = (Refl, Refl)
 
@@ -151,18 +181,18 @@ adjointOfThreeWirePrimitives = (Refl, Refl)
 -- The adjoint of a Controlled gate keeps its controls and takes the adjoint of
 -- the inner gate.
 adjointOfControlledGateKeepsControls :
-  adjointUnitary (the (UnitaryGate 2) (Controlled [0] [One] (S 1)))
+  adjointUnitary (the (UnitaryGate Angle32 2) (Controlled [0] [One] (S 1)))
     = Controlled [0] [One] (SDG 1)
 adjointOfControlledGateKeepsControls = Refl
 
 -- The adjoint reaches through nested controls to the innermost gate.
 adjointOfNestedControlledGateReachesInnermostGate :
-  adjointUnitary (the (UnitaryGate 3) (Controlled [0] [Zero] (Controlled [1] [One] (S 2))))
+  adjointUnitary (the (UnitaryGate Angle32 3) (Controlled [0] [Zero] (Controlled [1] [One] (S 2))))
     = Controlled [0] [Zero] (Controlled [1] [One] (SDG 2))
 adjointOfNestedControlledGateReachesInnermostGate = Refl
 
 -- Rejects an equation in which the adjoint drops an outer control.
 failing "Mismatch between"
   adjointOfControlledGateDropsControls :
-    adjointUnitary (the (UnitaryGate 2) (Controlled [0] [One] (S 1))) = SDG 1
+    adjointUnitary (the (UnitaryGate Angle32 2) (Controlled [0] [One] (S 1))) = SDG 1
   adjointOfControlledGateDropsControls = Refl

@@ -67,18 +67,15 @@ modules = Main,
           Compiler.Frontend.Validator.PostParseValidation,
           Core.Data,
           DSL.Adjoint,
-          DSL.AngleConstants,
+          DSL.Angle,
           DSL.Circuit,
-          DSL.CircuitFunctionalStyle,
           DSL.CircuitInverse,
-          DSL.CircuitMonadicStyle,
           DSL.Classical,
           DSL.Control,
           DSL.Core,
-          DSL.Examples.Deutsch1,
-          DSL.Examples.Deutsch2,
+          DSL.Examples.Deutsch,
           DSL.Gates,
-          DSL.ReduceModulo4Pi
+          DSL.MonadicCircuitBuilder
 
 main = Main
 executable = leaf

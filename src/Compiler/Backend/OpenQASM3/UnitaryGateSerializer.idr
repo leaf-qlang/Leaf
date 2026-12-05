@@ -4,7 +4,8 @@ import Data.Fin
 import Data.String
 import Data.Vect
 import Compiler.Backend.OpenQASM3.GateDefinitions
-import DSL.Core    -- Radians, QState, etc.
+import DSL.Angle   -- Int4PiAngle, etc.
+import DSL.Core    -- QState, etc.
 import DSL.Gates   -- UnitaryGate, etc.
 
 %default total
@@ -18,47 +19,104 @@ public export
 qasmQubit : (qubitRegisterName : String) -> (qubitIndex : Nat) -> String
 qasmQubit qubitRegisterName qubitIndex = "\{qubitRegisterName}[\{show qubitIndex}]"
 
-public export
-angleToStr : Radians -> String
-angleToStr = show
+--------------------------------------------------------------------------------
+-- Angles as OpenQASM angle values
+--
+-- The raw value r of a w-bit angle stands for r·π/2^(w-2), where 2^(w-2) is
+-- the raw value of π. So the angle is written as that multiple of π, in lowest
+-- terms and cast to the OpenQASM angle[w], such as angle[32](3*pi/4).
+--
+-- An OpenQASM angle[w] is unsigned, with steps of 2π/2^w = π/2^(w-1) that
+-- cover [0, 2π). So it holds every w-bit angle exactly once the angle is moved
+-- into [0, 2π), and also half of every such angle, such as the phase of U3. A
+-- target computes the multiple of π as a double and rounds it to the nearest
+-- step. That is exact for 32-bit angles, but a double has too few bits for
+-- every 64-bit one.
+--------------------------------------------------------------------------------
+
+-- numerator/denominator in lowest terms, for a denominator that is a power of
+-- 2: both are halved while the numerator is even.
+fractionInLowestTerms : (numerator, denominator : Integer) -> (Integer, Integer)
+fractionInLowestTerms numerator denominator =
+  if denominator > 1 && numerator `mod` 2 == 0
+    then fractionInLowestTerms (numerator `div` 2) (assert_smaller denominator (denominator `div` 2))
+    else (numerator, denominator)
+
+-- The angle[width] value numerator·π/denominator, for a denominator that is a
+-- power of 2, written as a multiple of π. An integer cannot be cast to an
+-- angle, so 0 is written as 0.0.
+openQasmAngleToStr : (width : Nat) -> (numerator, denominator : Integer) -> String
+openQasmAngleToStr width numerator denominator =
+  let multipleOfPi =
+        case fractionInLowestTerms numerator denominator of
+          (0, _)                  => "0.0"
+          (1, 1)                  => "pi"
+          (reducedNumerator, 1)   => "\{show reducedNumerator}*pi"
+          (1, reducedDenominator) => "pi/\{show reducedDenominator}"
+          (reducedNumerator, reducedDenominator) =>
+            "\{show reducedNumerator}*pi/\{show reducedDenominator}"
+  in "angle[\{show width}](\{multipleOfPi})"
 
 -- An angle of a gate, with the period after which the gate repeats.
 --
--- OpenQASM 3 gate parameters behave as angles, which a target may store modulo
--- 2π, while Leaf angles lie in [-2π, 2π). Shifting a 4π-periodic angle by 2π
+-- An OpenQASM angle lies in [0, 2π), while DSL angles lie in [-2π, 2π), so a
+-- negative angle is written moved up by 2π. Shifting a 4π-periodic angle by 2π
 -- flips the sign of its gate, and once the gate is controlled that sign is an
--- observable relative phase. So a negative 4π-periodic angle is written shifted
--- into [0, 2π), where a target keeps it as it is, and its statement is followed
--- by a ctrl @ gphase(pi) that restores the sign.
+-- observable relative phase. So the statement of a gate with a shifted
+-- 4π-periodic angle is followed by a ctrl @ gphase(pi) that restores the sign.
 public export
-data GateAngle
+data GateAngle angle
   = -- Shifting the angle by 2π leaves the gate unchanged.
-    TwoPiPeriodic Radians
+    TwoPiPeriodic angle
   | -- Shifting the angle by 2π flips the sign of the gate.
-    FourPiPeriodic Radians
+    FourPiPeriodic angle
 
--- An angle moved into [0, 2π), the range of an OpenQASM angle, and whether
--- moving it shifted it by 2π.
+-- The raw value of an angle moved into [0, 2π), and whether moving it shifted
+-- it by 2π.
 record AngleInOpenQasmRange where
   constructor MkAngleInOpenQasmRange
-  angleValue : Double
+  rawAngleInRange : Integer
   shiftedByTwoPi : Bool
 
--- A negative Leaf angle moves up by 2π. An angle so close below 0 that adding
--- 2π rounds to 2π is within rounding of 0, so it is written as 0, unshifted.
-angleInOpenQasmRange : Radians -> AngleInOpenQasmRange
-angleInOpenQasmRange (MkRadians angle) =
-  if angle >= 0 then MkAngleInOpenQasmRange angle False
-  else if angle + twoPi < twoPi then MkAngleInOpenQasmRange (angle + twoPi) True
-  else MkAngleInOpenQasmRange 0 False
+-- A negative angle moves up by 2π, which keeps its raw value exact. A target
+-- computes the written multiple of π, k*pi/d, as a double. k/d is the raw
+-- value over that of π, reduced by a power of 2, so it is the same double as
+-- the one computed here from the raw values. Only an angle wider than 53 bits
+-- can lie so close below 2π that this double is 2π, which the target stores as
+-- 0. Such an angle is within rounding of 0, so it is written as 0, shifted by
+-- 2π once more.
+angleInOpenQasmRange : Int4PiAngle angle => angle -> AngleInOpenQasmRange
+angleInOpenQasmRange theta =
+  let rawAngleOfPi : Integer
+      rawAngleOfPi = rawAngle (the angle piAngle)
+      shiftedByTwoPi = rawAngle theta < 0
+      rawAngleInRange : Integer
+      rawAngleInRange =
+        if shiftedByTwoPi then rawAngle theta + 2 * rawAngleOfPi else rawAngle theta
+      radiansComputedByTarget : Double
+      radiansComputedByTarget = cast rawAngleInRange / cast rawAngleOfPi * Prelude.pi
+  in if radiansComputedByTarget < 2 * Prelude.pi
+       then MkAngleInOpenQasmRange rawAngleInRange shiftedByTwoPi
+       else MkAngleInOpenQasmRange 0 (not shiftedByTwoPi)
 
-gateAngleToStr : GateAngle -> String
-gateAngleToStr (TwoPiPeriodic angle)  = angleToStr angle
-gateAngleToStr (FourPiPeriodic angle) = show (angleValue (angleInOpenQasmRange angle))
+-- An angle, moved into [0, 2π), as an OpenQASM angle value.
+public export
+angleToStr : Int4PiAngle angle => angle -> String
+angleToStr theta =
+  openQasmAngleToStr
+    (angleBitWidth {angle})
+    (rawAngleInRange (angleInOpenQasmRange theta))
+    (rawAngle (the angle piAngle))
 
-flipsGateSign : GateAngle -> Bool
+-- The angle of a gate angle. Both periods write it the same way; the period
+-- decides only whether moving the angle flips the sign of the gate.
+gateAngleValue : GateAngle angle -> angle
+gateAngleValue (TwoPiPeriodic theta)  = theta
+gateAngleValue (FourPiPeriodic theta) = theta
+
+flipsGateSign : Int4PiAngle angle => GateAngle angle -> Bool
 flipsGateSign (TwoPiPeriodic _)      = False
-flipsGateSign (FourPiPeriodic angle) = shiftedByTwoPi (angleInOpenQasmRange angle)
+flipsGateSign (FourPiPeriodic theta) = shiftedByTwoPi (angleInOpenQasmRange theta)
 
 --------------------------------------------------------------------------------
 -- OpenQasmGateCall: one OpenQASM 3 gate call, gname(params) on qubits under
@@ -76,23 +134,24 @@ flipsGateSign (FourPiPeriodic angle) = shiftedByTwoPi (angleInOpenQasmRange angl
 -- gname itself, such as the control of crx. A sign that shifted angles flip
 -- applies where these controls are |1>.
 --
--- additionalGlobalPhase: a phase in radians that the gate has on top of
--- gname(params), such as the phase of u3 when the gate is written with the
--- built-in U; Nothing for a gate that gname(params) states in full. Under
--- controls this phase is relative, so it is written as a gphase on the same
--- controls as the sign correction.
+-- additionalGlobalPhase: a phase that the gate has on top of gname(params),
+-- such as the phase of u3 when the gate is written with the built-in U, as the
+-- p of p·π/2^(w-1), with p in [0, 2^w) for a phase in [0, 2π), where w is the
+-- bit width of the angle type; Nothing for a gate that gname(params) states in
+-- full. Under controls this phase is relative, so it is written as a gphase on
+-- the same controls as the sign correction.
 --------------------------------------------------------------------------------
 
 public export
-record OpenQasmGateCall (n : Nat) where
+record OpenQasmGateCall (angle : Type) (n : Nat) where
   constructor MkOpenQasmGateCall
   ctrls                 : List QState
   gname                 : String
   gateDefinition        : Maybe String
   ownControlCount       : Nat
-  params                : List GateAngle
+  params                : List (GateAngle angle)
   qubits                : List (Fin n)
-  additionalGlobalPhase : Maybe Double
+  additionalGlobalPhase : Maybe Integer
 
 --------------------------------------------------------------------------------
 -- U2 and U3 under a Controlled wrapper
@@ -107,20 +166,23 @@ record OpenQasmGateCall (n : Nat) where
 --------------------------------------------------------------------------------
 
 -- U3(θ, φ, λ) as the built-in U(θ, φ, λ) with the phase -(θ+φ+λ)/2. U2(φ, λ)
--- is U3(π/2, φ, λ).
-u3AsBuiltInUWithPhase : (theta, phi, lambda : Radians) -> (qubit : Fin n) -> OpenQasmGateCall n
-u3AsBuiltInUWithPhase
-    theta@(MkRadians thetaValue) phi@(MkRadians phiValue) lambda@(MkRadians lambdaValue) qubit =
-  MkOpenQasmGateCall [] "U" Nothing 0
-    [TwoPiPeriodic theta, TwoPiPeriodic phi, TwoPiPeriodic lambda] [qubit]
-    (Just (negate (thetaValue + phiValue + lambdaValue) / 2))
+-- is U3(π/2, φ, λ). With r the sum of the raw values of the angles, the phase
+-- is -r·π/2^(w-1), exactly, and 2π is 2^w·π/2^(w-1), 4 times the raw value of
+-- π.
+u3AsBuiltInUWithPhase :
+  Int4PiAngle angle => (theta, phi, lambda : angle) -> (qubit : Fin n) -> OpenQasmGateCall angle n
+u3AsBuiltInUWithPhase theta phi lambda qubit =
+  let rawAngleSum = rawAngle theta + rawAngle phi + rawAngle lambda
+  in MkOpenQasmGateCall [] "U" Nothing 0
+       [TwoPiPeriodic theta, TwoPiPeriodic phi, TwoPiPeriodic lambda] [qubit]
+       (Just (negate rawAngleSum `mod` (4 * rawAngle (the angle piAngle))))
 
 --------------------------------------------------------------------------------
 -- Flatten UnitaryGate (including Controlled wrapper) into OpenQasmGateCall
 --------------------------------------------------------------------------------
 
 public export
-unitaryToOpenQasmGateCall : UnitaryGate n -> OpenQasmGateCall n
+unitaryToOpenQasmGateCall : Int4PiAngle angle => UnitaryGate angle n -> OpenQasmGateCall angle n
 
 -- 1-qubit (Clifford + T and friends)
 
@@ -271,9 +333,9 @@ unitaryToOpenQasmGateCall (CSWAP c a b {ab} {ca} {cb}) =
 unitaryToOpenQasmGateCall (Controlled {k} cs bs inner) =
   { ctrls $= (toList bs ++), qubits $= (toList cs ++) } (controlledGateToOpenQasmGateCall inner)
   where
-    controlledGateToOpenQasmGateCall : UnitaryGate n -> OpenQasmGateCall n
+    controlledGateToOpenQasmGateCall : UnitaryGate angle n -> OpenQasmGateCall angle n
     controlledGateToOpenQasmGateCall (U2 phi lambda q) =
-      u3AsBuiltInUWithPhase (MkRadians (onePi / 2)) phi lambda q
+      u3AsBuiltInUWithPhase halfPiAngle phi lambda q
     controlledGateToOpenQasmGateCall (U3 theta phi lambda q) =
       u3AsBuiltInUWithPhase theta phi lambda q
     controlledGateToOpenQasmGateCall gate = unitaryToOpenQasmGateCall gate
@@ -330,7 +392,8 @@ operandList operands = " \{joinBy ", " operands}"
 
 -- The statements of an OpenQasmGateCall, with each qubit written by qubitOperand.
 public export
-gateCallStatements : (qubitOperand : Fin n -> String) -> OpenQasmGateCall n -> List String
+gateCallStatements :
+  Int4PiAngle angle => (qubitOperand : Fin n -> String) -> OpenQasmGateCall angle n -> List String
 gateCallStatements qubitOperand
     (MkOpenQasmGateCall ctrls name _ ownControlCount params qubits additionalGlobalPhase) =
   let
@@ -345,7 +408,7 @@ gateCallStatements qubitOperand
     parameterList =
       case params of
         [] => ""
-        _  => "(\{joinBy ", " (map gateAngleToStr params)})"
+        _  => "(\{joinBy ", " (map (angleToStr . gateAngleValue) params)})"
 
     -- The gate's own controls, such as the control of crx, act on |1>.
     ownControlStates : List QState
@@ -368,11 +431,28 @@ gateCallStatements qubitOperand
         else []
 
     -- A phase of 0 changes nothing, so it is not written.
+    --
+    -- TODO: the phase is written as a multiple of π/2^(w-1), half a step of a
+    -- w-bit angle. When the raw angles of a 64-bit U2 or U3 add up to an odd
+    -- number, the fraction keeps the denominator 2^63, and its numerator can
+    -- reach 2^64 - 1. Both exceed the largest signed 64-bit integer, and
+    -- OpenQASM leaves the width of integer literals, and what happens when
+    -- they overflow, to the target. A target with 64-bit integers may reject
+    -- the program, or wrap both numbers, which negates the phase. For example,
+    -- a controlled U3 with the raw angles 1, 2^61 and 0 has the phase 7π/4,
+    -- written as 16140901064495857663*pi/9223372036854775808. For 32-bit
+    -- angles the numbers fit in 64 bits but not in 32. Writing such numbers
+    -- as float literals would give the target the same double, since it
+    -- computes the multiple of π as a double anyway.
     additionalGlobalPhaseStatement : List String
     additionalGlobalPhaseStatement =
       case additionalGlobalPhase of
-        Just phase => if phase /= 0 then [phaseOnAllControlsStatement (show phase)] else []
-        Nothing    => []
+        Just phase =>
+          if phase /= 0
+            then [ phaseOnAllControlsStatement
+                     (openQasmAngleToStr (angleBitWidth {angle}) phase (2 * rawAngle (the angle piAngle))) ]
+            else []
+        Nothing => []
 
     -- zipWith pairs each control state with the operand of its control qubit,
     -- the leading qubits, and drops the remaining operands.
@@ -392,22 +472,24 @@ gateCallStatements qubitOperand
 
 public export
 gateCallToOpenQasm3 :
+  Int4PiAngle angle =>
   {0 n : Nat} ->
   (qubitRegisterName : String) ->
-  OpenQasmGateCall n ->
+  OpenQasmGateCall angle n ->
   String
 gateCallToOpenQasm3 qubitRegisterName gate =
   joinBy "\n" (gateCallStatements (qasmQubit qubitRegisterName . finToNat) gate)
 
 --------------------------------------------------------------------------------
--- Public entry: UnitaryGate n -> OpenQASM 3 statements
+-- Public entry: UnitaryGate angle n -> OpenQASM 3 statements
 --------------------------------------------------------------------------------
 
 public export
 unitaryToOpenQasm3 :
+  Int4PiAngle angle =>
   {0 n : Nat} ->
   (qubitRegisterName : String) ->
-  UnitaryGate n ->
+  UnitaryGate angle n ->
   String
 unitaryToOpenQasm3 qubitRegisterName u =
   gateCallToOpenQasm3 qubitRegisterName (unitaryToOpenQasmGateCall u)

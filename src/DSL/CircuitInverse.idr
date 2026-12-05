@@ -13,7 +13,7 @@ import DSL.Gates
 ||| The circuit forms accepted by inv. In particular, Bind is outside this
 ||| fragment even if its first circuit only binds a unit value.
 public export
-data SupportsInverse : Circuit ctx n m UnitType -> Type where
+data SupportsInverse : Circuit angle ctx n m UnitType -> Type where
   InvertEmptyCircuit : SupportsInverse EmptyCircuit
   InvertSingleGate : SupportsInverse (SingleGate gate)
   InvertSequence : SupportsInverse first -> SupportsInverse second -> SupportsInverse (Sequence first second)
@@ -33,7 +33,7 @@ componentInversesExist combine (Just _) Nothing ItIsJust impossible
 componentInversesExist combine (Just _) (Just _) _ = (ItIsJust, ItIsJust)
 
 export
-0 supportedCircuitHasInverse : {circuit : Circuit ctx n m UnitType} ->
+0 supportedCircuitHasInverse : Int4PiAngle angle => {circuit : Circuit angle ctx n m UnitType} ->
   SupportsInverse circuit -> IsJust (inv circuit)
 supportedCircuitHasInverse InvertEmptyCircuit = ItIsJust
 supportedCircuitHasInverse InvertSingleGate = ItIsJust
@@ -51,12 +51,13 @@ supportedCircuitHasInverse InvertUnitReturn = ItIsJust
 ||| compile time. Proof search finds the evidence for a circuit written out in
 ||| full; a caller supplies the evidence for a circuit passed in as a parameter.
 public export
-invertWithSupport : (circuit : Circuit ctx n m UnitType) -> {auto 0 supported : SupportsInverse circuit} ->
-                    Circuit ctx m n UnitType
+invertWithSupport : Int4PiAngle angle => (circuit : Circuit angle ctx n m UnitType) ->
+                    {auto 0 supported : SupportsInverse circuit} ->
+                    Circuit angle ctx m n UnitType
 invertWithSupport circuit = fromJust (inv circuit) @{supportedCircuitHasInverse supported}
 
 export
-0 inverseSuccessImpliesSupport : (circuit : Circuit ctx n m UnitType) ->
+0 inverseSuccessImpliesSupport : Int4PiAngle angle => (circuit : Circuit angle ctx n m UnitType) ->
   IsJust (inv circuit) -> SupportsInverse circuit
 inverseSuccessImpliesSupport EmptyCircuit _ = InvertEmptyCircuit
 inverseSuccessImpliesSupport (SingleGate _) _ = InvertSingleGate
@@ -75,9 +76,10 @@ inverseSuccessImpliesSupport (Return _) _ = InvertUnitReturn
 
 ||| The structural result of inversion, including the two forms that normalize to the empty circuit.
 public export
-data StructuralInverse : Circuit ctx n m UnitType -> Circuit ctx m n UnitType -> Type where
+data StructuralInverse : Circuit angle ctx n m UnitType -> Circuit angle ctx m n UnitType -> Type where
   EmptyIsItsInverse : StructuralInverse EmptyCircuit EmptyCircuit
-  GateInverseIsAdjoint : StructuralInverse (SingleGate gate) (SingleGate (adjointUnitary gate))
+  GateInverseIsAdjoint : {0 gate : UnitaryGate angle n} -> Int4PiAngle angle =>
+    StructuralInverse (SingleGate gate) (SingleGate (adjointUnitary gate))
   InverseReversesSequence : StructuralInverse first firstInverse -> StructuralInverse second secondInverse ->
     StructuralInverse (Sequence first second) (Sequence secondInverse firstInverse)
   InverseKeepsParallelOrder : StructuralInverse left leftInverse -> StructuralInverse right rightInverse ->
@@ -87,7 +89,7 @@ data StructuralInverse : Circuit ctx n m UnitType -> Circuit ctx m n UnitType ->
   UnitReturnInvertsToEmpty : StructuralInverse (Return variable) EmptyCircuit
 
 export
-0 successfulInverseHasStructure : (circuit : Circuit ctx n m UnitType) ->
+0 successfulInverseHasStructure : Int4PiAngle angle => (circuit : Circuit angle ctx n m UnitType) ->
   inv circuit = Just result -> StructuralInverse circuit result
 successfulInverseHasStructure EmptyCircuit Refl = EmptyIsItsInverse
 successfulInverseHasStructure (SingleGate gate) Refl = GateInverseIsAdjoint

@@ -27,7 +27,7 @@ H(&q);
 CNOT(&q1, &q2);
 ```
 
-Qubits are mutable by default, so the `H(&q)` syntax accepted by Leaf would have been written in Rust as: `H(&mut q)`. All prelude quantum gates CAN be shadowed by a local declaration. Gate angles are in radians. Angle values (angle32, angle64 and float literals) are stored modulo 4π in the [-2π, 2π) range. Each section below gives the periods of its angles.
+Qubits are mutable by default, so the `H(&q)` syntax accepted by Leaf would have been written in Rust as: `H(&mut q)`. All prelude quantum gates CAN be shadowed by a local declaration. Gate angles are in radians. Angle values (angle32, angle64 and float literals) are stored modulo 4π in the [-2π, 2π) range. OpenQASM 3 angles lie in [0, 2π), so a negative angle is written shifted up by 2π; when that flips the sign of a gate whose angle has period 4π, the compiler adds a `gphase(pi)` on the gate's controls. Each section below gives the periods of its angles.
 
 ### Identity
 
@@ -193,10 +193,11 @@ A barrier cannot consume qubits, so its qubit arguments must be borrowed. With n
 
 The angle arguments of parameterized gates can be of type param, angle32 or angle64, or it can be float literals.
 
-(i) angle32 and angle64 represent radians modulo 4π as floating point numbers in the [-2π, 2π) range, using 32 or 64 bits:
+(i) angle32 and angle64 are signed 32-bit or 64-bit integers representing equally spaced values in [-2π, 2π), with steps of 4π/2^32 and 4π/2^64. A floating-point value is reduced modulo 4π and rounded to the nearest step. The OpenQASM 3 output writes each angle as a multiple of π, which the target computes as a double. This is exact for angle32 but not for angle64: there the angle is only as precise as a double, about 10⁻¹⁵ rad, and an angle64 within that distance of 0 may become 0.
+
 
 ```leaf
-let angle: angle64 = 3.141592653589793;
+let angle: angle64 = 1.07;
 let q: qbit = U1(angle, q);
 ```
 
@@ -209,15 +210,15 @@ let x: f64 = 0.25;
 let q: qbit = U1(x as angle64, q);
 ```
 
-(iii) use the turns() prelude function to convert a fraction of a full turn, given as an f32 or f64, into an angle32 or angle64: 
+(iii) use the turns() prelude function to convert a fraction of 2π into an angle: applied to an f32 it gives an angle32, and applied to an f64 an angle64.
 
 ```leaf
-turns(0.25) = π/2
-turns(-0.25) = -π/2:
+turns(0.25) = π/2;
+turns(-0.25) = -π/2;
 ```
 
 ```leaf
-let q: qbit = U1(turns(0.25), q);
+let q: qbit = U1(turns(1.0 / 7.0), q);
 ```
 
 (iv) use symbolic compile-time parameters that get compiled to OpenQASM "input" parameters.
