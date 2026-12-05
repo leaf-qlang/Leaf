@@ -73,7 +73,7 @@ general fn main() -> bit {
 | Idris DSL Lowering Pass       | Planned     |
 | Lean Interface                | Planned     |
 | OpenQASM 3 Serializer         | In progress |
-| Lean Serializer               | In progress |
+| Lean Serializer               | Planned     |
 | Alpha release                 | Feb 2027    |
 
 ## Todo
