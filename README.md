@@ -71,8 +71,9 @@ general fn main() -> bit {
 | Lambda Calculus Code Generator| Planned     |
 | Idris2 DSL                    | In progress |
 | Idris DSL Lowering Pass       | Planned     |
-| OpenQASM 3 Serializer         | In progress |
 | Lean Interface                | Planned     |
+| OpenQASM 3 Serializer         | In progress |
+| Lean Serializer               | In progress |
 | Alpha release                 | Feb 2027    |
 
 ## Todo
