@@ -1,4 +1,4 @@
-module Compiler.Frontend.Utils.ASTDebugPrinter
+module Compiler.Frontend.Debug.ASTDebugPrinter
 
 import Data.List1
 import Data.Maybe
@@ -21,8 +21,8 @@ import Compiler.Frontend.Syntax.Name
 import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Syntax.Pattern
 import Compiler.Frontend.Syntax.Type
-import Compiler.Frontend.Utils.SourceText
-import Compiler.Frontend.Utils.ASTPrettyPrinter
+import Compiler.Frontend.Debug.SourceText
+import Compiler.Frontend.Debug.ASTPrettyPrinter
 
 --------------------------------------------------------------------------------
 -- Structural AST dump: one line per located node, children indented below.

@@ -1,9 +1,9 @@
-module Compiler.Frontend.Utils.ASTPrettyPrinter
+module Compiler.Frontend.Debug.ASTPrettyPrinter
 
 import Data.List1
 import Data.String
 import Data.Maybe
-import Compiler.Frontend.Utils.SourceText
+import Compiler.Frontend.Debug.SourceText
 
 import Compiler.Frontend.Token
 import Compiler.Frontend.ASTPhases

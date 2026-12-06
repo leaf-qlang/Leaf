@@ -52,5 +52,5 @@ import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Syntax.Pattern
 import Compiler.Frontend.Syntax.Type
 import Compiler.Frontend.Token
-import Compiler.Frontend.Utils.ASTDebugPrinter
-import Compiler.Frontend.Utils.ASTPrettyPrinter
+import Compiler.Frontend.Debug.ASTDebugPrinter
+import Compiler.Frontend.Debug.ASTPrettyPrinter

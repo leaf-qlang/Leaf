@@ -13,7 +13,7 @@ import Compiler.Frontend.Source
 import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.Syntax.Common
 import Compiler.Frontend.Syntax.Type
-import Compiler.Frontend.Utils.ASTPrettyPrinter
+import Compiler.Frontend.Debug.ASTPrettyPrinter
 import Compiler.Frontend.Token
 
 %default total
