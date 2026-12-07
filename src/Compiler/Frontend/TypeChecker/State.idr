@@ -44,6 +44,7 @@ record InferenceState where                                          -- per func
   scratchBinders             : List SymbolId                         -- list of the local bindings in the current body that were declared with let scratch
   uncomputeModeBinders       : List SymbolId                         -- list of the variables in the current function that were declared with :=
   integerLiterals            : List (SourceSpan, NodeId, Integer)    -- list of the integer literals in the current body whose range can't be checked yet
+  negatedIntegerVariables    : List (SourceSpan, TcType)             -- each negation whose operand was an integer variable whose type is not yet resolved
   enclosingLoops             : List LoopContext                      -- stack of loops surrounding the code that pass B is checking right now, innermost first
   linearQualifiers           : List (SourceSpan, NodeId)             -- each remaining `let linear` qualifier's span and its pattern's NodeId, checked at writeback
   anyTypeDomainVariableSpans : SortedMap Nat SourceSpan              -- where writeback reports CannotInferType for each AnyTypeDomain type variable still open
@@ -52,7 +53,7 @@ record InferenceState where                                          -- per func
  
 public export
 emptyInferenceState : InferenceState
-emptyInferenceState = MkInferenceState 0 empty empty empty empty [] [] [] [] [] empty Data.SortedSet.empty
+emptyInferenceState = MkInferenceState 0 empty empty empty empty [] [] [] [] [] [] empty Data.SortedSet.empty
 
 public export
 record TypeCheckerState where
@@ -143,6 +144,11 @@ export
 recordIntegerLiteral : SourceSpan -> NodeId -> (literalValue : Integer) -> StateT TypeCheckerState (Either CheckFailure) ()
 recordIntegerLiteral literalSpan literalNodeId literalValue =
   modify $ \currentState => { inferenceState.integerLiterals := (literalSpan, literalNodeId, literalValue) :: currentState.inferenceState.integerLiterals } currentState
+
+export
+recordNegatedIntegerVariable : (negationSpan : SourceSpan) -> (operandType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+recordNegatedIntegerVariable negationSpan operandType =
+  modify $ \currentState => { inferenceState.negatedIntegerVariables := (negationSpan, operandType) :: currentState.inferenceState.negatedIntegerVariables } currentState
 
 export
 recordLinearQualifier : (qualifierSpan : SourceSpan) -> (patternNodeId : NodeId) -> StateT TypeCheckerState (Either CheckFailure) ()

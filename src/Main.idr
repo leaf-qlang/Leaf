@@ -41,10 +41,10 @@ printAstAndProgram astTree = do
   putStrLn "AST Tree:"
   putStrLn $ assert_total showAstDebug astTree
   putStrLn ""
-  putStrLn "Pretty Parsed then Printed Program (strict):"
+  putStrLn "Parsed then Pretty Printed Program (strict):"
   putStrLn $ showSourceFileStrict astTree
   putStrLn ""
-  putStrLn "Pretty Parsed then Printed Program (lax):"
+  putStrLn "Parsed then Pretty Printed Program (lax):"
   putStrLn $ showSourceFileLax astTree
   putStrLn ""
 
