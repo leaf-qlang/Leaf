@@ -23,9 +23,10 @@ let oneAlias  : qstate = 1/sqrt(2) * (plus - minus);
 angle32, angle64
 ```
 
-Leaf stores angles as signed fixed-point values. An `angle32` uses 32 bits and an `angle64` uses 64 bits.
-At width $w$, each step is $4\pi/2^w$ radians and the represented angles lie in $[-2\pi, 2\pi)$.
-Converting a floating-point value in radians to an angle reduces it modulo $4\pi$ and rounds it to the nearest step.
+Leaf stores an angle exactly, as a rational multiple of $\pi$ in lowest terms in $[-2\pi, 2\pi)$, with a denominator of at most $2^{62}$.
+`angle32` and `angle64` set the width $w$ of the OpenQASM `angle[w]` it is written as; the target rounds it to a step of $2\pi/2^w$.
+The target computes the angle as a double first, so an `angle64` is only as precise as a double, about $10^{-15}$ rad.
+Converting a floating-point value reduces it modulo $4\pi$ and rounds it to the nearest multiple of $2\pi/2^{32}$ for `angle32`, or of $4\pi/2^{64}$ for `angle64`.
 
 (3) Param type:
 ```leaf

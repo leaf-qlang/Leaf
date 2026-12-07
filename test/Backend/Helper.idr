@@ -28,5 +28,5 @@ programWithGateDefinition gateDefinition registerSize gateStatement =
 
 ||| The 32-bit angle of the given number of quarters of π: 1 gives π/4.
 export
-quartersOfPiAngle32 : (quarters : Integer) -> Angle32
-quartersOfPiAngle32 quarters = angleFromRawAngle ((quarters * rawAngle (the Angle32 piAngle)) `div` 4)
+quartersOfPiAngle32 : (quarters : Integer) -> Angle
+quartersOfPiAngle32 quarters = angleFromFractionOfPi 32 quarters 4

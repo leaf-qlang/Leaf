@@ -1043,7 +1043,7 @@ gateTests = Test.do
       `shouldBe` accepted
 
   test "the global phase gate takes only an angle and returns unit" $
-    signaturesAndBodiesOutcome "fn f() { let u: () = GPHASE(1.0); GPHASE(turns(0.25)); }"
+    signaturesAndBodiesOutcome "fn f() { let u: () = GPHASE(1.0); GPHASE(turns(1, 4)); }"
       `shouldBe` accepted
 
   test "the global phase gate takes no qubit" $
@@ -1066,7 +1066,7 @@ gateTests = Test.do
       `shouldBe` rejectedWith (TypeMismatch qbitRef (ref i32) (spanAt 1 19))
 
   test "a gate angle may be a float, an angle or a param" $
-    signaturesAndBodiesOutcome "fn f(q: &qbit, a32: angle32, a64: angle64, x: f32, y: f64) { RX(a32, q); RX(a64, q); RX(x, q); RX(y, q); RX(turns(0.25), q); let theta = Param(\"theta\"); U1(theta, q); }"
+    signaturesAndBodiesOutcome "fn f(q: &qbit, a32: angle32, a64: angle64, x: f32, y: f64) { RX(a32, q); RX(a64, q); RX(x, q); RX(y, q); RX(turns(1, 4), q); let theta = Param(\"theta\"); U1(theta, q); }"
       `shouldBe` accepted
 
   test "a gate angle cannot be a boolean" $
@@ -1312,13 +1312,13 @@ mathPreludeTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let x = max(1); }"
       `shouldBe` rejectedWith (WrongArgumentCount 2 1 (spanAt 1 18))
 
-  test "turns produces an angle64 value" $
-    signaturesAndBodiesOutcome "fn f() -> angle64 { turns(0.25) }"
+  test "turns takes the angle width from the expected type" $
+    signaturesAndBodiesOutcome "fn f() -> angle64 { turns(1, 4) }"
       `shouldBe` accepted
 
-  test "turns does not return an ordinary float" $
-    signaturesAndBodiesOutcome "fn f() -> f64 { turns(0.25) }"
-      `shouldBe` rejectedWith (TypeMismatch f64 angle64 (spanAt 1 17))
+  test "turns does not return an ordinary float, and defaults to angle32" $
+    signaturesAndBodiesOutcome "fn f() -> f64 { turns(1, 4) }"
+      `shouldBe` rejectedWith (TypeMismatch f64 angle32 (spanAt 1 17))
 
 -- Function values and the effect order: a provided effect
 -- satisfies a required one when classical ≤ uncompsafe ≤ unitary ≤

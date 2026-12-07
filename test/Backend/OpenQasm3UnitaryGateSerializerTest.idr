@@ -309,30 +309,55 @@ negativeAngleTests = Test.do
         , "h q[0];"
         ]
 
-  test "a 32-bit angle one step below 0 moves up by exactly 2π" $
-    unitaryToOpenQasm3 "q" (RX {n = 2} (MkAngle32 (-1)) 1) `shouldBe`
-      "rx(angle[32](2147483647*pi/1073741824)) q[1];\ngphase(pi);"
+  test "a negative angle whose denominator is not a power of 2 moves up by 2π" $
+    unitaryToOpenQasm3 "q" (RX {n = 2} (angleFromFractionOfPi 32 (-3) 7) 1) `shouldBe`
+      "rx(angle[32](11*pi/7)) q[1];\ngphase(pi);"
 
-  -- Negating the raw value of -2π overflows, and wraps around to -2π again.
+  -- 9π/4 reduces modulo 4π to -7π/4, which moves up by 2π to π/4. RX(9π/4) is
+  -- -RX(π/4), so the global phase of π restores the sign.
+  test "an angle of 2π or more is reduced modulo 4π, and a global phase of π restores the sign" $
+    unitaryToOpenQasm3 "q" (RX {n = 2} (angleFromFractionOfPi 32 9 4) 1) `shouldBe`
+      "rx(angle[32](pi/4)) q[1];\ngphase(pi);"
+
+  test "an angle is written in lowest terms" $
+    unitaryToOpenQasm3 "q" (RX {n = 2} (angleFromFractionOfPi 32 6 42) 1) `shouldBe`
+      "rx(angle[32](pi/7)) q[1];"
+
+  -- Negating -2π gives 2π, which reduces modulo 4π to -2π again.
   -- DSL.AdjointCompileTimeTest checks the wrap-around while type checking; this
   -- test checks it in compiled code.
   test "the adjoint of RX(-2π) is RX(-2π) again, written as 0 with a global phase of π" $
-    unitaryToOpenQasm3 "q" (adjointUnitary (RX {n = 2} (MkAngle32 (-2147483648)) 1)) `shouldBe`
+    unitaryToOpenQasm3 "q" (adjointUnitary (RX {n = 2} (angleFromFractionOfPi 32 (-2) 1) 1)) `shouldBe`
       "rx(angle[32](0.0)) q[1];\ngphase(pi);"
 
   test "a 64-bit angle is written as an angle[64]" $
-    unitaryToOpenQasm3 "q" (RX {n = 2} (MkAngle64 0x1000000000000000) 1) `shouldBe`
+    unitaryToOpenQasm3 "q" (RX {n = 2} (angleFromFractionOfPi 64 1 4) 1) `shouldBe`
       "rx(angle[64](pi/4)) q[1];"
 
-  -- A target computes a 64-bit angle one step below 2π as a double that rounds
-  -- to 2π, which it stores as 0. 0 is within rounding of the angle, so it is
-  -- written as 0, and the sign follows the shift of 2π from the angle to 0.
-  test "a 64-bit angle one step below 0 is written as 0 and flips no sign" $
-    unitaryToOpenQasm3 "q" (RX {n = 2} (MkAngle64 (-1)) 1) `shouldBe` "rx(angle[64](0.0)) q[1];"
+  -- A 32-bit angle has steps of π/2^31. Moved up by 2π, -π/2^34 lies less than
+  -- half a step below 2π, so the target would round it to 2π and store 0, a
+  -- second shift by 2π. It is written as 0, and the two shifts cancel.
+  test "a negative angle that would round up to 2π is written as 0 and flips no sign" $
+    unitaryToOpenQasm3 "q" (CRX {n = 2} (angleFromFractionOfPi 32 (-1) 17179869184) 1 0) `shouldBe`
+      "crx(angle[32](0.0)) q[1], q[0];"
 
-  test "a 64-bit angle one step below 2π is written as 0, and a global phase of π restores the sign" $
-    unitaryToOpenQasm3 "q" (RX {n = 2} (MkAngle64 0x7FFFFFFFFFFFFFFF) 1) `shouldBe`
-      "rx(angle[64](0.0)) q[1];\ngphase(pi);"
+  test "a positive angle that would round up to 2π is written as 0, and a global phase of π restores the sign" $
+    unitaryToOpenQasm3 "q" (CRX {n = 2} (angleFromFractionOfPi 32 34359738367 17179869184) 1 0) `shouldBe`
+      "crx(angle[32](0.0)) q[1], q[0];\nctrl @ gphase(pi) q[1];"
+
+  test "an angle exactly half a step below 2π is written as 0" $
+    unitaryToOpenQasm3 "q" (CRX {n = 2} (angleFromFractionOfPi 32 (-1) 4294967296) 1 0) `shouldBe`
+      "crx(angle[32](0.0)) q[1], q[0];"
+
+  test "an angle more than half a step below 2π keeps its value and its sign correction" $
+    unitaryToOpenQasm3 "q" (CRX {n = 2} (angleFromFractionOfPi 32 (-1) 4294967295) 1 0) `shouldBe`
+      "crx(angle[32](8589934589*pi/4294967295)) q[1], q[0];\nctrl @ gphase(pi) q[1];"
+
+  -- -3π/2^62 lies 6 steps of an angle[64] below 0, but moved up by 2π, the
+  -- target computes it as a double that rounds to 2π, which it stores as 0.
+  test "a 64-bit angle whose double rounds to 2π is written as 0 and flips no sign" $
+    unitaryToOpenQasm3 "q" (RX {n = 2} (angleFromFractionOfPi 64 (-3) 4611686018427387904) 1) `shouldBe`
+      "rx(angle[64](0.0)) q[1];"
 
 -- U2 and U3 under a Controlled wrapper. u2 and u3 in stdgates.inc halve a sum
 -- of angles that a target may wrap first, so a controlled U2 or U3 is written
@@ -357,20 +382,40 @@ controlledU2AndU3Tests = Test.do
 
   test "a controlled U3 whose phase is 0 is written without a gphase" $
     unitaryToOpenQasm3 "q"
-      (Controlled {n = 2} [0] [One] (U3 (quartersOfPiAngle32 1) (quartersOfPiAngle32 (-1)) (MkAngle32 0) 1)) `shouldBe`
+      (Controlled {n = 2} [0] [One] (U3 (quartersOfPiAngle32 1) (quartersOfPiAngle32 (-1)) (quartersOfPiAngle32 0) 1)) `shouldBe`
       "ctrl @ U(angle[32](pi/4), angle[32](7*pi/4), angle[32](0.0)) q[0], q[1];"
 
-  -- An odd sum of raw angles gives a phase of an odd number of half steps.
-  -- angle[32] holds it exactly, because its steps are half those of Angle32.
-  test "the phase of a controlled U3 keeps the half step of an odd sum of raw angles" $
-    unitaryToOpenQasm3 "q" (Controlled {n = 2} [0] [One] (U3 (MkAngle32 1) (MkAngle32 0) (MkAngle32 0) 1)) `shouldBe`
-      "ctrl @ U(angle[32](pi/1073741824), angle[32](0.0), angle[32](0.0)) q[0], q[1];\nctrl @ gphase(angle[32](4294967295*pi/2147483648)) q[0];"
+  -- π/3 + π/4 = 7π/12, so the phase is -7π/24, which moves up by 2π to 41π/24.
+  test "the phase of a controlled U3 adds angles with different denominators exactly" $
+    unitaryToOpenQasm3 "q"
+      (Controlled {n = 2} [0] [One]
+        (U3 (angleFromFractionOfPi 32 1 3) (angleFromFractionOfPi 32 1 4) (angleFromFractionOfPi 32 0 1) 1)) `shouldBe`
+      "ctrl @ U(angle[32](pi/3), angle[32](pi/4), angle[32](0.0)) q[0], q[1];\nctrl @ gphase(angle[32](41*pi/24)) q[0];"
 
   test "the phase of a controlled U3 with 64-bit angles is written as an angle[64]" $
     unitaryToOpenQasm3 "q"
       (Controlled {n = 2} [0] [One]
-        (U3 (MkAngle64 0x1000000000000000) (MkAngle64 0x2000000000000000) (MkAngle64 0x3000000000000000) 1)) `shouldBe`
+        (U3 (angleFromFractionOfPi 64 1 4) (angleFromFractionOfPi 64 1 2) (angleFromFractionOfPi 64 3 4) 1)) `shouldBe`
       "ctrl @ U(angle[64](pi/4), angle[64](pi/2), angle[64](3*pi/4)) q[0], q[1];\nctrl @ gphase(angle[64](5*pi/4)) q[0];"
+
+  test "the phase of a controlled U3 takes the bit width of θ" $
+    unitaryToOpenQasm3 "q"
+      (Controlled {n = 2} [0] [One]
+        (U3 (angleFromFractionOfPi 64 1 4) (quartersOfPiAngle32 2) (quartersOfPiAngle32 3) 1)) `shouldBe`
+      "ctrl @ U(angle[64](pi/4), angle[32](pi/2), angle[32](3*pi/4)) q[0], q[1];\nctrl @ gphase(angle[64](5*pi/4)) q[0];"
+
+  -- θ = (2^61+1)π/2^62 and φ = π/3 give the exact phase -(5·2^61+3)π/(3·2^63),
+  -- whose denominator exceeds 2^62. It is rounded to -1921535841011411627π/2^62,
+  -- which moves up by 2π.
+  test "the phase of a controlled U3 is rounded to a denominator of at most 2^62" $
+    unitaryToOpenQasm3 "q"
+      (Controlled {n = 2} [0] [One]
+        (U3 (angleFromFractionOfPi 64 2305843009213693953 4611686018427387904) (angleFromFractionOfPi 64 1 3)
+            (angleFromFractionOfPi 64 0 1) 1)) `shouldBe`
+      joinBy "\n"
+        [ "ctrl @ U(angle[64](2305843009213693953*pi/4611686018427387904), angle[64](pi/3), angle[64](0.0)) q[0], q[1];"
+        , "ctrl @ gphase(angle[64](7301836195843364181*pi/4611686018427387904)) q[0];"
+        ]
 
   test "the phase of a controlled U3 is on every control of nested wrappers, inside their basis changes" $
     unitaryToOpenQasm3 "q"
@@ -385,7 +430,7 @@ controlledU2AndU3Tests = Test.do
 
   test "an additional global phase is written on the controls of the statement and of the gate" $
     gateCallToOpenQasm3 "q"
-      (MkOpenQasmGateCall {n = 3} [One] "cx" Nothing 1 [] [2, 1, 0] (Just 536870912)) `shouldBe`
+      (MkOpenQasmGateCall {n = 3} [One] "cx" Nothing 1 [] [2, 1, 0] (Just (quartersOfPiAngle32 1))) `shouldBe`
       "ctrl @ cx q[2], q[1], q[0];\nctrl @ ctrl @ gphase(angle[32](pi/4)) q[2], q[1];"
 
 export

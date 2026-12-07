@@ -141,11 +141,12 @@ runNumericTests = runTests $ Test.do
       ["sin", "cos", "tan", "asin", "acos", "atan", "exp", "ln", "log2", "log10", "sqrt", "floor", "ceil", "round"]
       `shouldBe` True
 
-  test "turns accepts f32 and f64 and produces the angle of the same width" $
+  test "turns accepts a numerator and a denominator of any integer type" $
     (case preludeSignature "turns" of
-       Just (TurnsSignature numericClasses) => Just (map (\numericClass => (numericClassPrimitive numericClass, turnsAngleType numericClass)) numericClasses)
+       Just (TurnsSignature numericClasses) => Just (map numericClassPrimitive numericClasses)
        _ => Nothing)
-      `shouldBe` Just [(TypPrimF32, Just TypPrimAngle32), (TypPrimF64, Just TypPrimAngle64)]
+      `shouldBe` Just [ TypPrimI8, TypPrimI16, TypPrimI32, TypPrimI64, TypPrimI128
+                      , TypPrimU8, TypPrimU16, TypPrimU32, TypPrimU64, TypPrimU128, TypPrimUsize ]
 
   test "every prelude name has a signature except phase, which is excluded with qstate" $
     filter (isNothing . preludeSignature) preludeFunctionNames `shouldBe` ["phase"]

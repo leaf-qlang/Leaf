@@ -37,9 +37,9 @@ Complex-valued phase() Prelude function is often used as helper for quantum stat
 phase(1.23) = exp(i * 1.23);
 ```
 
-The turns() Prelude function translates floating point numbers representing fractions of 2π into angle type values. The angle has the width of the float it is made from: `turns` applied to an `f32` gives an `angle32`, and applied to an `f64` gives an `angle64`:
+The turns(n, d) Prelude function converts the fraction n/d of 2π into an angle. `n` and `d` are integers, `d > 0`. The expected type selects `angle32` or `angle64`, `angle32` by default. The result is exact for `d` up to 2^62; a constant `d` above 2^62 is a compile error, and otherwise the result is rounded like a floating-point value:
 ```leaf
-turns(0.25) = π/2;
+turns(1, 4) = π/2;
 ```
 
 Declaring angle parameters via Param() Prelude built-in:

@@ -50,10 +50,11 @@ floatNumericClasses : List NumericClass
 floatNumericClasses = [NumericF32, NumericF64]
 
 export
-turnsAngleType : NumericClass -> Maybe TypPrimName
-turnsAngleType NumericF32 = Just TypPrimAngle32
-turnsAngleType NumericF64 = Just TypPrimAngle64
-turnsAngleType _          = Nothing
+integerNumericClasses : List NumericClass
+integerNumericClasses =
+  [ NumericI8, NumericI16, NumericI32, NumericI64, NumericI128
+  , NumericU8, NumericU16, NumericU32, NumericU64, NumericU128, NumericUsize
+  ]
 
 export
 everyNumericClass : List NumericClass
@@ -71,7 +72,7 @@ public export
 data PreludeSignature
   = GateSignature Nat Nat                        -- angle arguments, then qbit arguments
   | MathSignature (List NumericClass) LeafType   -- abs: signed integers/floats; min/max: all numeric; the rest: f32 and f64
-  | TurnsSignature (List NumericClass)           -- turns(0.25): f32 -> angle32 or f64 -> angle64, by argument width
+  | TurnsSignature (List NumericClass)           -- turns(1, 7): integers n and d; angle32 or angle64 from context, angle32 by default
   | ParamSignature                               -- Param("theta") : param, a direct call with one string literal
 
 export
@@ -152,7 +153,7 @@ preludeSignature preludeName =
     "sin"   => Just (MathSignature floatNumericClasses (LeafPrimitiveType TypPrimF64))
     "sqrt"  => Just (MathSignature floatNumericClasses (LeafPrimitiveType TypPrimF64))
     "tan"   => Just (MathSignature floatNumericClasses (LeafPrimitiveType TypPrimF64))
-    "turns" => Just (TurnsSignature floatNumericClasses)
+    "turns" => Just (TurnsSignature integerNumericClasses)
     "Param" => Just ParamSignature
     _ => Nothing
 
@@ -201,8 +202,9 @@ preludeValueType preludeName =
       ResolvedType (gateFunctionType preludeName angleArgumentCount qbitArgumentCount)
     Just (MathSignature _ resultType) =>
       ResolvedType (LeafFunctionType EffectClassical [] (replicate (mathArity preludeName) resultType) resultType)
+    -- The default types; a call takes the angle width from its expected type.
     Just (TurnsSignature _) =>
-      ResolvedType (LeafFunctionType EffectClassical [] [LeafPrimitiveType TypPrimF64] (LeafPrimitiveType TypPrimAngle64))
+      ResolvedType (LeafFunctionType EffectClassical [] [LeafPrimitiveType TypPrimI64, LeafPrimitiveType TypPrimI64] (LeafPrimitiveType TypPrimAngle32))
     Just ParamSignature =>
       unreachable __FILE__ {function = "preludeValueType"} {reason = "Param is handled above, as it has no value type"}
     Nothing =>

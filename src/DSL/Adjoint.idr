@@ -12,7 +12,7 @@ import DSL.Gates
 
 mutual
   public export
-  adjointUnitary : Int4PiAngle angle => UnitaryGate angle n -> UnitaryGate angle n
+  adjointUnitary : UnitaryGate n -> UnitaryGate n
 
   -- 1-qbit Clifford + T
   adjointUnitary (Id q)    = Id q
@@ -40,7 +40,7 @@ mutual
 
   -- OpenQASM defines U2(φ, λ) as U3(π/2, φ, λ), including its phase.
   adjointUnitary (U2 phi lambda q) =
-    U3 (negateAngle halfPiAngle) (negateAngle lambda) (negateAngle phi) q
+    U3 (negateAngle (halfPiAngleWithBitWidthOf phi)) (negateAngle lambda) (negateAngle phi) q
 
   adjointUnitary (U3 theta phi lambda q) =
     U3 (negateAngle theta) (negateAngle lambda) (negateAngle phi) q
@@ -71,7 +71,7 @@ mutual
   adjointUnitary (CU1 lambda c t {neq}) =
     CU1 (negateAngle lambda) c t {neq = neq}
   adjointUnitary (CU2 phi lambda c t {neq}) =
-    CU3 (negateAngle halfPiAngle) (negateAngle lambda) (negateAngle phi) c t {neq = neq}
+    CU3 (negateAngle (halfPiAngleWithBitWidthOf phi)) (negateAngle lambda) (negateAngle phi) c t {neq = neq}
   adjointUnitary (CU3 theta phi lambda c t {neq}) =
     CU3 (negateAngle theta) (negateAngle lambda) (negateAngle phi) c t {neq = neq}
   -- Inverting p(γ-θ/2) on c and ctrl @ U(θ, φ, λ) gives p(-γ+θ/2) on c and
@@ -105,7 +105,7 @@ mutual
 
   ||| Taking an adjoint preserves every operand, including nested controls.
   public export
-  0 adjointUnitaryPreservesWires : Int4PiAngle angle => (gate : UnitaryGate angle n) ->
+  0 adjointUnitaryPreservesWires : (gate : UnitaryGate n) ->
     wiresUnitary (adjointUnitary gate) = wiresUnitary gate
   adjointUnitaryPreservesWires (Id q) = Refl
   adjointUnitaryPreservesWires (X q) = Refl

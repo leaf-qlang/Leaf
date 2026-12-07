@@ -60,7 +60,7 @@ parallelOperationIsParallelCircuit :
 parallelOperationIsParallelCircuit = Refl
 
 -- An allocation grows the register, and a parallel line splits it into two parts.
-allocateThenRunInParallel : {0 ctx : ClassicalContext} -> Circuit Angle32 ctx 1 3 UnitType
+allocateThenRunInParallel : {0 ctx : ClassicalContext} -> Circuit ctx 1 3 UnitType
 allocateThenRunInParallel = do
   allocate [Zero, One]
   parallel (h {n = 1} 0) (cx {n = 2} 0 1)
@@ -73,12 +73,12 @@ allocatingThenRunningInParallelSequencesBoth = Refl
 
 -- A do block runs its lines in order.
 doBlockSequencesGatesInOrder :
-  the (Circuit Angle32 [] 2 2 UnitType) (do h 0; cx 0 1)
+  the (Circuit [] 2 2 UnitType) (do h 0; cx 0 1)
     = Sequence (SingleGate (H 0)) (SingleGate (CX 0 1))
 doBlockSequencesGatesInOrder = Refl
 
 -- Measurements anywhere in a block, with gates after them, each outcome named.
-measureThreeTimesReturnFirst : {0 ctx : ClassicalContext} -> Circuit Angle32 ctx 0 3 BitType
+measureThreeTimesReturnFirst : {0 ctx : ClassicalContext} -> Circuit ctx 0 3 BitType
 measureThreeTimesReturnFirst = do
   AllocateQubits [Zero, Zero, Zero]
   h 0
@@ -90,7 +90,7 @@ measureThreeTimesReturnFirst = do
   h 0
   Return first
 
-measureThreeTimesReturnLast : {0 ctx : ClassicalContext} -> Circuit Angle32 ctx 0 3 BitType
+measureThreeTimesReturnLast : {0 ctx : ClassicalContext} -> Circuit ctx 0 3 BitType
 measureThreeTimesReturnLast = do
   AllocateQubits [Zero, Zero, Zero]
   first <- measure 0
@@ -120,7 +120,7 @@ returnedLastOutcomeIsInnermost :
 returnedLastOutcomeIsInnermost = Refl
 
 -- A circuit without a result can measure in the middle and continue.
-measureInTheMiddle : {0 ctx : ClassicalContext} -> Circuit Angle32 ctx 1 1 UnitType
+measureInTheMiddle : {0 ctx : ClassicalContext} -> Circuit ctx 1 1 UnitType
 measureInTheMiddle = do
   h 0
   outcome <- measure 0
@@ -132,7 +132,7 @@ measuringInTheMiddleBindsTheOutcome :
 measuringInTheMiddleBindsTheOutcome = Refl
 
 -- An array of qubits measured together; the array of outcomes is the block's result.
-measureRegisterDirectly : {0 ctx : ClassicalContext} -> Circuit Angle32 ctx 0 4 (BitArrayType 4)
+measureRegisterDirectly : {0 ctx : ClassicalContext} -> Circuit ctx 0 4 (BitArrayType 4)
 measureRegisterDirectly = do
   AllocateQubits [Zero, Zero, Zero, Zero]
   h 0
@@ -145,7 +145,7 @@ arrayMeasurementIsOneNode :
 arrayMeasurementIsOneNode = Refl
 
 -- An array of qubits measured together, bound, followed by a gate, and returned.
-measureRegisterBindReturn : {0 ctx : ClassicalContext} -> Circuit Angle32 ctx 0 3 (BitArrayType 3)
+measureRegisterBindReturn : {0 ctx : ClassicalContext} -> Circuit ctx 0 3 (BitArrayType 3)
 measureRegisterBindReturn = do
   AllocateQubits [Zero, Zero, Zero]
   outcomes <- measureRegister [0, 1, 2]
@@ -159,7 +159,7 @@ boundArrayIsInnermost :
 boundArrayIsInnermost = Refl
 
 -- Separately measured bits returned as a tuple.
-separateBitsAsTuple : {0 ctx : ClassicalContext} -> Circuit Angle32 ctx 0 3 (BitTupleType 3)
+separateBitsAsTuple : {0 ctx : ClassicalContext} -> Circuit ctx 0 3 (BitTupleType 3)
 separateBitsAsTuple = do
   AllocateQubits [Zero, Zero, Zero]
   b0 <- measure 0
@@ -177,7 +177,7 @@ separateBitsResolveInTupleOrder :
 separateBitsResolveInTupleOrder = Refl
 
 -- Separately measured bits returned as an array, in any order.
-separateBitsAsArrayInAnyOrder : {0 ctx : ClassicalContext} -> Circuit Angle32 ctx 0 3 (BitArrayType 3)
+separateBitsAsArrayInAnyOrder : {0 ctx : ClassicalContext} -> Circuit ctx 0 3 (BitArrayType 3)
 separateBitsAsArrayInAnyOrder = do
   AllocateQubits [Zero, Zero, Zero]
   b0 <- measure 0
@@ -193,22 +193,22 @@ separateBitsResolveInArrayOrder :
 separateBitsResolveInArrayOrder = Refl
 
 -- Tuples and arrays of length 0 and 1.
-emptyArrayMeasurement : {0 ctx : ClassicalContext} -> Circuit Angle32 ctx 1 1 (BitArrayType 0)
+emptyArrayMeasurement : {0 ctx : ClassicalContext} -> Circuit ctx 1 1 (BitArrayType 0)
 emptyArrayMeasurement = measureRegister []
 
 emptyArrayMeasurementMeasuresNothing : emptyArrayMeasurement {ctx = []} = MeasureArray []
 emptyArrayMeasurementMeasuresNothing = Refl
 
-singletonArrayMeasurement : {0 ctx : ClassicalContext} -> Circuit Angle32 ctx 1 1 (BitArrayType 1)
+singletonArrayMeasurement : {0 ctx : ClassicalContext} -> Circuit ctx 1 1 (BitArrayType 1)
 singletonArrayMeasurement = measureRegister [0]
 
-emptyTupleReturn : {0 ctx : ClassicalContext} -> Circuit Angle32 ctx 1 1 (BitTupleType 0)
+emptyTupleReturn : {0 ctx : ClassicalContext} -> Circuit ctx 1 1 (BitTupleType 0)
 emptyTupleReturn = ReturnBitTuple []
 
-emptyArrayReturn : {0 ctx : ClassicalContext} -> Circuit Angle32 ctx 1 1 (BitArrayType 0)
+emptyArrayReturn : {0 ctx : ClassicalContext} -> Circuit ctx 1 1 (BitArrayType 0)
 emptyArrayReturn = ReturnBitArray []
 
-singletonTupleReturn : {0 ctx : ClassicalContext} -> Circuit Angle32 ctx 1 1 (BitTupleType 1)
+singletonTupleReturn : {0 ctx : ClassicalContext} -> Circuit ctx 1 1 (BitTupleType 1)
 singletonTupleReturn = do
   b <- measure 0
   ReturnBitTuple [b]
@@ -216,13 +216,13 @@ singletonTupleReturn = do
 singletonTupleResolves : singletonTupleReturn {ctx = []} = Bind (Measure 0) (ReturnBitTuple [Here])
 singletonTupleResolves = Refl
 
-singletonArrayReturn : {0 ctx : ClassicalContext} -> Circuit Angle32 ctx 1 1 (BitArrayType 1)
+singletonArrayReturn : {0 ctx : ClassicalContext} -> Circuit ctx 1 1 (BitArrayType 1)
 singletonArrayReturn = do
   b <- measure 0
   ReturnBitArray [b]
 
 -- A tuple built from bound bits can itself be bound, and returned whole later.
-boundTupleReturnedWhole : {0 ctx : ClassicalContext} -> Circuit Angle32 ctx 2 2 (BitTupleType 2)
+boundTupleReturnedWhole : {0 ctx : ClassicalContext} -> Circuit ctx 2 2 (BitTupleType 2)
 boundTupleReturnedWhole = do
   b0 <- measure 0
   b1 <- measure 1
@@ -237,7 +237,7 @@ boundTupleResolves :
 boundTupleResolves = Refl
 
 -- An array or a tuple bound earlier is returned after further bindings.
-arrayReturnedAfterFurtherBindings : {0 ctx : ClassicalContext} -> Circuit Angle32 ctx 3 3 (BitArrayType 2)
+arrayReturnedAfterFurtherBindings : {0 ctx : ClassicalContext} -> Circuit ctx 3 3 (BitArrayType 2)
 arrayReturnedAfterFurtherBindings = do
   outcomes <- measureRegister [0, 1]
   later <- measure 2
@@ -249,7 +249,7 @@ arrayAfterFurtherBindingsResolves :
     = Bind (MeasureArray [0, 1]) (Bind (Measure 2) (Sequence (SingleGate (X 2)) (Return (There Here))))
 arrayAfterFurtherBindingsResolves = Refl
 
-tupleReturnedAfterFurtherBindings : {0 ctx : ClassicalContext} -> Circuit Angle32 ctx 3 3 (BitTupleType 2)
+tupleReturnedAfterFurtherBindings : {0 ctx : ClassicalContext} -> Circuit ctx 3 3 (BitTupleType 2)
 tupleReturnedAfterFurtherBindings = do
   b0 <- measure 0
   b1 <- measure 1
@@ -264,7 +264,7 @@ tupleAfterFurtherBindingsResolves :
 tupleAfterFurtherBindingsResolves = Refl
 
 -- A bound outcome survives discarding a wire, and the register shrinks by one.
-measureThenDiscard : {0 ctx : ClassicalContext} -> Circuit Angle32 ctx 2 1 BitType
+measureThenDiscard : {0 ctx : ClassicalContext} -> Circuit ctx 2 1 BitType
 measureThenDiscard = do
   outcome <- measure 0
   discard 1
@@ -275,64 +275,64 @@ measuringThenDiscardingKeepsTheOutcome :
 measuringThenDiscardingKeepsTheOutcome = Refl
 
 -- A circuit can be a line of a do block, and its wires are those of the block.
-doBlockRunsCircuitLine : {n : Nat} -> (circuit : Circuit Angle32 [] n n UnitType) -> (q : Fin n) ->
-  the (Circuit Angle32 [] n n UnitType) (do circuit; h q)
+doBlockRunsCircuitLine : {n : Nat} -> (circuit : Circuit [] n n UnitType) -> (q : Fin n) ->
+  the (Circuit [] n n UnitType) (do circuit; h q)
     = Sequence circuit (SingleGate (H q))
 doBlockRunsCircuitLine circuit q = Refl
 
 -- Do blocks preserve the constructors' proof obligations.
 
 -- Accepts the builder versions of cx and swap on nonzero and reversed wires.
-nonzeroTwoWireBuilderCalls : Circuit Angle32 [] 4 4 UnitType
+nonzeroTwoWireBuilderCalls : Circuit [] 4 4 UnitType
 nonzeroTwoWireBuilderCalls = do
   cx 1 2
   cx 3 1
   swap 2 3
 
 -- Accepts the builder ccx with its inequalities inferred.
-automaticToffoliBuilder : Circuit Angle32 [] 3 3 UnitType
+automaticToffoliBuilder : Circuit [] 3 3 UnitType
 automaticToffoliBuilder = ccx 0 1 2
 
 -- Accepts the builder cswap with its inequalities inferred.
-automaticFredkinBuilder : Circuit Angle32 [] 3 3 UnitType
+automaticFredkinBuilder : Circuit [] 3 3 UnitType
 automaticFredkinBuilder = cswap 2 1 0
 
 -- Rejects the builder ctrl with a repeated control wire.
 failing "Can't find an implementation for AllDistinct"
-  builderDuplicateControls : Circuit Angle32 [] 2 2 UnitType
+  builderDuplicateControls : Circuit [] 2 2 UnitType
   builderDuplicateControls = ctrl [0, 0] [One, Zero] (X 1)
 
 -- Accepts the builder ctrl with two different control wires.
-builderDistinctControls : Circuit Angle32 [] 3 3 UnitType
+builderDistinctControls : Circuit [] 3 3 UnitType
 builderDistinctControls = ctrl [0, 1] [One, Zero] (X 2)
 
 -- Rejects the builder ctrl with a control on the target wire.
 failing "Can't find an implementation for All ("
-  builderControlOverlapsTarget : Circuit Angle32 [] 1 1 UnitType
+  builderControlOverlapsTarget : Circuit [] 1 1 UnitType
   builderControlOverlapsTarget = ctrl [0] [One] singleWireGate
 
 -- Accepts the builder ctrl with a control separate from the target.
-builderControlDisjointFromTarget : Circuit Angle32 [] 2 2 UnitType
+builderControlDisjointFromTarget : Circuit [] 2 2 UnitType
 builderControlDisjointFromTarget = ctrl [0] [One] (X 1)
 
 -- Do blocks keep the register widths and classical contexts of their lines.
 
 -- Rejects a do block whose last line changes the width its type keeps.
 failing "Mismatch between"
-  doBlockChangesDeclaredWidth : Circuit Angle32 [] 1 1 UnitType
+  doBlockChangesDeclaredWidth : Circuit [] 1 1 UnitType
   doBlockChangesDeclaredWidth = do
     h 0
     initializeOneWire
 
 -- Rejects a do block line built for a different register width.
 failing "Mismatch between"
-  doBlockLineWithDifferentRegisterWidth : Circuit Angle32 [] 1 1 UnitType
+  doBlockLineWithDifferentRegisterWidth : Circuit [] 1 1 UnitType
   doBlockLineWithDifferentRegisterWidth = do
     twoWireCircuit
     h 0
 
 -- Accepts a do block that allocates a wire and declares the wider output.
-doBlockAllocatesWire : Circuit Angle32 [] 1 2 UnitType
+doBlockAllocatesWire : Circuit [] 1 2 UnitType
 doBlockAllocatesWire = do
   h 0
   initializeOneWire
@@ -341,24 +341,24 @@ doBlockAllocatesWire = do
 -- Rejects a closed circuit as a line after a binding: after `outcome <-`, the
 -- following lines run in a context extended by the fresh binding.
 failing "Mismatch between: [] and [entry]"
-  closedCircuitAfterMeasurement : Circuit Angle32 [] 1 1 BitType
+  closedCircuitAfterMeasurement : Circuit [] 1 1 BitType
   closedCircuitAfterMeasurement = do
     outcome <- measure 0
     oneWireCircuit
     Return outcome
 
 -- Accepts the same closed circuit as a line before any binding.
-closedCircuitBeforeMeasurement : Circuit Angle32 [] 1 1 BitType
+closedCircuitBeforeMeasurement : Circuit [] 1 1 BitType
 closedCircuitBeforeMeasurement = do
   oneWireCircuit
   measure 0
 
 -- A reusable circuit written for any classical context.
-oneWireCircuitInAnyContext : {0 ctx : ClassicalContext} -> Circuit Angle32 ctx 1 1 UnitType
+oneWireCircuitInAnyContext : {0 ctx : ClassicalContext} -> Circuit ctx 1 1 UnitType
 oneWireCircuitInAnyContext = SingleGate singleWireGate
 
 -- Accepts a context-polymorphic circuit as a line after a binding.
-contextPolymorphicCircuitAfterMeasurement : Circuit Angle32 [] 1 1 BitType
+contextPolymorphicCircuitAfterMeasurement : Circuit [] 1 1 BitType
 contextPolymorphicCircuitAfterMeasurement = do
   outcome <- measure 0
   oneWireCircuitInAnyContext
@@ -368,10 +368,10 @@ contextPolymorphicCircuitAfterMeasurement = do
 -- when its own measurement has the same result type and context depth. The accepted
 -- counterpart is outerMeasurementKeepsItsBinding below.
 failing "ContextExtension"
-  capturedByIndependentMeasurement : (outerWire, innerWire : Fin n) -> Circuit Angle32 [] n n BitType
+  capturedByIndependentMeasurement : (outerWire, innerWire : Fin n) -> Circuit [] n n BitType
   capturedByIndependentMeasurement outerWire innerWire = do
     outer <- measure outerWire
-    let closed : Circuit Angle32 [] n n BitType
+    let closed : Circuit [] n n BitType
         closed = do
           inner <- measure innerWire
           Return outer
@@ -380,7 +380,7 @@ failing "ContextExtension"
 -- In an actual lexical descendant, the same outer name reaches across a
 -- second bit binding and refers to the first measurement.
 0 outerMeasurementKeepsItsBinding : (outerWire, innerWire : Fin n) ->
-  the (Circuit Angle32 [] n n BitType) (do outer <- measure outerWire; inner <- measure innerWire; Return outer) =
+  the (Circuit [] n n BitType) (do outer <- measure outerWire; inner <- measure innerWire; Return outer) =
     Bind (Measure outerWire) (Bind (Measure innerWire) (Return (There Here)))
 outerMeasurementKeepsItsBinding outerWire innerWire = Refl
 
@@ -388,33 +388,33 @@ outerMeasurementKeepsItsBinding outerWire innerWire = Refl
 
 -- Rejects a measurement line without `<-` before another line of a do block.
 failing "Mismatch between: BitType and UnitType"
-  doBlockUnboundMeasurement : Circuit Angle32 [] 1 1 UnitType
+  doBlockUnboundMeasurement : Circuit [] 1 1 UnitType
   doBlockUnboundMeasurement = do
     measure 0
     h 0
 
 -- Accepts the same do block with the outcome bound.
-doBlockBoundMeasurement : Circuit Angle32 [] 1 1 UnitType
+doBlockBoundMeasurement : Circuit [] 1 1 UnitType
 doBlockBoundMeasurement = do
   outcome <- measure 0
   h 0
 
 -- Rejects returning a bound outcome from a do block whose result is unit.
 failing "Mismatch between: BitType and UnitType"
-  doBlockReturnsBitAsUnit : Circuit Angle32 [] 1 1 UnitType
+  doBlockReturnsBitAsUnit : Circuit [] 1 1 UnitType
   doBlockReturnsBitAsUnit = do
     outcome <- measure 0
     Return outcome
 
 -- Rejects returning the unit result of a gate as a bit.
 failing "Mismatch between: UnitType and BitType"
-  doBlockReturnsUnitAsBit : Circuit Angle32 [] 1 1 BitType
+  doBlockReturnsUnitAsBit : Circuit [] 1 1 BitType
   doBlockReturnsUnitAsBit = do
     gateResult <- h 0
     Return gateResult
 
 -- Accepts returning an earlier outcome after later measurements and gates.
-doBlockReturnsEarlierOutcome : Circuit Angle32 [] 2 2 BitType
+doBlockReturnsEarlierOutcome : Circuit [] 2 2 BitType
 doBlockReturnsEarlierOutcome = do
   first <- measure 0
   h 1
@@ -425,30 +425,30 @@ doBlockReturnsEarlierOutcome = do
 
 -- Rejects an array measurement of three wires where two outcomes are expected.
 failing "Mismatch between"
-  arrayMeasurementWithWrongLength : Circuit Angle32 [] 3 3 (BitArrayType 2)
+  arrayMeasurementWithWrongLength : Circuit [] 3 3 (BitArrayType 2)
   arrayMeasurementWithWrongLength = measureRegister [0, 1, 2]
 
 -- Rejects an array of outcomes where a tuple of bits is expected.
 failing "Mismatch between: BitArrayType ?k and BitTupleType 2"
-  arrayWhereTupleExpected : Circuit Angle32 [] 2 2 (BitTupleType 2)
+  arrayWhereTupleExpected : Circuit [] 2 2 (BitTupleType 2)
   arrayWhereTupleExpected = measureRegister [0, 1]
 
 -- Rejects putting an array variable where a bit is expected.
 failing "Mismatch between: BitArrayType 2 and BitType"
-  arrayVariableInsideTuple : Circuit Angle32 [] 2 2 (BitTupleType 1)
+  arrayVariableInsideTuple : Circuit [] 2 2 (BitTupleType 1)
   arrayVariableInsideTuple = do
     outcomes <- measureRegister [0, 1]
     ReturnBitTuple [outcomes]
 
 -- Rejects an unbound array measurement before another line of a do block.
 failing "Mismatch between: BitArrayType ?k and UnitType"
-  doBlockUnboundArrayMeasurement : Circuit Angle32 [] 2 2 UnitType
+  doBlockUnboundArrayMeasurement : Circuit [] 2 2 UnitType
   doBlockUnboundArrayMeasurement = do
     measureRegister [0, 1]
     h 0
 
 -- Accepts measuring single wires and returning their bits as a tuple.
-doBlockReturnsBitsAsTuple : Circuit Angle32 [] 2 2 (BitTupleType 2)
+doBlockReturnsBitsAsTuple : Circuit [] 2 2 (BitTupleType 2)
 doBlockReturnsBitsAsTuple = do
   b0 <- measure 0
   h 1
@@ -456,7 +456,7 @@ doBlockReturnsBitsAsTuple = do
   ReturnBitTuple [b0, b1]
 
 -- Accepts measuring single wires and returning their bits as an array.
-doBlockReturnsBitsAsArray : Circuit Angle32 [] 2 2 (BitArrayType 2)
+doBlockReturnsBitsAsArray : Circuit [] 2 2 (BitArrayType 2)
 doBlockReturnsBitsAsArray = do
   b0 <- measure 0
   b1 <- measure 1
@@ -466,13 +466,13 @@ doBlockReturnsBitsAsArray = do
 -- the width can use them.
 
 -- Accepts the builder h in a function whose register width is erased.
-hBuilderWithErasedWidth : {0 width : Nat} -> Fin width -> Circuit Angle32 [] width width UnitType
+hBuilderWithErasedWidth : {0 width : Nat} -> Fin width -> Circuit [] width width UnitType
 hBuilderWithErasedWidth wire = h wire
 
 -- Accepts a do block of gates in a function whose register width is erased.
 doBlockWithErasedWidth : {0 width : Nat} -> (control, target : Fin width) ->
   {auto 0 controlDiffersFromTarget : Not (control = target)} ->
-  Circuit Angle32 [] width width UnitType
+  Circuit [] width width UnitType
 doBlockWithErasedWidth control target = do
   h control
   cx control target
@@ -480,7 +480,7 @@ doBlockWithErasedWidth control target = do
 -- Accepts measuring and returning an outcome when both the register width and
 -- the classical context are erased.
 measurementWithErasedWidthAndContext : {0 ctx : ClassicalContext} -> {0 width : Nat} -> Fin width ->
-  Circuit Angle32 ctx width width BitType
+  Circuit ctx width width BitType
 measurementWithErasedWidthAndContext wire = do
   outcome <- measure wire
   h wire
@@ -489,26 +489,26 @@ measurementWithErasedWidthAndContext wire = do
 -- Rejects the builder ctrl with no control wire; its counterpart with one control
 -- is builderControlDisjointFromTarget.
 failing "Can't find an implementation for IsSucc"
-  builderEmptyControls : Circuit Angle32 [] 2 2 UnitType
+  builderEmptyControls : Circuit [] 2 2 UnitType
   builderEmptyControls = DSL.MonadicCircuitBuilder.ctrl [] [] (X 1)
 
 -- Single-wire helpers, including the rotations, the U family and the phase gate, append the gate
 -- their name gives, on the wire and with the angles they are passed.
 singleWireHelpersBuildTheirGate :
-  the (List (Circuit Angle32 [] 2 2 UnitType)) [ the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.y 0)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.z 0)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.sdg 0)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.tdg 0)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.sx 0)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.sxdg 0)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.rx (MkAngle32 1) 0)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.ry (MkAngle32 1) 0)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.rz (MkAngle32 1) 0)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.u (MkAngle32 1) (MkAngle32 2) (MkAngle32 3) 0)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.u1 (MkAngle32 1) 0)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.u2 (MkAngle32 1) (MkAngle32 2) 0)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.u3 (MkAngle32 1) (MkAngle32 2) (MkAngle32 3) 0)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.p (MkAngle32 1) 0)
+  the (List (Circuit [] 2 2 UnitType)) [ the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.y 0)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.z 0)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.sdg 0)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.tdg 0)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.sx 0)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.sxdg 0)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.rx (angleFromFractionOfPi 32 1 7) 0)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.ry (angleFromFractionOfPi 32 1 7) 0)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.rz (angleFromFractionOfPi 32 1 7) 0)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.u (angleFromFractionOfPi 32 1 7) (angleFromFractionOfPi 32 2 7) (angleFromFractionOfPi 32 3 7) 0)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.u1 (angleFromFractionOfPi 32 1 7) 0)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.u2 (angleFromFractionOfPi 32 1 7) (angleFromFractionOfPi 32 2 7) 0)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.u3 (angleFromFractionOfPi 32 1 7) (angleFromFractionOfPi 32 2 7) (angleFromFractionOfPi 32 3 7) 0)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.p (angleFromFractionOfPi 32 1 7) 0)
   ]
   = [ SingleGate (Y 0)
   , SingleGate (Z 0)
@@ -516,34 +516,34 @@ singleWireHelpersBuildTheirGate :
   , SingleGate (TDG 0)
   , SingleGate (SX 0)
   , SingleGate (SXDG 0)
-  , SingleGate (RX (MkAngle32 1) 0)
-  , SingleGate (RY (MkAngle32 1) 0)
-  , SingleGate (RZ (MkAngle32 1) 0)
-  , SingleGate (U (MkAngle32 1) (MkAngle32 2) (MkAngle32 3) 0)
-  , SingleGate (U1 (MkAngle32 1) 0)
-  , SingleGate (U2 (MkAngle32 1) (MkAngle32 2) 0)
-  , SingleGate (U3 (MkAngle32 1) (MkAngle32 2) (MkAngle32 3) 0)
-  , SingleGate (P (MkAngle32 1) 0)
+  , SingleGate (RX (angleFromFractionOfPi 32 1 7) 0)
+  , SingleGate (RY (angleFromFractionOfPi 32 1 7) 0)
+  , SingleGate (RZ (angleFromFractionOfPi 32 1 7) 0)
+  , SingleGate (U (angleFromFractionOfPi 32 1 7) (angleFromFractionOfPi 32 2 7) (angleFromFractionOfPi 32 3 7) 0)
+  , SingleGate (U1 (angleFromFractionOfPi 32 1 7) 0)
+  , SingleGate (U2 (angleFromFractionOfPi 32 1 7) (angleFromFractionOfPi 32 2 7) 0)
+  , SingleGate (U3 (angleFromFractionOfPi 32 1 7) (angleFromFractionOfPi 32 2 7) (angleFromFractionOfPi 32 3 7) 0)
+  , SingleGate (P (angleFromFractionOfPi 32 1 7) 0)
   ]
 singleWireHelpersBuildTheirGate = Refl
 
 -- The global phase operation is the single-gate circuit of a global phase. It
 -- takes no wire, so it also fits a register with no wires.
 gphaseOperationIsSingleGateCircuit :
-  the (Circuit Angle32 [] 0 0 UnitType) (DSL.MonadicCircuitBuilder.gphase (MkAngle32 1)) = SingleGate (GPHASE (MkAngle32 1))
+  the (Circuit [] 0 0 UnitType) (DSL.MonadicCircuitBuilder.gphase (angleFromFractionOfPi 32 1 7)) = SingleGate (GPHASE (angleFromFractionOfPi 32 1 7))
 gphaseOperationIsSingleGateCircuit = Refl
 
 -- Controlled helpers with a fixed gate append the controlled gate of their name.
 fixedControlledHelpersBuildTheirGate :
-  the (List (Circuit Angle32 [] 2 2 UnitType)) [ the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.cy 0 1)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.cz 0 1)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.ch 0 1)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.cs 0 1)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.csdg 0 1)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.ct 0 1)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.ctdg 0 1)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.csx 0 1)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.csxdg 0 1)
+  the (List (Circuit [] 2 2 UnitType)) [ the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.cy 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.cz 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.ch 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.cs 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.csdg 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.ct 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.ctdg 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.csx 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.csxdg 0 1)
   ]
   = [ SingleGate (CY 0 1)
   , SingleGate (CZ 0 1)
@@ -559,30 +559,30 @@ fixedControlledHelpersBuildTheirGate = Refl
 
 -- Parametric controlled helpers and two-wire rotations append the gate their name gives.
 parametricTwoWireHelpersBuildTheirGate :
-  the (List (Circuit Angle32 [] 2 2 UnitType)) [ the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.crx (MkAngle32 1) 0 1)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.cry (MkAngle32 1) 0 1)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.crz (MkAngle32 1) 0 1)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.cu1 (MkAngle32 1) 0 1)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.cu2 (MkAngle32 1) (MkAngle32 2) 0 1)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.cu3 (MkAngle32 1) (MkAngle32 2) (MkAngle32 3) 0 1)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.cu (MkAngle32 1) (MkAngle32 2) (MkAngle32 3) (MkAngle32 4) 0 1)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.cp (MkAngle32 1) 0 1)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.rxx (MkAngle32 1) 0 1)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.ryy (MkAngle32 1) 0 1)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.rzz (MkAngle32 1) 0 1)
-  , the (Circuit Angle32 [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.rzx (MkAngle32 1) 0 1)
+  the (List (Circuit [] 2 2 UnitType)) [ the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.crx (angleFromFractionOfPi 32 1 7) 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.cry (angleFromFractionOfPi 32 1 7) 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.crz (angleFromFractionOfPi 32 1 7) 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.cu1 (angleFromFractionOfPi 32 1 7) 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.cu2 (angleFromFractionOfPi 32 1 7) (angleFromFractionOfPi 32 2 7) 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.cu3 (angleFromFractionOfPi 32 1 7) (angleFromFractionOfPi 32 2 7) (angleFromFractionOfPi 32 3 7) 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.cu (angleFromFractionOfPi 32 1 7) (angleFromFractionOfPi 32 2 7) (angleFromFractionOfPi 32 3 7) (angleFromFractionOfPi 32 4 7) 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.cp (angleFromFractionOfPi 32 1 7) 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.rxx (angleFromFractionOfPi 32 1 7) 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.ryy (angleFromFractionOfPi 32 1 7) 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.rzz (angleFromFractionOfPi 32 1 7) 0 1)
+  , the (Circuit [] 2 2 UnitType) (DSL.MonadicCircuitBuilder.rzx (angleFromFractionOfPi 32 1 7) 0 1)
   ]
-  = [ SingleGate (CRX (MkAngle32 1) 0 1)
-  , SingleGate (CRY (MkAngle32 1) 0 1)
-  , SingleGate (CRZ (MkAngle32 1) 0 1)
-  , SingleGate (CU1 (MkAngle32 1) 0 1)
-  , SingleGate (CU2 (MkAngle32 1) (MkAngle32 2) 0 1)
-  , SingleGate (CU3 (MkAngle32 1) (MkAngle32 2) (MkAngle32 3) 0 1)
-  , SingleGate (CU (MkAngle32 1) (MkAngle32 2) (MkAngle32 3) (MkAngle32 4) 0 1)
-  , SingleGate (CP (MkAngle32 1) 0 1)
-  , SingleGate (RXX (MkAngle32 1) 0 1)
-  , SingleGate (RYY (MkAngle32 1) 0 1)
-  , SingleGate (RZZ (MkAngle32 1) 0 1)
-  , SingleGate (RZX (MkAngle32 1) 0 1)
+  = [ SingleGate (CRX (angleFromFractionOfPi 32 1 7) 0 1)
+  , SingleGate (CRY (angleFromFractionOfPi 32 1 7) 0 1)
+  , SingleGate (CRZ (angleFromFractionOfPi 32 1 7) 0 1)
+  , SingleGate (CU1 (angleFromFractionOfPi 32 1 7) 0 1)
+  , SingleGate (CU2 (angleFromFractionOfPi 32 1 7) (angleFromFractionOfPi 32 2 7) 0 1)
+  , SingleGate (CU3 (angleFromFractionOfPi 32 1 7) (angleFromFractionOfPi 32 2 7) (angleFromFractionOfPi 32 3 7) 0 1)
+  , SingleGate (CU (angleFromFractionOfPi 32 1 7) (angleFromFractionOfPi 32 2 7) (angleFromFractionOfPi 32 3 7) (angleFromFractionOfPi 32 4 7) 0 1)
+  , SingleGate (CP (angleFromFractionOfPi 32 1 7) 0 1)
+  , SingleGate (RXX (angleFromFractionOfPi 32 1 7) 0 1)
+  , SingleGate (RYY (angleFromFractionOfPi 32 1 7) 0 1)
+  , SingleGate (RZZ (angleFromFractionOfPi 32 1 7) 0 1)
+  , SingleGate (RZX (angleFromFractionOfPi 32 1 7) 0 1)
   ]
 parametricTwoWireHelpersBuildTheirGate = Refl

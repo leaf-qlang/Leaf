@@ -15,7 +15,7 @@ Qubits are represented using a language of expressions denoting vectors or state
 
 ```leaf
 let sq: qstate = zero + one;
-let sq: qstate = zero - phase(turns(1.0/3.0)) * one;
+let sq: qstate = zero - phase(turns(1, 3)) * one;
 ```
 
 Variables of type `qstate` can be combined into an array of same type using the tensor() prelude function:
@@ -23,7 +23,7 @@ Variables of type `qstate` can be combined into an array of same type using the 
 let sq1: qstate = zero + one;
 let sq2: qstate = zero - one;
 let sq: [qstate; 2] = sq1.tensor(sq2);
-let sq: [qstate; 2] = plus.tensor(zero - phase(turns(1.0/3.0)) * one);
+let sq: [qstate; 2] = plus.tensor(zero - phase(turns(1, 3)) * one);
 ```
 
 An implementation of Hadamard gate using `sif/then/selse` pattern is shown next:

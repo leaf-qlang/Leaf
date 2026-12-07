@@ -193,7 +193,7 @@ A barrier cannot consume qubits, so its qubit arguments must be borrowed. With n
 
 The angle arguments of parameterized gates can be of type param, angle32 or angle64, or it can be float literals.
 
-(i) angle32 and angle64 are signed 32-bit or 64-bit integers representing equally spaced values in [-2π, 2π), with steps of 4π/2^32 and 4π/2^64. A floating-point value is reduced modulo 4π and rounded to the nearest step. The OpenQASM 3 output writes each angle as a multiple of π, which the target computes as a double. This is exact for angle32 but not for angle64: there the angle is only as precise as a double, about 10⁻¹⁵ rad, and an angle64 within that distance of 0 may become 0.
+(i) an angle is stored exactly, as a rational multiple of π in lowest terms in [-2π, 2π), with a denominator of at most 2^62. angle32 and angle64 set the width of the OpenQASM 3 angle it is written as, e.g. `angle[32](3*pi/7)`; the target rounds it to a step of 2π/2^32 or 2π/2^64. The target computes the angle as a double first, so an angle64 is only as precise as a double, about 10⁻¹⁵ rad. A floating-point value is reduced modulo 4π and rounded to the nearest multiple of 2π/2^32 for angle32, or of 4π/2^64 for angle64.
 
 
 ```leaf
@@ -210,15 +210,15 @@ let x: f64 = 0.25;
 let q: qbit = U1(x as angle64, q);
 ```
 
-(iii) use the turns() prelude function to convert a fraction of 2π into an angle: applied to an f32 it gives an angle32, and applied to an f64 an angle64.
+(iii) use turns(n, d) to write the fraction n/d of 2π; n and d are integers, d > 0. The expected type selects angle32 or angle64, angle32 by default. The result is exact for d up to 2^62; a constant d above 2^62 is a compile error, and otherwise the result is rounded like a floating-point value.
 
 ```leaf
-turns(0.25) = π/2;
-turns(-0.25) = -π/2;
+turns(1, 4) = π/2;
+turns(-1, 4) = -π/2;
 ```
 
 ```leaf
-let q: qbit = U1(turns(1.0 / 7.0), q);
+let q: qbit = U1(turns(1, 7), q);
 ```
 
 (iv) use symbolic compile-time parameters that get compiled to OpenQASM "input" parameters.

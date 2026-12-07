@@ -363,11 +363,11 @@ constantMathValueTests = Test.do
       `shouldBe` accepted
 
   test "turns converts a quarter turn to radians" $
-    typeCheckOutcome "const A: angle64 = turns(0.25); const N: u32 = if A > 1.57 && A < 1.58 { 1 } else { 0 }; fn f() { let a: [i32; N as usize] = [0; 1]; }"
+    typeCheckOutcome "const A: angle64 = turns(1, 4); const N: u32 = if A > 1.57 && A < 1.58 { 1 } else { 0 }; fn f() { let a: [i32; N as usize] = [0; 1]; }"
       `shouldBe` accepted
 
-  test "turns normalizes negative turns and turns larger than one" $
-    typeCheckOutcome "const A: angle64 = turns(-0.25); const B: angle64 = turns(1.25); const N: u32 = if A > 4.71 && A < 4.72 && B > 1.57 && B < 1.58 { 1 } else { 0 }; fn f() { let a: [i32; N as usize] = [0; 1]; }"
+  test "turns reduces modulo two full turns into [-2π, 2π)" $
+    typeCheckOutcome "const A: angle64 = turns(-1, 4); const B: angle64 = turns(5, 4); const N: u32 = if A > -1.58 && A < -1.57 && B > -4.72 && B < -4.71 { 1 } else { 0 }; fn f() { let a: [i32; N as usize] = [0; 1]; }"
       `shouldBe` accepted
 
   test "min and max select the smaller and larger operand" $
@@ -418,7 +418,7 @@ constEligibilityTests = Test.do
       `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 16))
 
   test "turns is const" $
-    typeCheckOutcome "const QUARTER: angle64 = turns(0.25);" `shouldBe` accepted
+    typeCheckOutcome "const QUARTER: angle64 = turns(1, 4);" `shouldBe` accepted
 
   test "len is const" $
     typeCheckOutcome "const N: usize = len([1, 2, 3]); fn f() { let a: [i32; N] = [0; 3]; }" `shouldBe` accepted

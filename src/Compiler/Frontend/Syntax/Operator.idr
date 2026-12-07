@@ -83,7 +83,7 @@ implementation Show UnaryOperator where
 --   * `.tensor(...)` etc.    -- method-call syntax, not an operator
 --
 -- Note `+`, `-`, `*` also build qstate expressions
--- (zero - phase(turns(1.0/3.0)) * one); surface-syntactically they are the
+-- (zero - phase(turns(1, 3)) * one); surface-syntactically they are the
 -- same operators, and the quantum reading is a typing concern.
 --------------------------------------------------------------------------------
 

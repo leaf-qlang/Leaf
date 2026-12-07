@@ -173,8 +173,9 @@ abs(), exp(), ceil(), floor(), ln(), log2(), log10(), max(), min(), round(), sqr
 Param()
 // phase() is a complex-valued helper function part of prelude needed for quantum states specification: phase(1.23) = exp(i * 1.23)
 phase()
-// turns() converts a fraction of 2π to an angle. An f32 gives an angle32 and an f64 gives an angle64.
-// turns(0.25) gives π/2 and turns(0.5) gives π. One full turn, turns(1.0), is stored as -2π.
+// turns(n, d) converts the fraction n/d of 2π to an angle; n and d are integers, d > 0.
+// The expected type selects angle32 or angle64, angle32 by default. turns(1, 4) gives π/2; turns(1, 1) is stored as -2π.
+// The result is exact for d <= 2^62. A constant d > 2^62 is a compile error; otherwise the result is rounded as a floating-point value is.
 turns()
 
 //////////////////////////////////////////////////////////////
@@ -191,9 +192,10 @@ turns()
 bit, qbit, qstate
 
 // additional quantum types:
-// - angle32 and angle64 store radians modulo 4π in signed fixed-point form. At width w (32 or 64),
-//   the stored integer r represents r × 4π/2^w radians in [-2π, 2π).
-//   Converting a floating-point value in radians reduces it modulo 4π and rounds it to the nearest step.
+// - angle32 and angle64 store an angle exactly, as a rational multiple of π in lowest terms in [-2π, 2π), with a denominator of at most 2^62.
+//   The width w (32 or 64) is that of the OpenQASM angle[w] it is written as; the target rounds it to a step of 2π/2^w.
+//   The target computes the angle as a double first, so an angle64 is only as precise as a double, about 10⁻¹⁵ rad.
+//   Converting a floating-point value reduces it modulo 4π and rounds it to the nearest multiple of 2π/2^32 for angle32, or of 4π/2^64 for angle64.
 // - symbolic compile-time parameters param type is similar to Qiskit's Parameter type
 angle32, angle64, param
 
@@ -630,8 +632,8 @@ let q: qbit = U1(x as angle64, q);
 let angle: angle64 = 1.07;
 let q: qbit = U1(angle, q);
 
-// (iii) angle32 and angle64 can be specified using the turns() prelude function to convert floating point numbers to angles: turns(0.25) = π/2
-let angle: angle64 = turns(0.25);
+// (iii) angle32 and angle64 can be specified exactly using the turns() prelude function: turns(1, 4) = π/2
+let angle: angle64 = turns(1, 4);
 let q: qbit = U1(angle, q);
 
 // (iv) use of symbolic compile-time parameters for parameterized gates:
@@ -725,8 +727,8 @@ CP(1.0, &q0, &q1);
 let angle: angle32 = 1.0e-12;
 let q: qbit = U1(angle, q);
 
-// use the turns() prelude function to convert a fraction of a full turn, given as an f32 or f64, into an angle32 or angle64: turns(0.25) = π/2
-let q: qbit = U1(turns(0.25), q);
+// use the turns() prelude function to convert a fraction n/d of a full turn into an angle: turns(1, 4) = π/2
+let q: qbit = U1(turns(1, 4), q);
 
 // use of symbolic compile-time parameters for parameterized gates:
 let theta = Param("theta");
@@ -918,13 +920,13 @@ let sq2: qstate = one;
 // zero/one/plus/minus/plusi/minusi can be added/subtracted and multiplied by complex phases using the phase() and possibly turns() built-in functions
 // the normalization factor of a qstate expression is ignored, same goes for the global phase of a qstate, so the following are all valid qstate expressions:
 let sq: qstate = zero + one;
-let sq: qstate = zero - phase(turns(1.0/3.0)) * one;
+let sq: qstate = zero - phase(turns(1, 3)) * one;
 
 // qstate variables can be combined into an array of qstates using the tensor() built-in function:
 let sq1: qstate = zero + one;
 let sq2: qstate = zero - one;
 let sq: [qstate; 2] = sq1.tensor(sq2);
-let sq: [qstate; 2] = plus.tensor(zero - phase(turns(1.0/3.0)) * one);
+let sq: [qstate; 2] = plus.tensor(zero - phase(turns(1, 3)) * one);
 
 // qstate type variable can be initialized from a basis string literals:
 let sq: qstate = bs"0";
@@ -951,9 +953,9 @@ let sq: [qstate; 4] = bs"iI01";
 
    // state expressions are built using zero/one/plus/minus/plusi/minusi basis string literals, phase() function for applying complex phases, and tensor operator for combining states of multiple qubits:
   sif q then
-    (zero + one).tensor(zero - phase(turns(1.0/3.0)) * one)
+    (zero + one).tensor(zero - phase(turns(1, 3)) * one)
   selse
-    (plus - minus).tensor(plus + phase(turns(1.0/3.0)) * minus);
+    (plus - minus).tensor(plus + phase(turns(1, 3)) * minus);
 
   // an implementation of X gate using sif/selse syntax, note that while the branches of sif/then/selse are both qstate expressions the type returned by the quantum conditional expression sif/then/selse is qubit.
   unitary fn x(q: qbit) -> qbit {
@@ -1107,13 +1109,13 @@ smatch &qs {
 
 // state expressions are built using zero/one/plus/minus/plusi/minusi basis string literals, phase() and possibly turns function for applying complex phases, and tensor operator for combining states of multiple qubits.
 smatch &qs {
-  bs"00" => (zero + one).tensor(zero - phase(turns(1.0/4.0)) * one),
-  bs"01" => (plus - minus).tensor(plus + phase(turns(1.0/4.0)) * minus),
-  bs"10" => (zero - one).tensor(zero + phase(turns(1.0/4.0)) * one),
-  bs"11" => (plus - minus).tensor(plus - phase(turns(1.0/4.0)) * minus),
+  bs"00" => (zero + one).tensor(zero - phase(turns(1, 4)) * one),
+  bs"01" => (plus - minus).tensor(plus + phase(turns(1, 4)) * minus),
+  bs"10" => (zero - one).tensor(zero + phase(turns(1, 4)) * one),
+  bs"11" => (plus - minus).tensor(plus - phase(turns(1, 4)) * minus),
 }
 
-phase(turns(1.0/4.0))  // the same as: exp(i * π/2)
+phase(turns(1, 4))  // the same as: exp(i * π/2)
 
 ////////////////////////////////
 // (27) Rust block expressions:
@@ -1815,7 +1817,7 @@ let angle: angle64 = 1.88;
 phase(angle)
 
 // you can combine the phase() prelude function with turns() prelude function: exp(i * π/2)
-phase(turns(0.25))
+phase(turns(1, 4))
 
 ///////////////////////////////////////////////////////////
 // (66) Like in Rust function arguments can be references:

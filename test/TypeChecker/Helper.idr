@@ -203,6 +203,10 @@ bit : LeafType
 bit = LeafPrimitiveType TypPrimBit
 
 export
+angle32 : LeafType
+angle32 = LeafPrimitiveType TypPrimAngle32
+
+export
 angle64 : LeafType
 angle64 = LeafPrimitiveType TypPrimAngle64
 

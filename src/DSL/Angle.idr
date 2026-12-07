@@ -1,76 +1,98 @@
 module DSL.Angle
 
+import public Data.So
+
 %default total
 
 --------------------------------------------------------------------------------
 -- Angles of gates
 --
--- An angle is a signed integer whose full range is one period of 4π: the raw
--- value r of a w-bit angle stands for r·4π/2^w. So the raw values
--- [-2^(w-1), 2^(w-1)) cover [-2π, 2π), and integer wrap-around reduces every
--- result modulo 4π. The period is 4π, not 2π, because gates such as RX(θ)
--- repeat only every 4π: RX(θ + 2π) = -RX(θ), and under a control that sign is
--- an observable relative phase.
+-- An angle is a rational multiple of π, numerator·π/denominator, kept modulo
+-- 4π in [-2π, 2π) and in lowest terms, so each angle has one representation.
+-- Arithmetic on angles is exact. The period is 4π, not 2π, because gates such
+-- as RX(θ) repeat only every 4π: RX(θ + 2π) = -RX(θ), and under a control that
+-- sign is an observable relative phase.
+--
+-- The denominator is at most 2^62, so the numbers that the OpenQASM output
+-- writes for an angle, a numerator below 2^63 and the denominator, fit in a
+-- signed 64-bit integer. π/2^62 is two steps of an angle[64].
+--
+-- bitWidth is the width w, from 32 to 64, of the OpenQASM angle[w] that the
+-- angle is written as. That angle[w] holds the angle rounded to a step of
+-- 2π/2^w.
+--
+-- The invariants are erased Bool checks. An angle with literal fields, such as
+-- MkAngle 3 7 32 Oh Oh Oh Oh Oh, is checked while Idris type checks.
 --------------------------------------------------------------------------------
 
+-- The greatest common divisor, by Euclid's algorithm. gcd of Data.Nat does not
+-- reduce while Idris type checks, and its Nat remainder takes time
+-- proportional to the quotient, which is far too slow for a denominator such
+-- as 2^62.
 public export
-data Angle32 : Type where
-  MkAngle32 : (angle : Int32) -> Angle32
+greatestCommonDivisor : Integer -> Integer -> Integer
+greatestCommonDivisor a 0 = abs a
+greatestCommonDivisor a b = assert_total (greatestCommonDivisor b (a `mod` b))
 
+-- The largest denominator of an angle, 2^62. Types name it qualified, since
+-- Idris binds the bare name there as an implicit variable.
 public export
-data Angle64 : Type where
-  MkAngle64 : (angle : Int64) -> Angle64
+largestAngleDenominator : Integer
+largestAngleDenominator = 4611686018427387904
 
+-- Represents the angle numerator·π/denominator, in [-2π, 2π), in lowest terms.
+-- bitWidth is the target OpenQASM angle width in bits.
 public export
-interface Int4PiAngle angle where
-  -- The width w of the angle in bits.
-  angleBitWidth : Nat
-  -- The raw value of the angle, in [-2^(w-1), 2^(w-1)).
-  rawAngle : angle -> Integer
-  -- The angle of a raw value, reduced modulo 2^w, which is modulo 4π.
-  angleFromRawAngle : Integer -> angle
-  -- π, whose raw value is 2^(w-2).
-  piAngle : angle
+record Angle where
+  constructor MkAngle
+  numerator : Integer
+  denominator : Integer
+  bitWidth : Nat
+  0 denominatorPos : So (denominator > 0)
+  0 denominatorBounded : So (denominator <= DSL.Angle.largestAngleDenominator)
+  0 inRange : So (-2 * denominator <= numerator && numerator < 2 * denominator)
+  0 coprime : So (greatestCommonDivisor numerator denominator == 1)
+  0 validBitWidth : So (bitWidth >= 32 && bitWidth <= 64)
 
+-- A proof that condition holds, if it does. Data.So.choose decides the same,
+-- but it is not public export, so it does not reduce while Idris type checks.
 public export
-Int4PiAngle Angle32 where
-  angleBitWidth = 32
-  rawAngle (MkAngle32 x) = cast x
-  angleFromRawAngle x = MkAngle32 (fromInteger x)
-  piAngle = MkAngle32 0x40000000
+soIfTrue : (condition : Bool) -> Maybe (So condition)
+soIfTrue True  = Just Oh
+soIfTrue False = Nothing
 
+-- The angle numerator·π/denominator, reduced modulo 4π into [-2π, 2π) and to
+-- lowest terms. Reducing does not raise the denominator, so the reduced
+-- fraction always meets the invariants of Angle, and the crash cannot happen;
+-- Idris cannot prove this about Integer arithmetic.
 public export
-Int4PiAngle Angle64 where
-  angleBitWidth = 64
-  rawAngle (MkAngle64 x) = cast x
-  angleFromRawAngle x = MkAngle64 (fromInteger x)
-  piAngle = MkAngle64 0x4000000000000000
-
--- Idris uses this hint when it needs an Int4PiAngle implementation for an
--- angle type that nothing fixes. That is the case for a circuit without
--- angles, which has the same inverse and the same OpenQASM output for every
--- angle type, so there the choice changes nothing. It is also the case for a
--- circuit whose angles are all generic, such as piAngle, halfPiAngle or
--- angleFromRawAngle r. Such a circuit gets 32-bit angles: its OpenQASM output
--- uses angle[32], and angleFromRawAngle 1 is 4π/2^32, not 4π/2^64. A type
--- annotation, such as Circuit Angle64, selects 64-bit angles instead.
-%defaulthint
-public export
-angle32WhenNoAngleIsUsed : Int4PiAngle Angle32
-angle32WhenNoAngleIsUsed = %search
+angleFromFractionOfPi :
+  (bitWidth : Nat) -> (numerator, denominator : Integer) ->
+  {auto 0 denominatorPos : So (denominator > 0)} ->
+  {auto 0 denominatorBounded : So (denominator <= DSL.Angle.largestAngleDenominator)} ->
+  {auto 0 validBitWidth : So (bitWidth >= 32 && bitWidth <= 64)} ->
+  Angle
+angleFromFractionOfPi bitWidth numerator denominator =
+  let numeratorInRange = (numerator + 2 * denominator) `mod` (4 * denominator) - 2 * denominator
+      commonDivisor = greatestCommonDivisor numeratorInRange denominator
+      reducedNumerator = numeratorInRange `div` commonDivisor
+      reducedDenominator = denominator `div` commonDivisor
+  in case ( soIfTrue (reducedDenominator > 0)
+          , soIfTrue (reducedDenominator <= largestAngleDenominator)
+          , soIfTrue (-2 * reducedDenominator <= reducedNumerator && reducedNumerator < 2 * reducedDenominator)
+          , soIfTrue (greatestCommonDivisor reducedNumerator reducedDenominator == 1) ) of
+       (Just denominatorPos, Just denominatorBounded, Just inRange, Just coprime) =>
+         MkAngle reducedNumerator reducedDenominator bitWidth denominatorPos denominatorBounded inRange coprime validBitWidth
+       _ => assert_total (idris_crash "angleFromFractionOfPi: the reduced fraction breaks an invariant of Angle")
 
 -- Negating -2π gives -2π again, which is 2π modulo 4π.
 public export
-negateAngle : Int4PiAngle angle => angle -> angle
-negateAngle theta = angleFromRawAngle (negate (rawAngle theta))
+negateAngle : Angle -> Angle
+negateAngle (MkAngle numerator denominator bitWidth denominatorPos denominatorBounded _ _ validBitWidth) =
+  angleFromFractionOfPi bitWidth (negate numerator) denominator
 
+-- π/2, with the bit width of the given angle.
 public export
-halfPiAngle : Int4PiAngle angle => angle
-halfPiAngle = angleFromRawAngle (rawAngle (the angle piAngle) `div` 2)
-
--- The angle in radians. The raw value of π is a power of 2, so the only
--- roundings are that of the raw value, for an angle wider than 53 bits, and
--- that of the product with π. So a 64-bit angle just below 2π may give 2π.
-public export
-angleInRadians : Int4PiAngle angle => angle -> Double
-angleInRadians theta = cast (rawAngle theta) / cast (rawAngle (the angle piAngle)) * Prelude.pi
+halfPiAngleWithBitWidthOf : Angle -> Angle
+halfPiAngleWithBitWidthOf (MkAngle _ _ bitWidth _ _ _ _ validBitWidth) =
+  MkAngle 1 2 bitWidth Oh Oh Oh Oh validBitWidth

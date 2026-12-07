@@ -212,11 +212,11 @@ gatesProgram = """
       let q: qbit = U1(0.25, q);
       let angle: angle64 = 3.141592653589793;
       let q: qbit = U1(angle, q);
-      let angle: angle64 = turns(0.25);
+      let angle: angle64 = turns(1, 4);
       let q: qbit = U1(angle, q);
       let theta = Param("theta");
       let q: qbit = U1(theta, q);
-      let q: qbit = U1(turns(0.25), q);
+      let q: qbit = U1(turns(1, 4), q);
       discard(q);
       (q0, q1)
   }

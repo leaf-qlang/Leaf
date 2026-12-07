@@ -7,6 +7,7 @@ import Backend.OpenQasm3CircuitProgramTest
 import Backend.OpenQasm3UnitaryGateSerializerTest
 import Backend.OpenQasm3SingleGateProgramTest
 import DSL.AdjointCompileTimeTest
+import DSL.AngleCompileTimeTest
 import DSL.CircuitCompileTimeTest
 import DSL.CircuitInverseSupportCompileTimeTest
 import DSL.ClassicalCompileTimeTest

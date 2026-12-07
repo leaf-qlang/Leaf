@@ -110,22 +110,22 @@ separateWiresAreDisjoint = [%search, %search]
 -- hint. Nonzero operands and permutations catch hints that prematurely choose FZ.
 
 -- Accepts CX on distinct nonzero wires in both operand orders.
-cxWithDistinctNonzeroWires : List (UnitaryGate Angle32 3)
+cxWithDistinctNonzeroWires : List (UnitaryGate 3)
 cxWithDistinctNonzeroWires = [CX 1 2, CX 2 1]
 
 -- Accepts SWAP of distinct high-index wires in both operand orders.
-swapWithDistinctNonzeroWires : List (UnitaryGate Angle32 5)
+swapWithDistinctNonzeroWires : List (UnitaryGate 5)
 swapWithDistinctNonzeroWires = [SWAP 3 4, SWAP 4 3]
 
 -- Accepts Toffoli gates in every wire order, with all three inequalities
 -- inferred automatically.
-toffoliWirePermutations : List (UnitaryGate Angle32 3)
+toffoliWirePermutations : List (UnitaryGate 3)
 toffoliWirePermutations =
   [CCX 0 1 2, CCX 0 2 1, CCX 1 0 2, CCX 1 2 0, CCX 2 0 1, CCX 2 1 0]
 
 -- Accepts Fredkin gates in every wire order, with all three inequalities
 -- inferred automatically.
-fredkinWirePermutations : List (UnitaryGate Angle32 3)
+fredkinWirePermutations : List (UnitaryGate 3)
 fredkinWirePermutations =
   [CSWAP 0 1 2, CSWAP 0 2 1, CSWAP 1 0 2, CSWAP 1 2 0, CSWAP 2 0 1, CSWAP 2 1 0]
 
@@ -136,7 +136,7 @@ absenceDecisions : ( isNo (decNotElem (the (Fin 3) 1) [1, 2]) = True
 absenceDecisions = (Refl, Refl, Refl)
 
 -- The decision supplies the erased constructor argument for an unknown measurement vector.
-checkedMeasurement : {k : Nat} -> (wires : Vect k (Fin n)) -> Maybe (Circuit Angle32 [] n n (BitArrayType k))
+checkedMeasurement : {k : Nat} -> (wires : Vect k (Fin n)) -> Maybe (Circuit [] n n (BitArrayType k))
 checkedMeasurement wires = case decAllDistinct wires of
   Yes distinct => Just (MeasureArray wires {distinct})
   No _ => Nothing
@@ -149,7 +149,7 @@ measurementDecisions :
 measurementDecisions = (Refl, Refl, Refl)
 
 -- The separate positive decisions can be passed directly to a generic Controlled gate.
-checkedControl : {k : Nat} -> (controls : Vect k (Fin n)) -> Vect k QState -> UnitaryGate Angle32 n -> Maybe (UnitaryGate Angle32 n)
+checkedControl : {k : Nat} -> (controls : Vect k (Fin n)) -> Vect k QState -> UnitaryGate n -> Maybe (UnitaryGate n)
 checkedControl controls states gate = case isItSucc k of
   No _ => Nothing
   Yes hasControls => case decAllDistinct controls of
@@ -168,6 +168,6 @@ nestedControlDecisions = (Refl, Refl, Refl)
 -- Nested controls and a two-wire primitive can together use every slot of a
 -- register. The gate constructors check that the four operands are distinct,
 -- and proof search finds the same for a measurement of all of them.
-measureOperandsOfFullRegisterGate : Circuit Angle32 [] 4 4 (BitArrayType 4)
+measureOperandsOfFullRegisterGate : Circuit [] 4 4 (BitArrayType 4)
 measureOperandsOfFullRegisterGate =
-  MeasureArray (snd (wiresUnitary (the (UnitaryGate Angle32 4) (Controlled [3] [One] (Controlled [1] [Zero] (CX 2 0))))))
+  MeasureArray (snd (wiresUnitary (the (UnitaryGate 4) (Controlled [3] [One] (Controlled [1] [Zero] (CX 2 0))))))
