@@ -14,7 +14,7 @@
 
 <br/>
 
-![Alpha](https://img.shields.io/badge/alpha-Fall_2026-orange)
+![Alpha](https://img.shields.io/badge/alpha-Feb_2027-orange)
 [![Tests](https://github.com/radumarg/leaf-qpl/actions/workflows/test.yml/badge.svg)](https://github.com/radumarg/leaf-qpl/actions/workflows/test.yml)
 [![Commit activity](https://img.shields.io/github/commit-activity/m/radumarg/leaf-qpl.svg)](https://github.com/radumarg/leaf-qpl/commits)
 [![Issues](https://img.shields.io/github/issues/radumarg/leaf-qpl)](https://github.com/radumarg/leaf-qpl/issues)
