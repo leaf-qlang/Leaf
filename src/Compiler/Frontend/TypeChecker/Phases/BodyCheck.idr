@@ -202,8 +202,8 @@ resolvedTcTypeToDiagnosticLeafType inferenceVariables tcType =
 
 reportTypeMismatch : SourceSpan -> (expected : TcType) -> (actual : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
 reportTypeMismatch sourceSpan expectedType actualType = do
-  resolvedExpectedType <- liftInferenceOperation (resolveTcTypeThroughParentReferences expectedType)
-  resolvedActualType <- liftInferenceOperation (resolveTcTypeThroughParentReferences actualType)
+  resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences expectedType)
+  resolvedActualType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences actualType)
   checkerState <- get
   let inferenceVariables = checkerState.inferenceState.inferenceVariables
   case (resolvedTcTypeToDiagnosticLeafType inferenceVariables resolvedExpectedType,
@@ -217,19 +217,19 @@ unifyQuantumUsagesAndReturnWhetherTheyMatch expectedQuantumUsage actualQuantumUs
     (KnownQuantumUsage expectedQualifier, KnownQuantumUsage actualQualifier) =>
       pure (expectedQualifier == actualQualifier)
     (UnknownQuantumUsage expectedRootId, KnownQuantumUsage actualQualifier) => do
-      liftInferenceOperation (recordInferenceVariableState expectedRootId (FixedQuantumUsage actualQualifier))
+      liftInferenceOperationIntoTypeChecker (recordInferenceVariableState expectedRootId (FixedQuantumUsage actualQualifier))
       pure True
     (KnownQuantumUsage expectedQualifier, UnknownQuantumUsage actualRootId) => do
-      liftInferenceOperation (recordInferenceVariableState actualRootId (FixedQuantumUsage expectedQualifier))
+      liftInferenceOperationIntoTypeChecker (recordInferenceVariableState actualRootId (FixedQuantumUsage expectedQualifier))
       pure True
     (UnknownQuantumUsage expectedRootId, UnknownQuantumUsage actualRootId) => do
-      liftInferenceOperation (mergeQuantumUsageVariables expectedRootId actualRootId)
+      liftInferenceOperationIntoTypeChecker (mergeQuantumUsageVariables expectedRootId actualRootId)
       pure True
 
 unifyAndReturnWhetherTypesMatch : SourceSpan -> (expected : TcType) -> (actual : TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
 unifyAndReturnWhetherTypesMatch sourceSpan expectedType actualType = do
-  resolvedExpectedType <- liftInferenceOperation (resolveTcTypeThroughParentReferences expectedType)
-  resolvedActualType <- liftInferenceOperation (resolveTcTypeThroughParentReferences actualType)
+  resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences expectedType)
+  resolvedActualType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences actualType)
   case (resolvedExpectedType, resolvedActualType) of
     (TcVariable expectedRootId, TcVariable actualRootId) =>
       mergeTypeVariablesUnlessLiteralDomainsClash expectedRootId actualRootId
@@ -292,25 +292,25 @@ unifyAndReturnWhetherTypesMatch sourceSpan expectedType actualType = do
     -- letting mergeTypeVariables report it, keeps the report on the whole types.
     mergeTypeVariablesUnlessLiteralDomainsClash : (expectedRootId : Nat) -> (actualRootId : Nat) -> StateT TypeCheckerState (Either CheckFailure) Bool
     mergeTypeVariablesUnlessLiteralDomainsClash expectedRootId actualRootId = do
-      (_, expectedRootState) <- liftInferenceOperation (findInferenceVariableRootAndShortenPath expectedRootId)
-      (_, actualRootState) <- liftInferenceOperation (findInferenceVariableRootAndShortenPath actualRootId)
+      (_, expectedRootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath expectedRootId)
+      (_, actualRootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath actualRootId)
       case (expectedRootState, actualRootState) of
         (OpenTypeVariable IntegerLiteralDomain _, OpenTypeVariable FloatLiteralDomain _) => pure False
         (OpenTypeVariable FloatLiteralDomain _, OpenTypeVariable IntegerLiteralDomain _) => pure False
         _ => do
-          liftInferenceOperation (mergeTypeVariables sourceSpan expectedRootId actualRootId)
+          liftInferenceOperationIntoTypeChecker (mergeTypeVariables sourceSpan expectedRootId actualRootId)
           pure True
 
     -- The occurs check runs before the root is fixed, so no variable stands for an infinite type.
     fixTypeVariableIfTypeIsInItsDomain : (rootId : Nat) -> (candidateType : TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
     fixTypeVariableIfTypeIsInItsDomain rootId candidateType = do
-      (_, rootState) <- liftInferenceOperation (findInferenceVariableRootAndShortenPath rootId)
+      (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
       case rootState of
         OpenTypeVariable variableDomain _ =>
           if typeIsInVariableDomain candidateType variableDomain
             then do
-              liftInferenceOperation (checkVariableDoesNotOccurInType sourceSpan rootId candidateType)
-              liftInferenceOperation (recordInferenceVariableState rootId (FixedTypeVariable candidateType))
+              liftInferenceOperationIntoTypeChecker (checkVariableDoesNotOccurInType sourceSpan rootId candidateType)
+              liftInferenceOperationIntoTypeChecker (recordInferenceVariableState rootId (FixedTypeVariable candidateType))
               pure True
             else pure False
         _ =>
@@ -328,8 +328,8 @@ isAssignableTo : SourceSpan -> (actual : TcType) -> (expected : TcType) -> State
 isAssignableTo sourceSpan actualType expectedType = do
   let resolveAssignedValueType = resolveTcTypeThroughParentReferences actualType
   let resolveExpectedType = resolveTcTypeThroughParentReferences expectedType
-  resolvedAssignedValueType <- liftInferenceOperation resolveAssignedValueType
-  resolvedExpectedType <- liftInferenceOperation resolveExpectedType
+  resolvedAssignedValueType <- liftInferenceOperationIntoTypeChecker resolveAssignedValueType
+  resolvedExpectedType <- liftInferenceOperationIntoTypeChecker resolveExpectedType
   case (resolvedAssignedValueType, resolvedExpectedType) of
     (TcNeverType, _) => pure ()
     (TcFunctionType actualEffect actualSupportKinds actualParameterTypes actualResultType,
@@ -348,8 +348,8 @@ isAssignableTo sourceSpan actualType expectedType = do
 
 joinTypesAndReturnNothingIfIncompatible : SourceSpan -> (firstAlternative : TcType) -> (secondAlternative : TcType) -> StateT TypeCheckerState (Either CheckFailure) (Maybe TcType)
 joinTypesAndReturnNothingIfIncompatible sourceSpan firstAlternativeType secondAlternativeType = do
-  resolvedFirstAlternativeType <- liftInferenceOperation (resolveTcTypeThroughParentReferences firstAlternativeType)
-  resolvedSecondAlternativeType <- liftInferenceOperation (resolveTcTypeThroughParentReferences secondAlternativeType)
+  resolvedFirstAlternativeType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences firstAlternativeType)
+  resolvedSecondAlternativeType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences secondAlternativeType)
   case (resolvedFirstAlternativeType, resolvedSecondAlternativeType) of
     (TcNeverType, _) => pure (Just resolvedSecondAlternativeType)
     (_, TcNeverType) => pure (Just resolvedFirstAlternativeType)
@@ -407,16 +407,11 @@ joinTypes sourceSpan firstAlternativeType secondAlternativeType = do
 ||| The primitive an expected type resolves to, which checking mode passes to a literal.
 resolvedExpectedPrimitive : (expected : TcType) -> StateT TypeCheckerState (Either CheckFailure) (Maybe TypPrimName)
 resolvedExpectedPrimitive expectedType = do
-  resolvedExpectedType <- liftInferenceOperation (resolveTcTypeThroughParentReferences expectedType)
+  resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences expectedType)
   pure $ case resolvedExpectedType of
     TcPrimitiveType primitiveName => Just primitiveName
     _ => Nothing
 
-||| Types an integer literal, negated as a whole when it is the direct operand of a
-||| unary minus; the AstInfo is that of the literal or of the negation. A suffixed
-||| literal, or one whose expected primitive is known, is typed and range-checked at
-||| once; against a non-integer expected primitive this is TypeMismatch expected i32.
-||| Any other literal gets a fresh {integer} variable and is range-checked at writeback.
 typeIntegerLiteral : (isNegated : Bool) -> AstInfo -> (rawLiteralText : String) -> (expectedPrimitive : Maybe TypPrimName) -> StateT TypeCheckerState (Either CheckFailure) TcType
 typeIntegerLiteral isNegated literalInfo rawLiteralText expectedPrimitive =
   case (expectedPrimitive, integerLiteralSuffixType rawLiteralText) of
@@ -425,8 +420,9 @@ typeIntegerLiteral isNegated literalInfo rawLiteralText expectedPrimitive =
         Nothing => unreachable __FILE__ {function = "typeIntegerLiteral"} {reason = "the lexer accepted a malformed integer literal: " ++ rawLiteralText}
         Just literalMagnitude => do
           let literalValue = if isNegated then negate (cast literalMagnitude) else cast literalMagnitude
-          literalVariable <- liftInferenceOperation (freshTypeVariable literalInfo.span IntegerLiteralDomain)
+          literalVariable <- liftInferenceOperationIntoTypeChecker (freshTypeVariable literalInfo.span IntegerLiteralDomain)
           recordIntegerLiteral literalInfo.span literalInfo.nodeId literalValue
+          when isNegated $ recordDeferredTypeRuleCheck (DeferredUnaryOperatorCheck literalInfo.span UnaryNegate literalVariable)
           pure literalVariable
     _ => do
       let literalTypeResult : Either TypeError (TypPrimName, Integer)
@@ -447,8 +443,8 @@ typeFloatLiteral literalSpan rawLiteralText expectedPrimitive =
     (Nothing, Just primitiveName) =>
       if typeIsInVariableDomain (TcPrimitiveType primitiveName) FloatLiteralDomain
         then pure (TcPrimitiveType primitiveName)
-        else liftInferenceOperation (freshTypeVariable literalSpan FloatLiteralDomain)
-    (Nothing, Nothing) => liftInferenceOperation (freshTypeVariable literalSpan FloatLiteralDomain)
+        else liftInferenceOperationIntoTypeChecker (freshTypeVariable literalSpan FloatLiteralDomain)
+    (Nothing, Nothing) => liftInferenceOperationIntoTypeChecker (freshTypeVariable literalSpan FloatLiteralDomain)
 
 ||| A local of this body has the type its binding recorded; any other symbol has the
 ||| type pass A recorded. The prelude `phase` and `Param` have no value type: `phase`
@@ -479,15 +475,385 @@ inferNameType nameSpan symbolId = do
                 _ => notImplemented __FILE__ {function = "inferNameType"} {feature = "modules used as values"}
 
 --------------------------------------------------------------------------------
--- Pass B: expressions
+-- Pass B: unary operators
+--------------------------------------------------------------------------------
+
+reportInvalidUnaryOperand : UnaryOperator -> (operationSpan : SourceSpan) -> (resolvedOperandType : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
+reportInvalidUnaryOperand unaryOperator operationSpan resolvedOperandType = do
+  checkerState <- get
+  case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables resolvedOperandType of
+    Just operandLeafType => liftTypeError (InvalidUnaryOperand (show unaryOperator) operandLeafType operationSpan)
+    Nothing => liftTypeError (CannotInferType operationSpan)
+
+reportCouldNotInferOperandType : (rootId : Nat) -> StateT TypeCheckerState (Either CheckFailure) a
+reportCouldNotInferOperandType rootId = do
+  checkerState <- get
+  case lookup rootId checkerState.inferenceState.anyTypeDomainVariableSpans of
+    Just reportSpan => liftTypeError (CannotInferType reportSpan)
+    Nothing => unreachable __FILE__ {function = "reportCouldNotInferOperandType"} {reason = "general variable " ++ show rootId ++ " has no report span"}
+
+||| `-e` has the type of `e`, which must be a signed integer, a float or an angle: `param`
+||| is an opaque symbolic angle with no operators. Every type a {float} variable can take
+||| is negatable. An {integer} variable may still become unsigned or bit, so the negation
+||| is recorded and checked at writeback, once the variable's type is final.
+typeNegation : (negationSpan : SourceSpan) -> (operandType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
+typeNegation negationSpan operandType = do
+  resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences operandType)
+  case resolvedOperandType of
+    TcPrimitiveType operandPrimitive =>
+      if isSignedInteger operandPrimitive || (operandPrimitive `elem` [TypPrimF32, TypPrimF64, TypPrimAngle32, TypPrimAngle64])
+        then pure resolvedOperandType
+        else reportInvalidUnaryOperand UnaryNegate negationSpan resolvedOperandType
+    TcVariable rootId => do
+      (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
+      case rootState of
+        OpenTypeVariable IntegerLiteralDomain _ => do
+          recordDeferredTypeRuleCheck (DeferredUnaryOperatorCheck negationSpan UnaryNegate resolvedOperandType)
+          pure resolvedOperandType
+        OpenTypeVariable FloatLiteralDomain _ => pure resolvedOperandType
+        OpenTypeVariable AnyTypeDomain _ => reportCouldNotInferOperandType rootId
+        _ => unreachable __FILE__ {function = "typeNegation"} {reason = "type variable " ++ show rootId ++ " is not an open root after resolution"}
+    _ => reportInvalidUnaryOperand UnaryNegate negationSpan resolvedOperandType
+
+||| `!e` has the type of `e`: it negates a bool, flips a bit (`!0` is `1`, a bit) and
+||| complements an integer. `param` is an opaque symbolic angle with no operators. Every
+||| type an {integer} variable can take accepts `!`, and no type a {float} variable can take does.
+typeLogicalNot : (logicalNotSpan : SourceSpan) -> (operandType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
+typeLogicalNot logicalNotSpan operandType = do
+  resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences operandType)
+  case resolvedOperandType of
+    TcPrimitiveType operandPrimitive =>
+      if operandPrimitive == TypPrimBool || operandPrimitive == TypPrimBit || isJust (integerBitWidth operandPrimitive)
+        then pure resolvedOperandType
+        else reportInvalidUnaryOperand UnaryLogicalNot logicalNotSpan resolvedOperandType
+    TcVariable rootId => do
+      (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
+      case rootState of
+        OpenTypeVariable IntegerLiteralDomain _ => pure resolvedOperandType
+        OpenTypeVariable FloatLiteralDomain _ => reportInvalidUnaryOperand UnaryLogicalNot logicalNotSpan resolvedOperandType
+        OpenTypeVariable AnyTypeDomain _ => reportCouldNotInferOperandType rootId
+        _ => unreachable __FILE__ {function = "typeLogicalNot"} {reason = "type variable " ++ show rootId ++ " is not an open root after resolution"}
+    _ => reportInvalidUnaryOperand UnaryLogicalNot logicalNotSpan resolvedOperandType
+
+--------------------------------------------------------------------------------
+-- Pass B: binary operators
+--------------------------------------------------------------------------------
+
+reportInvalidBinaryOperands : BinaryOperator -> (operationSpan : SourceSpan) -> (leftType : TcType) -> (rightType : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
+reportInvalidBinaryOperands binaryOperator operationSpan leftType rightType = do
+  resolvedLeftType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences leftType)
+  resolvedRightType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences rightType)
+  checkerState <- get
+  let inferenceVariables = checkerState.inferenceState.inferenceVariables
+  case (resolvedTcTypeToDiagnosticLeafType inferenceVariables resolvedLeftType,
+        resolvedTcTypeToDiagnosticLeafType inferenceVariables resolvedRightType) of
+    (Just leftLeafType, Just rightLeafType) => liftTypeError (InvalidBinaryOperands (show binaryOperator) leftLeafType rightLeafType operationSpan)
+    _ => liftTypeError (CannotInferType operationSpan)
+
+||| An operand typed by a general variable that is still open is CannotInferType, any other operand type passes.
+checkOperandTypeCanBeInferred : (operandType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+checkOperandTypeCanBeInferred operandType = do
+  resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences operandType)
+  case resolvedOperandType of
+    TcVariable rootId => do
+      (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
+      case rootState of
+        OpenTypeVariable AnyTypeDomain _ => reportCouldNotInferOperandType rootId
+        _ => pure ()
+    _ => pure ()
+
+||| `a + b`, `a - b`, `a * b`, `a / b` and `a % b` need operands of one type, the result's
+||| type: nothing converts implicitly, so `i32 + i64` and `usize + u64` are
+||| InvalidBinaryOperands. Integers and floats take all five operators; angles take `+`
+||| and `-` only; `bit`, `bool`, `param` and every other type take none. An {integer}
+||| variable may still become `bit`, and a {float} variable under `*`, `/` or `%` may still
+||| become an angle, so those operations are recorded and checked at writeback.
+typeArithmeticOperation : BinaryOperator -> (operationSpan : SourceSpan) -> (leftType : TcType) -> (rightType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
+typeArithmeticOperation arithmeticOperator operationSpan leftType rightType = do
+  checkOperandTypeCanBeInferred leftType
+  checkOperandTypeCanBeInferred rightType
+  operandTypesMatch <- unifyAndReturnWhetherTypesMatch operationSpan leftType rightType
+  unless operandTypesMatch $ reportInvalidBinaryOperands arithmeticOperator operationSpan leftType rightType
+  resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences leftType)
+  case resolvedOperandType of
+    TcPrimitiveType operandPrimitive =>
+      if isJust (integerBitWidth operandPrimitive)
+           || (operandPrimitive `elem` [TypPrimF32, TypPrimF64])
+           || ((operandPrimitive `elem` [TypPrimAngle32, TypPrimAngle64]) && (arithmeticOperator `elem` [BinaryAdd, BinarySubtract]))
+        then pure resolvedOperandType
+        else reportInvalidBinaryOperands arithmeticOperator operationSpan leftType rightType
+    TcVariable rootId => do
+      (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
+      case rootState of
+        OpenTypeVariable IntegerLiteralDomain _ => do
+          recordDeferredTypeRuleCheck (DeferredBinaryOperatorCheck operationSpan arithmeticOperator leftType rightType)
+          pure resolvedOperandType
+        OpenTypeVariable FloatLiteralDomain _ => do
+          unless (arithmeticOperator `elem` [BinaryAdd, BinarySubtract]) $
+            recordDeferredTypeRuleCheck (DeferredBinaryOperatorCheck operationSpan arithmeticOperator leftType rightType)
+          pure resolvedOperandType
+        _ => unreachable __FILE__ {function = "typeArithmeticOperation"} {reason = "type variable " ++ show rootId ++ " is not an open literal root after the operand checks"}
+    _ => reportInvalidBinaryOperands arithmeticOperator operationSpan leftType rightType
+
+||| `a & b`, `a | b` and `a ^ b` need operands of one type, the result's type, which must
+||| be an integer, `bool` or `bit`. Every type an {integer} variable can take accepts them,
+||| and no type a {float} variable can take does, so nothing is deferred.
+typeBitwiseOperation : BinaryOperator -> (operationSpan : SourceSpan) -> (leftType : TcType) -> (rightType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
+typeBitwiseOperation bitwiseOperator operationSpan leftType rightType = do
+  checkOperandTypeCanBeInferred leftType
+  checkOperandTypeCanBeInferred rightType
+  operandTypesMatch <- unifyAndReturnWhetherTypesMatch operationSpan leftType rightType
+  unless operandTypesMatch $ reportInvalidBinaryOperands bitwiseOperator operationSpan leftType rightType
+  resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences leftType)
+  case resolvedOperandType of
+    TcPrimitiveType operandPrimitive =>
+      if isJust (integerBitWidth operandPrimitive) || (operandPrimitive `elem` [TypPrimBool, TypPrimBit])
+        then pure resolvedOperandType
+        else reportInvalidBinaryOperands bitwiseOperator operationSpan leftType rightType
+    TcVariable rootId => do
+      (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
+      case rootState of
+        OpenTypeVariable IntegerLiteralDomain _ => pure resolvedOperandType
+        OpenTypeVariable FloatLiteralDomain _ => reportInvalidBinaryOperands bitwiseOperator operationSpan leftType rightType
+        _ => unreachable __FILE__ {function = "typeBitwiseOperation"} {reason = "type variable " ++ show rootId ++ " is not an open literal root after the operand checks"}
+    _ => reportInvalidBinaryOperands bitwiseOperator operationSpan leftType rightType
+
+||| `a && b` and `a || b` need two `bool` operands and are `bool`; `bit` is not accepted.
+typeLogicalOperation : BinaryOperator -> (operationSpan : SourceSpan) -> (leftType : TcType) -> (rightType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
+typeLogicalOperation logicalOperator operationSpan leftType rightType = do
+  checkOperandTypeCanBeInferred leftType
+  checkOperandTypeCanBeInferred rightType
+  resolvedLeftType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences leftType)
+  resolvedRightType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences rightType)
+  case (resolvedLeftType, resolvedRightType) of
+    (TcPrimitiveType TypPrimBool, TcPrimitiveType TypPrimBool) => pure (TcPrimitiveType TypPrimBool)
+    _ => reportInvalidBinaryOperands logicalOperator operationSpan leftType rightType
+
+||| `==`, `!=`, `<`, `<=`, `>` and `>=` need operands of one type and are `bool`. Integers,
+||| floats, angles, `bool` and `bit` compare with all six; `param`, owned qubits, unit,
+||| tuples, arrays and every other type do not compare in stage 1. Every type an {integer}
+||| or a {float} variable can take compares, so nothing is deferred.
+typeComparisonOperation : BinaryOperator -> (operationSpan : SourceSpan) -> (leftType : TcType) -> (rightType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
+typeComparisonOperation comparisonOperator operationSpan leftType rightType = do
+  checkOperandTypeCanBeInferred leftType
+  checkOperandTypeCanBeInferred rightType
+  operandTypesMatch <- unifyAndReturnWhetherTypesMatch operationSpan leftType rightType
+  unless operandTypesMatch $ reportInvalidBinaryOperands comparisonOperator operationSpan leftType rightType
+  resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences leftType)
+  case resolvedOperandType of
+    TcPrimitiveType operandPrimitive =>
+      if isJust (integerBitWidth operandPrimitive)
+           || (operandPrimitive `elem` [TypPrimF32, TypPrimF64, TypPrimAngle32, TypPrimAngle64, TypPrimBool, TypPrimBit])
+        then pure (TcPrimitiveType TypPrimBool)
+        else reportInvalidBinaryOperands comparisonOperator operationSpan leftType rightType
+    TcVariable rootId => do
+      (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
+      case rootState of
+        OpenTypeVariable IntegerLiteralDomain _ => pure (TcPrimitiveType TypPrimBool)
+        OpenTypeVariable FloatLiteralDomain _ => pure (TcPrimitiveType TypPrimBool)
+        _ => unreachable __FILE__ {function = "typeComparisonOperation"} {reason = "type variable " ++ show rootId ++ " is not an open literal root after the operand checks"}
+    _ => reportInvalidBinaryOperands comparisonOperator operationSpan leftType rightType
+
+||| `a << b` and `a >> b` take integer operands whose widths and signedness may differ, and
+||| have the left operand's type; `bit` is accepted on neither side. An {integer} variable
+||| on either side may still become `bit`, so such a shift is recorded and checked at
+||| writeback; no type a {float} variable can take is an integer.
+typeShiftOperation : BinaryOperator -> (operationSpan : SourceSpan) -> (leftType : TcType) -> (rightType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
+typeShiftOperation shiftOperator operationSpan leftType rightType = do
+  checkOperandTypeCanBeInferred leftType
+  checkOperandTypeCanBeInferred rightType
+  leftOperandIsIntegerVariable <- checkShiftOperandAndReturnWhetherItIsIntegerVariable leftType
+  rightOperandIsIntegerVariable <- checkShiftOperandAndReturnWhetherItIsIntegerVariable rightType
+  when (leftOperandIsIntegerVariable || rightOperandIsIntegerVariable) $
+    recordDeferredTypeRuleCheck (DeferredBinaryOperatorCheck operationSpan shiftOperator leftType rightType)
+  liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences leftType)
+  where
+    -- An integer primitive passes; an {integer} variable passes for now and returns True.
+    checkShiftOperandAndReturnWhetherItIsIntegerVariable : (operandType : TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
+    checkShiftOperandAndReturnWhetherItIsIntegerVariable operandType = do
+      resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences operandType)
+      case resolvedOperandType of
+        TcPrimitiveType operandPrimitive =>
+          if isJust (integerBitWidth operandPrimitive)
+            then pure False
+            else reportInvalidBinaryOperands shiftOperator operationSpan leftType rightType
+        TcVariable rootId => do
+          (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
+          case rootState of
+            OpenTypeVariable IntegerLiteralDomain _ => pure True
+            OpenTypeVariable FloatLiteralDomain _ => reportInvalidBinaryOperands shiftOperator operationSpan leftType rightType
+            _ => unreachable __FILE__ {function = "typeShiftOperation"} {reason = "type variable " ++ show rootId ++ " is not an open literal root after the operand checks"}
+        _ => reportInvalidBinaryOperands shiftOperator operationSpan leftType rightType
+
+--------------------------------------------------------------------------------
+-- Pass B: casts
+--------------------------------------------------------------------------------
+
+castIsPermitted : (sourcePrimitive : TypPrimName) -> (targetPrimitive : TypPrimName) -> Bool
+castIsPermitted sourcePrimitive targetPrimitive =
+  let sourceIsInteger = isJust (integerBitWidth sourcePrimitive)
+      sourceIsFloat = sourcePrimitive `elem` [TypPrimF32, TypPrimF64]
+      targetIsInteger = isJust (integerBitWidth targetPrimitive)
+      targetIsFloat = targetPrimitive `elem` [TypPrimF32, TypPrimF64]
+      targetIsAngle = targetPrimitive `elem` [TypPrimAngle32, TypPrimAngle64]
+  in (sourcePrimitive == targetPrimitive)
+       || ((sourceIsInteger || sourceIsFloat) && (targetIsInteger || targetIsFloat || targetIsAngle))
+       || ((sourcePrimitive `elem` [TypPrimBool, TypPrimBit]) && targetIsInteger)
+
+reportInvalidCast : (castSpan : SourceSpan) -> (sourceType : TcType) -> (targetType : LeafType) -> StateT TypeCheckerState (Either CheckFailure) a
+reportInvalidCast castSpan sourceType targetLeafType = do
+  resolvedSourceType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences sourceType)
+  checkerState <- get
+  case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables resolvedSourceType of
+    Just sourceLeafType => liftTypeError (InvalidCast sourceLeafType targetLeafType castSpan)
+    Nothing => liftTypeError (CannotInferType castSpan)
+
+||| `e as T` has the type `T` when castIsPermitted allows the conversion, and is
+||| InvalidCast otherwise; no cast is implicit. A source typed by an open literal variable
+||| is rejected when no type of its domain may be cast to `T`. A cast to an integer is
+||| accepted for every type of the {integer} domain. Every other accepted cast from an open
+||| literal variable is a deferred type rule check, since the variable may still become a
+||| type that does not cast to `T`: an {integer} source may become `bit`, and a {float}
+||| source an angle.
+typeCast : (castSpan : SourceSpan) -> (sourceType : TcType) -> (targetType : LeafType) -> StateT TypeCheckerState (Either CheckFailure) TcType
+typeCast castSpan sourceType targetLeafType = do
+  checkOperandTypeCanBeInferred sourceType
+  resolvedSourceType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences sourceType)
+  case (resolvedSourceType, targetLeafType) of
+    (TcPrimitiveType sourcePrimitive, LeafPrimitiveType targetPrimitive) =>
+      if castIsPermitted sourcePrimitive targetPrimitive
+        then pure (leafTypeToTcType targetLeafType)
+        else reportInvalidCast castSpan sourceType targetLeafType
+    (TcQuantumQualifiedType sourceQuantumUsage (TcPrimitiveType TypPrimQbit), LeafQuantumQualifiedType targetQualifier (LeafPrimitiveType TypPrimQbit)) => do
+      quantumUsagesMatch <- unifyQuantumUsagesAndReturnWhetherTheyMatch (KnownQuantumUsage targetQualifier) sourceQuantumUsage
+      if quantumUsagesMatch
+        then pure (leafTypeToTcType targetLeafType)
+        else reportInvalidCast castSpan sourceType targetLeafType
+    (TcVariable rootId, LeafPrimitiveType targetPrimitive) => do
+      (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
+      case rootState of
+        OpenTypeVariable IntegerLiteralDomain _ =>
+          if isJust (integerBitWidth targetPrimitive)
+            then pure (leafTypeToTcType targetLeafType)
+            else if castIsPermitted TypPrimI32 targetPrimitive || targetPrimitive == TypPrimBit
+              then do
+                recordDeferredTypeRuleCheck (DeferredCastCheck castSpan sourceType targetLeafType)
+                pure (leafTypeToTcType targetLeafType)
+              else reportInvalidCast castSpan sourceType targetLeafType
+        OpenTypeVariable FloatLiteralDomain _ =>
+          if castIsPermitted TypPrimF64 targetPrimitive
+            then do
+              recordDeferredTypeRuleCheck (DeferredCastCheck castSpan sourceType targetLeafType)
+              pure (leafTypeToTcType targetLeafType)
+            else reportInvalidCast castSpan sourceType targetLeafType
+        _ => unreachable __FILE__ {function = "typeCast"} {reason = "type variable " ++ show rootId ++ " is not an open literal root after the operand check"}
+    _ => reportInvalidCast castSpan sourceType targetLeafType
+
+--------------------------------------------------------------------------------
+-- Pass B: conditionals
+--------------------------------------------------------------------------------
+
+reportInvalidConditionType : (constructName : String) -> (conditionSpan : SourceSpan) -> (conditionType : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
+reportInvalidConditionType constructName conditionSpan conditionType = do
+  resolvedConditionType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences conditionType)
+  checkerState <- get
+  case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables resolvedConditionType of
+    Just conditionLeafType => liftTypeError (InvalidConditionType constructName conditionLeafType conditionSpan)
+    Nothing => liftTypeError (CannotInferType conditionSpan)
+
+checkConditionType : (constructName : String) ->
+                     (conditionSpan : SourceSpan) ->
+                     (conditionNodeId : NodeId) ->
+                     (conditionType : TcType) ->
+                     StateT TypeCheckerState (Either CheckFailure) ()
+checkConditionType constructName conditionSpan conditionNodeId conditionType = do
+  checkOperandTypeCanBeInferred conditionType
+  resolvedConditionType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences conditionType)
+  case resolvedConditionType of
+    TcPrimitiveType TypPrimBool => pure ()
+    TcPrimitiveType TypPrimBit => recordCoercion conditionNodeId BitToBool
+    TcNeverType => pure ()
+    TcVariable rootId => do
+      (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
+      case rootState of
+        OpenTypeVariable IntegerLiteralDomain _ =>
+          recordDeferredTypeRuleCheck (DeferredConditionCheck constructName conditionSpan conditionNodeId resolvedConditionType)
+        OpenTypeVariable FloatLiteralDomain _ => reportInvalidConditionType constructName conditionSpan conditionType
+        _ => unreachable __FILE__ {function = "checkConditionType"} {reason = "type variable " ++ show rootId ++ " is not an open literal root after the operand check"}
+    _ => reportInvalidConditionType constructName conditionSpan conditionType
+
+||| Where a block's value comes from, for a diagnostic about that value: its tail expression, or the whole block when it has no tail.
+blockTailSpanOrBlockSpan : Block ResolvedAstPhase -> SourceSpan
+blockTailSpanOrBlockSpan (MkAstNode blockInfo _ (MkBlockNode _ _ finalExpression)) =
+  case finalExpression of
+    Just (MkAstNode tailInfo _ _) => tailInfo.span
+    Nothing => blockInfo.span
+
+||| Where an else branch's value comes from: the else block's tail or block, or the chained `if`.
+elseBranchValueSpan : ClassicalElseNode ResolvedAstPhase -> SourceSpan
+elseBranchValueSpan elseBranch =
+  case elseBranch of
+    ElseBlock elseBlock => blockTailSpanOrBlockSpan elseBlock
+    ElseChainedIf chainedIf => chainedIf.astInfo.span
+
+--------------------------------------------------------------------------------
+-- Pass B: returns
+--------------------------------------------------------------------------------
+
+||| Whether a return value is the `()` of the `return ();` that desugaring appends to a
+||| function body without a final expression. Written code never carries these provenances.
+isUnitValueOfDesugaredReturn : ResolvedExpr -> Bool
+isUnitValueOfDesugaredReturn returnValue =
+  case returnValue of
+    MkAstNode _ (MkProvenanceMetadata DesugaredExpression) (ExprLiteral (MkAstNode _ (MkProvenanceMetadata DesugaredUnitValue) LiteralUnit)) => True
+    _ => False
+
+--------------------------------------------------------------------------------
+-- Pass B: let bindings
+--------------------------------------------------------------------------------
+
+recordLetPatternType : Pattern ResolvedAstPhase -> TcType -> StateT TypeCheckerState (Either CheckFailure) ()
+recordLetPatternType (MkAstNode patternInfo patternMetadata patternNode) bindingType =
+  case patternNode of
+    PatternWildcard => recordPatternType patternInfo.nodeId bindingType
+    PatternName mutability (MkAstNode binderInfo binderMetadata binderName) => do
+      recordPatternType patternInfo.nodeId bindingType
+      recordBinderType binderName.nameNodeSymbolId bindingType
+    PatternPath valuePath => ?recordLetPatternTypePathHole
+    PatternLiteral literal => ?recordLetPatternTypeLiteralHole
+    PatternParenthesized innerPattern => unreachable __FILE__ {function = "recordLetPatternType"} {reason = "parenthesized patterns should have been removed during the desugaring phase"}
+    PatternTuple elementPatterns => ?recordLetPatternTypeTupleHole
+    PatternArray elementPatterns => ?recordLetPatternTypeArrayHole
+    PatternStruct structPath fieldPatterns => notImplemented __FILE__ {function = "recordLetPatternType"} {feature = "struct patterns"}
+    PatternEnumTuple variantPath argumentPatterns => notImplemented __FILE__ {function = "recordLetPatternType"} {feature = "enum tuple patterns"}
+
+checkStageOneLetQualifier : (patternNodeId : NodeId) -> AstNode ResolvedAstPhase QuantumStorageQualifier -> StateT TypeCheckerState (Either CheckFailure) ()
+checkStageOneLetQualifier patternNodeId (MkAstNode qualifierInfo qualifierMetadata qualifier) =
+  case qualifier of
+    QualifierLinear => recordLinearQualifier qualifierInfo.span patternNodeId
+    QualifierAffine => liftTypeError (UnsupportedFeature "affine" qualifierInfo.span)
+    QualifierScratch => liftTypeError (UnsupportedFeature "scratch" qualifierInfo.span)
+
+checkStageOneInitializerMarker : LetInitializerNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) ()
+checkStageOneInitializerMarker (MkLetInitializerNode (MkAstNode markerInfo markerMetadata marker) initializerValue) =
+  case marker of
+    InitializerEquals => pure ()
+    InitializerAutoUncompute => liftTypeError (UnsupportedFeature ":=" markerInfo.span)
+
+--------------------------------------------------------------------------------
+-- Pass B: expressions and statements
 --------------------------------------------------------------------------------
 
 mutual
-  ||| Infers an expression's type and records it for the expression's node.
+  ||| Infers an expression's type and records it for the expression's node. An expression
+  ||| of type `!` never finishes, so the path through it has diverged, as in Rust.
   inferExpression : ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) TcType
   inferExpression (MkAstNode expressionInfo expressionMetadata expressionNode) = do
     expressionType <- inferExpressionNodeType expressionInfo expressionNode
     recordExpressionType expressionInfo.nodeId expressionType
+    case expressionType of
+      TcNeverType => setCurrentPathDiverges True
+      _ => pure ()
     pure expressionType
 
   ||| The type of one expression node; inferExpression records it.
@@ -545,8 +911,6 @@ mutual
       ExprField object name => ?inferExpressionFieldHole
       ExprTupleIndex tuple indexText => ?inferExpressionTupleIndexHole
       ExprIndex object index => ?inferExpressionIndexHole
-      -- A unary minus applied directly to a literal is typed as one negative literal,
-      -- and the negation and the literal nodes get the same type.
       ExprUnary operatorNode operand =>
         case (operatorNode.nodeValue, operand) of
           (UnaryNegate, MkAstNode operandInfo _ (ExprLiteral (MkAstNode _ _ (LiteralIntegerRaw rawLiteralText)))) => do
@@ -557,30 +921,121 @@ mutual
             negatedLiteralType <- typeFloatLiteral expressionInfo.span rawLiteralText Nothing
             recordExpressionType operandInfo.nodeId negatedLiteralType
             pure negatedLiteralType
-          _ => ?inferExpressionUnaryHole
-      ExprBinary operator left right => ?inferExpressionBinaryHole
+          (UnaryNegate, _) => do
+            operandType <- inferNestedExpression operand
+            typeNegation expressionInfo.span operandType
+          (UnaryLogicalNot, _) => do
+            operandType <- inferNestedExpression operand
+            typeLogicalNot expressionInfo.span operandType
+          (UnaryBorrow borrowKind, _) => ?inferExpressionBorrowHole
+      ExprBinary (MkAstNode _ _ binaryOperator) left right => do
+        leftType <- inferNestedExpression left
+        rightType <- inferNestedExpression right
+        case binaryOperator of
+          BinaryAdd => typeArithmeticOperation binaryOperator expressionInfo.span leftType rightType
+          BinarySubtract => typeArithmeticOperation binaryOperator expressionInfo.span leftType rightType
+          BinaryMultiply => typeArithmeticOperation binaryOperator expressionInfo.span leftType rightType
+          BinaryDivide => typeArithmeticOperation binaryOperator expressionInfo.span leftType rightType
+          BinaryRemainder => typeArithmeticOperation binaryOperator expressionInfo.span leftType rightType
+          BinaryBitAnd => typeBitwiseOperation binaryOperator expressionInfo.span leftType rightType
+          BinaryBitOr => typeBitwiseOperation binaryOperator expressionInfo.span leftType rightType
+          BinaryBitXor => typeBitwiseOperation binaryOperator expressionInfo.span leftType rightType
+          BinaryLogicalAnd => typeLogicalOperation binaryOperator expressionInfo.span leftType rightType
+          BinaryLogicalOr => typeLogicalOperation binaryOperator expressionInfo.span leftType rightType
+          BinaryEqual => typeComparisonOperation binaryOperator expressionInfo.span leftType rightType
+          BinaryNotEqual => typeComparisonOperation binaryOperator expressionInfo.span leftType rightType
+          BinaryGreater => typeComparisonOperation binaryOperator expressionInfo.span leftType rightType
+          BinaryGreaterEqual => typeComparisonOperation binaryOperator expressionInfo.span leftType rightType
+          BinaryLess => typeComparisonOperation binaryOperator expressionInfo.span leftType rightType
+          BinaryLessEqual => typeComparisonOperation binaryOperator expressionInfo.span leftType rightType
+          BinaryShiftLeft => typeShiftOperation binaryOperator expressionInfo.span leftType rightType
+          BinaryShiftRight => typeShiftOperation binaryOperator expressionInfo.span leftType rightType
       ExprRange start operator end => ?inferExpressionRangeHole
-      ExprCast operand target => ?inferExpressionCastHole
-      ExprBlock block => ?inferExpressionBlockHole
-      ExprIf ifNode => ?inferExpressionIfHole
+      ExprCast operand target => do
+        sourceType <- inferNestedExpression operand
+        checkWrittenTypeIsSizedAndSupported target
+        targetLeafType <- writtenLeafTypeM evalConstExprNat target
+        typeCast expressionInfo.span sourceType targetLeafType
+      ExprBlock block => inferBlockType block
+      ExprIf ifNode => inferClassicalIfType ifNode
       ExprQIf ifNode => notImplemented __FILE__ {function = "inferExpression"} {feature = "qif"}
       ExprSIf ifNode => notImplemented __FILE__ {function = "inferExpression"} {feature = "sif"}
       ExprMatch matchNode => notImplemented __FILE__ {function = "inferExpression"} {feature = "match"}
       ExprQMatch matchNode => notImplemented __FILE__ {function = "inferExpression"} {feature = "qmatch"}
       ExprSMatch matchNode => notImplemented __FILE__ {function = "inferExpression"} {feature = "smatch"}
-      ExprLoop body => ?inferExpressionLoopHole
-      ExprWhile condition body => ?inferExpressionWhileHole
+      -- A `loop` has the join of the values of its reachable breaks, `()` for a bare `break`.
+      -- With no reachable break it never finishes: it is `!` and the path after it has
+      -- diverged. Its body must be `()` or `!`, as in Rust.
+      ExprLoop loopBody => do
+        checkerStateBeforeLoop <- get
+        let pathDivergedBeforeLoop = checkerStateBeforeLoop.inferenceState.currentPathDiverges
+        pushEnclosingLoop (ValueLoop Nothing)
+        bodyType <- inferBlockType loopBody
+        isAssignableTo (blockTailSpanOrBlockSpan loopBody) bodyType TcUnitType
+        checkerStateAfterBody <- get
+        popEnclosingLoop
+        case checkerStateAfterBody.inferenceState.enclosingLoops of
+          ValueLoop (Just joinedBreakValueType) :: _ => do
+            setCurrentPathDiverges pathDivergedBeforeLoop
+            pure joinedBreakValueType
+          ValueLoop Nothing :: _ => do
+            setCurrentPathDiverges True
+            pure TcNeverType
+          _ => unreachable __FILE__ {function = "inferExpression"} {reason = "the loop's own ValueLoop is not the innermost enclosing loop after its body"}
+      -- A `while` body may run zero times, so the loop diverges only when its condition does,
+      -- as in Rust. Its body must be `()` or `!`, and a `break` inside it takes no value.
+      ExprWhile whileCondition whileBody => do
+        checkCondition "while" whileCondition
+        checkerStateAfterCondition <- get
+        let pathDivergedAfterCondition = checkerStateAfterCondition.inferenceState.currentPathDiverges
+        pushEnclosingLoop UnitLoop
+        bodyType <- inferBlockType whileBody
+        isAssignableTo (blockTailSpanOrBlockSpan whileBody) bodyType TcUnitType
+        popEnclosingLoop
+        setCurrentPathDiverges pathDivergedAfterCondition
+        pure TcUnitType
       ExprFor pattern iterator body => ?inferExpressionForHole
-      ExprBreak value => ?inferExpressionBreakHole
-      ExprContinue => ?inferExpressionContinueHole
+      -- A `break` never finishes, so it is `!`. Its value, `()` when it has none, joins the
+      -- innermost loop's break values only when the break is reachable; an unreachable
+      -- break is still checked. A `while` or `for` takes no break value.
+      ExprBreak breakValue => do
+        checkerStateBeforeBreak <- get
+        case checkerStateBeforeBreak.inferenceState.enclosingLoops of
+          [] => unreachable __FILE__ {function = "inferExpression"} {reason = "post-parse validation rejects a break outside a loop"}
+          UnitLoop :: _ =>
+            case breakValue of
+              Nothing => pure TcNeverType
+              Just _ => liftTypeError (BreakValueInUnitLoop expressionInfo.span)
+          ValueLoop _ :: _ => do
+            breakValueType <- maybe (pure TcUnitType) inferNestedExpression breakValue
+            let breakValueSpan = maybe expressionInfo.span (\value => value.astInfo.span) breakValue
+            checkerStateAfterBreakValue <- get
+            unless checkerStateAfterBreakValue.inferenceState.currentPathDiverges $
+              case checkerStateAfterBreakValue.inferenceState.enclosingLoops of
+                ValueLoop Nothing :: _ => do
+                  popEnclosingLoop
+                  pushEnclosingLoop (ValueLoop (Just breakValueType))
+                ValueLoop (Just joinedBreakValueType) :: _ => do
+                  newJoinedBreakValueType <- joinTypes breakValueSpan joinedBreakValueType breakValueType
+                  popEnclosingLoop
+                  pushEnclosingLoop (ValueLoop (Just newJoinedBreakValueType))
+                _ => unreachable __FILE__ {function = "inferExpression"} {reason = "checking a break value changed the innermost enclosing loop"}
+            pure TcNeverType
+      ExprContinue => pure TcNeverType
       ExprReturn returnValue => do
         checkerState <- get
         case checkerState.enclosingFunctionReturnType of
           Nothing => unreachable __FILE__ {function = "inferExpression"} {reason = "post-parse validation rejects a return outside a function body"}
+          -- Desugaring appends `return ();` to a body without a final expression, even when
+          -- the body has already returned on every path. When it is unreachable, its `()` is
+          -- recorded but not compared with the function's result type.
           Just returnLeafType => do
             let returnType = leafTypeToTcType returnLeafType
             case returnValue of
-              Just value => checkNestedExpression returnType value
+              Just value =>
+                if isUnitValueOfDesugaredReturn value && checkerState.inferenceState.currentPathDiverges
+                  then ignore (inferNestedExpression value)
+                  else checkNestedExpression returnType value
               Nothing => isAssignableTo expressionInfo.span TcUnitType returnType
             pure TcNeverType
       ExprCtrl control => ?inferExpressionCtrlHole
@@ -609,6 +1064,62 @@ mutual
             pure (TcPrimitiveType TypPrimParam)
           (MkAstNode _ _ (ExprName _), _) => liftTypeError (WrongArgumentCount 1 (length callArguments) expressionInfo.span)
           _ => unreachable __FILE__ {function = "inferExpression"} {reason = "isPreludeParamFunction recognizes only a name as the Param callee"}
+
+  ||| As in Rust, a block with a tail has the tail's type, even when the tail is unreachable.
+  ||| A block without a tail is `!` when its path has diverged, and `()` otherwise. A block
+  ||| starts on a path that has not diverged, so an unreachable block still has its own type.
+  inferBlockType : Block ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) TcType
+  inferBlockType block@(MkAstNode _ _ (MkBlockNode _ blockStatements finalExpression)) = do
+    checkerStateBeforeBlock <- get
+    let pathDivergedBeforeBlock = checkerStateBeforeBlock.inferenceState.currentPathDiverges
+    setCurrentPathDiverges False
+    traverse_ (\statement => checkStatement (assert_smaller block statement)) blockStatements
+    blockType <-
+      case finalExpression of
+        Just tailExpression => inferExpression (assert_smaller block tailExpression)
+        Nothing => do
+          checkerStateAfterStatements <- get
+          pure (if checkerStateAfterStatements.inferenceState.currentPathDiverges then TcNeverType else TcUnitType)
+    checkerStateAfterBlock <- get
+    let blockDiverged = checkerStateAfterBlock.inferenceState.currentPathDiverges
+    setCurrentPathDiverges (pathDivergedBeforeBlock || blockDiverged)
+    pure blockType
+
+  checkCondition : (constructName : String) -> (condition : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) ()
+  checkCondition constructName condition@(MkAstNode conditionInfo _ _) = do
+    conditionType <- inferExpression condition
+    checkConditionType constructName conditionInfo.span conditionInfo.nodeId conditionType
+
+  ||| An `if` with an `else` joins the types of its branches, reporting a mismatch at the
+  ||| else branch's value. Desugaring gives an `if` without `else` an `else { () }` block
+  ||| marked DesugaredElseBlock. Such an `if` has type `()`, so its block must be `()` or
+  ||| `!`, as in Rust. The path after the `if` has diverged when the condition diverged or
+  ||| every branch did; an `if` without `else` may skip its block.
+  inferClassicalIfType : ClassicalIfNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) TcType
+  inferClassicalIfType (MkClassicalIfNode ifCondition ifThenBlock ifElseBranch) = do
+    checkCondition "if" ifCondition
+    checkerStateAfterCondition <- get
+    let pathDivergedAfterCondition = checkerStateAfterCondition.inferenceState.currentPathDiverges
+    thenType <- inferBlockType ifThenBlock
+    checkerStateAfterThenBlock <- get
+    let pathDivergedAfterThenBlock = checkerStateAfterThenBlock.inferenceState.currentPathDiverges
+    case ifElseBranch of
+      Nothing => unreachable __FILE__ {function = "inferClassicalIfType"} {reason = "desugaring gives every if without else an else { () } block"}
+      Just (ElseBlock desugaredElseBlock@(MkAstNode _ (MkProvenanceMetadata DesugaredElseBlock) _)) => do
+        ignore (inferBlockType desugaredElseBlock)
+        isAssignableTo (blockTailSpanOrBlockSpan ifThenBlock) thenType TcUnitType
+        setCurrentPathDiverges pathDivergedAfterCondition
+        pure TcUnitType
+      Just elseBranch => do
+        setCurrentPathDiverges pathDivergedAfterCondition
+        elseType <-
+          case elseBranch of
+            ElseBlock elseBlock => inferBlockType elseBlock
+            ElseChainedIf (MkAstNode _ _ chainedIfNode) => inferClassicalIfType chainedIfNode
+        checkerStateAfterElseBranch <- get
+        let pathDivergedAfterElseBranch = checkerStateAfterElseBranch.inferenceState.currentPathDiverges
+        setCurrentPathDiverges (pathDivergedAfterCondition || (pathDivergedAfterThenBlock && pathDivergedAfterElseBranch))
+        joinTypes (elseBranchValueSpan elseBranch) thenType elseType
 
   ||| Checks an expression against an expected type and records the expression's own
   ||| type. A literal, possibly under a unary minus, takes the expected primitive when
@@ -642,73 +1153,36 @@ mutual
         inferredType <- inferExpression resolvedExpression
         isAssignableTo expressionInfo.span inferredType expectedType
 
---------------------------------------------------------------------------------
--- Pass B: statements and declarations
---------------------------------------------------------------------------------
+  ||| The qualifiers and the initializer marker are checked before the initializer. With an
+  ||| annotation, the initializer is checked against it; without one, the initializer's type
+  ||| is inferred. A binding without an initializer takes its annotation, or else a fresh
+  ||| general variable that later uses may constrain.
+  checkLetStatement : LetBindingNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) ()
+  checkLetStatement (MkLetBindingNode letQualifiers letPattern letTypeAnnotation letInitializer) = do
+    traverse_ (checkStageOneLetQualifier letPattern.astInfo.nodeId) letQualifiers
+    traverse_ checkStageOneInitializerMarker letInitializer
+    annotatedType <- for letTypeAnnotation $ \typeAnnotation => do
+      checkWrittenTypeIsSizedAndSupported typeAnnotation
+      leafTypeToTcType <$> writtenLeafTypeM evalConstExprNat typeAnnotation
+    bindingType <-
+      case (annotatedType, letInitializer) of
+        (Just expectedType, Just initializer) => do
+          checkExpression expectedType (assert_smaller letInitializer initializer.initializerValue)
+          pure expectedType
+        (Nothing, Just initializer) => inferExpression (assert_smaller letInitializer initializer.initializerValue)
+        (Just expectedType, Nothing) => pure expectedType
+        (Nothing, Nothing) => liftInferenceOperationIntoTypeChecker (freshTypeVariable letPattern.astInfo.span AnyTypeDomain)
+    recordLetPatternType letPattern bindingType
+    liftInferenceOperationIntoTypeChecker (moveOpenAnyTypeDomainVariableSpansToLetPattern letPattern.astInfo.span bindingType)
 
-||| Records a binding's type for its pattern node, and for its binder when it names one.
-||| This step handles name, `mut` name and `_` patterns.
-recordLetPatternType : Pattern ResolvedAstPhase -> TcType -> StateT TypeCheckerState (Either CheckFailure) ()
-recordLetPatternType (MkAstNode patternInfo patternMetadata patternNode) bindingType =
-  case patternNode of
-    PatternWildcard => recordPatternType patternInfo.nodeId bindingType
-    PatternName mutability (MkAstNode binderInfo binderMetadata binderName) => do
-      recordPatternType patternInfo.nodeId bindingType
-      recordBinderType binderName.nameNodeSymbolId bindingType
-    PatternPath valuePath => ?recordLetPatternTypePathHole
-    PatternLiteral literal => ?recordLetPatternTypeLiteralHole
-    PatternParenthesized innerPattern => unreachable __FILE__ {function = "recordLetPatternType"} {reason = "parenthesized patterns should have been removed during the desugaring phase"}
-    PatternTuple elementPatterns => ?recordLetPatternTypeTupleHole
-    PatternArray elementPatterns => ?recordLetPatternTypeArrayHole
-    PatternStruct structPath fieldPatterns => notImplemented __FILE__ {function = "recordLetPatternType"} {feature = "struct patterns"}
-    PatternEnumTuple variantPath argumentPatterns => notImplemented __FILE__ {function = "recordLetPatternType"} {feature = "enum tuple patterns"}
-
-||| Stage 1 supports only `linear` among the qualifiers left on a `let`: `affine` and
-||| `scratch` are unsupported. A `linear` qualifier is checked at writeback against the
-||| binding's final type.
-checkStageOneLetQualifier : (patternNodeId : NodeId) -> AstNode ResolvedAstPhase QuantumStorageQualifier -> StateT TypeCheckerState (Either CheckFailure) ()
-checkStageOneLetQualifier patternNodeId (MkAstNode qualifierInfo qualifierMetadata qualifier) =
-  case qualifier of
-    QualifierLinear => recordLinearQualifier qualifierInfo.span patternNodeId
-    QualifierAffine => liftTypeError (UnsupportedFeature "affine" qualifierInfo.span)
-    QualifierScratch => liftTypeError (UnsupportedFeature "scratch" qualifierInfo.span)
-
-||| Stage 1 does not support the auto-uncompute marker `:=`.
-checkStageOneInitializerMarker : LetInitializerNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) ()
-checkStageOneInitializerMarker (MkLetInitializerNode (MkAstNode markerInfo markerMetadata marker) initializerValue) =
-  case marker of
-    InitializerEquals => pure ()
-    InitializerAutoUncompute => liftTypeError (UnsupportedFeature ":=" markerInfo.span)
-
-||| The qualifiers and the initializer marker are checked before the initializer. With an
-||| annotation, the initializer is checked against it; without one, the initializer's type
-||| is inferred. A binding without an initializer takes its annotation, or else a fresh
-||| general variable that later uses may constrain.
-checkLetStatement : LetBindingNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) ()
-checkLetStatement (MkLetBindingNode letQualifiers letPattern letTypeAnnotation letInitializer) = do
-  traverse_ (checkStageOneLetQualifier letPattern.astInfo.nodeId) letQualifiers
-  traverse_ checkStageOneInitializerMarker letInitializer
-  annotatedType <- for letTypeAnnotation $ \typeAnnotation => do
-    checkWrittenTypeIsSizedAndSupported typeAnnotation
-    leafTypeToTcType <$> writtenLeafTypeM evalConstExprNat typeAnnotation
-  bindingType <-
-    case (annotatedType, letInitializer) of
-      (Just expectedType, Just initializer) => do
-        checkExpression expectedType initializer.initializerValue
-        pure expectedType
-      (Nothing, Just initializer) => inferExpression initializer.initializerValue
-      (Just expectedType, Nothing) => pure expectedType
-      (Nothing, Nothing) => liftInferenceOperation (freshTypeVariable letPattern.astInfo.span AnyTypeDomain)
-  recordLetPatternType letPattern bindingType
-  liftInferenceOperation (moveOpenAnyTypeDomainVariableSpansToLetPattern letPattern.astInfo.span bindingType)
-
-checkStatement : Statement ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) ()
-checkStatement (MkAstNode statementAstInfo (MkProvenanceMetadata provenance) statementNode) = do
-  case statementNode of
-    StatementLet letBinding => checkLetStatement letBinding
-    StatementAssignment (MkAssignmentNode assignmentTarget assignmentOperator assignmentValue) => ?checkStatementAssignmentHole
-    StatementSemiExpression statementExpression => ignore (inferExpression statementExpression)
-    StatementExpression statementExpression => ?checkStatementExpressionHole
+  checkStatement : Statement ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) ()
+  checkStatement (MkAstNode statementAstInfo (MkProvenanceMetadata provenance) statementNode) = do
+    case statementNode of
+      StatementLet letBinding => checkLetStatement letBinding
+      StatementAssignment (MkAssignmentNode assignmentTarget assignmentOperator assignmentValue) => ?checkStatementAssignmentHole
+      StatementSemiExpression statementExpression => ignore (inferExpression statementExpression)
+      -- A block-like expression without `;` before the end of its block must be `()` or `!`, as in Rust.
+      StatementExpression statementExpression => checkExpression TcUnitType statementExpression
 
 checkBlock : Block ResolvedAstPhase ->  StateT TypeCheckerState (Either CheckFailure) ()
 checkBlock (MkAstNode blockAstInfo (MkProvenanceMetadata provenance) (MkBlockNode blockInnerDocs blockStatements finalExpression)) = do
@@ -721,13 +1195,14 @@ checkBlock (MkAstNode blockAstInfo (MkProvenanceMetadata provenance) (MkBlockNod
 
 ||| Writeback for the body or const initializer just checked, in this order: default
 ||| every open variable that has a default, and report a general variable still open
-||| as CannotInferType at its report span; check the recorded `linear` qualifiers and
-||| range-check the integer literals typed by a variable, now that their types are
-||| final; commit expression, pattern and binder types, and classify the storage of
-||| each binder; then reset the inference state and the enclosing return type.
+||| as CannotInferType at its report span; check the recorded `linear` qualifiers, apply
+||| each deferred type rule check's rule to its operands' final types, and range-check the
+||| integer literals typed by a variable, now that their types are final; commit
+||| expression, pattern and binder types, and classify the storage of each binder; then
+||| reset the inference state and the enclosing return type.
 writeBackInferenceResults : StateT TypeCheckerState (Either CheckFailure) ()
 writeBackInferenceResults = do
-  openGeneralVariableId <- liftInferenceOperation defaultOpenVariables
+  openGeneralVariableId <- liftInferenceOperationIntoTypeChecker defaultOpenVariables
   checkerState <- get
   let inferenceState = checkerState.inferenceState
   case openGeneralVariableId of
@@ -736,8 +1211,9 @@ writeBackInferenceResults = do
       case lookup variableId inferenceState.anyTypeDomainVariableSpans of
         Just reportSpan => liftTypeError (CannotInferType reportSpan)
         Nothing => unreachable __FILE__ {function = "writeBackInferenceResults"} {reason = "general variable " ++ show variableId ++ " has no report span"}
-  -- Both lists were built by prepending, so reversing them reports the first error in source order.
+  -- These lists were built by prepending, so reversing them reports the first error in source order.
   traverse_ checkRecordedLinearQualifier (reverse inferenceState.linearQualifiers)
+  traverse_ checkDeferredTypeRuleCheck (reverse inferenceState.deferredTypeRuleChecks)
   traverse_ rangeCheckRecordedIntegerLiteral (reverse inferenceState.integerLiterals)
   expressionLeafTypes <- traverse convertEntryToLeafType (Data.SortedMap.toList inferenceState.expressionTypes)
   patternLeafTypes <- traverse convertEntryToLeafType (Data.SortedMap.toList inferenceState.patternTypes)
@@ -752,7 +1228,7 @@ writeBackInferenceResults = do
   modify $ \currentState => { inferenceState := emptyInferenceState, enclosingFunctionReturnType := Nothing } currentState
   where
     convertEntryToLeafType : (key, TcType) -> StateT TypeCheckerState (Either CheckFailure) (key, LeafType)
-    convertEntryToLeafType (entryKey, entryType) = (entryKey,) <$> liftInferenceOperation (tcTypeToLeafType entryType)
+    convertEntryToLeafType (entryKey, entryType) = (entryKey,) <$> liftInferenceOperationIntoTypeChecker (tcTypeToLeafType entryType)
 
     -- In stage 1 every qbit is linear, so the qualifier only requires an owned qbit in the type.
     checkRecordedLinearQualifier : (SourceSpan, NodeId) -> StateT TypeCheckerState (Either CheckFailure) ()
@@ -761,9 +1237,28 @@ writeBackInferenceResults = do
       case lookup patternNodeId checkerState.inferenceState.patternTypes of
         Nothing => unreachable __FILE__ {function = "writeBackInferenceResults"} {reason = "a linear qualifier's pattern has no recorded type"}
         Just patternType => do
-          patternLeafType <- liftInferenceOperation (tcTypeToLeafType patternType)
+          patternLeafType <- liftInferenceOperationIntoTypeChecker (tcTypeToLeafType patternType)
           unless (hasOwnedQbit patternLeafType) $
             liftTypeError (InvalidQuantumQualifier "linear" patternLeafType qualifierSpan)
+
+    -- Every variable has its final type by now, so the operator's own rule decides, and a
+    -- deferred diagnostic is the same one the operator would have reported where it was applied.
+    checkDeferredTypeRuleCheck : DeferredTypeRuleCheck -> StateT TypeCheckerState (Either CheckFailure) ()
+    checkDeferredTypeRuleCheck (DeferredUnaryOperatorCheck operationSpan unaryOperator operandType) =
+      case unaryOperator of
+        UnaryNegate => ignore (typeNegation operationSpan operandType)
+        UnaryLogicalNot => ignore (typeLogicalNot operationSpan operandType)
+        UnaryBorrow _ => unreachable __FILE__ {function = "writeBackInferenceResults"} {reason = "a borrow is never a deferred type rule check"}
+    checkDeferredTypeRuleCheck (DeferredBinaryOperatorCheck operationSpan binaryOperator leftType rightType) =
+      if binaryOperator `elem` [BinaryAdd, BinarySubtract, BinaryMultiply, BinaryDivide, BinaryRemainder]
+        then ignore (typeArithmeticOperation binaryOperator operationSpan leftType rightType)
+        else if binaryOperator `elem` [BinaryShiftLeft, BinaryShiftRight]
+          then ignore (typeShiftOperation binaryOperator operationSpan leftType rightType)
+          else unreachable __FILE__ {function = "writeBackInferenceResults"} {reason = "only arithmetic operators and shifts record a deferred binary operator check"}
+    checkDeferredTypeRuleCheck (DeferredCastCheck castSpan sourceType targetLeafType) =
+      ignore (typeCast castSpan sourceType targetLeafType)
+    checkDeferredTypeRuleCheck (DeferredConditionCheck constructName conditionSpan conditionNodeId conditionType) =
+      checkConditionType constructName conditionSpan conditionNodeId conditionType
 
     -- The literal's variable has the {integer} domain, so its final type is an integer primitive or bit.
     rangeCheckRecordedIntegerLiteral : (SourceSpan, NodeId, Integer) -> StateT TypeCheckerState (Either CheckFailure) ()
@@ -772,7 +1267,7 @@ writeBackInferenceResults = do
       case lookup literalNodeId checkerState.inferenceState.expressionTypes of
         Nothing => unreachable __FILE__ {function = "writeBackInferenceResults"} {reason = "a recorded integer literal has no expression type"}
         Just literalType => do
-          resolvedLiteralType <- liftInferenceOperation (resolveTcTypeThroughParentReferences literalType)
+          resolvedLiteralType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences literalType)
           case resolvedLiteralType of
             TcPrimitiveType literalPrimitive =>
               case checkIntegerLiteralRange literalPrimitive literalValue literalSpan of

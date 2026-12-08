@@ -132,13 +132,13 @@ runInferenceVariableTests = runTests $ Test.do
 
   test "unifying a type variable with itself leaves it an open root" $
     checkerVariableStatesFromEmptyState (do
-      liftInferenceOperation (freshTypeVariables [AnyTypeDomain])
+      liftInferenceOperationIntoTypeChecker (freshTypeVariables [AnyTypeDomain])
       unify inferenceTestSpan (TcVariable 0) (TcVariable 0)) `shouldBe`
       Right [(0, "open general, rank 0")]
 
   test "unifying two type variables that already share a root changes nothing" $
     checkerVariableStatesFromEmptyState (do
-      liftInferenceOperation (do
+      liftInferenceOperationIntoTypeChecker (do
         freshTypeVariables [AnyTypeDomain, AnyTypeDomain]
         mergeTypeVariables inferenceTestSpan 0 1)
       unify inferenceTestSpan (TcVariable 1) (TcVariable 0)) `shouldBe`
@@ -146,7 +146,7 @@ runInferenceVariableTests = runTests $ Test.do
 
   test "unifying a qualified qbit with itself leaves its quantum usage variable open" $
     checkerVariableStatesFromEmptyState (do
-      _ <- liftInferenceOperation freshQuantumUsageVariable
+      _ <- liftInferenceOperationIntoTypeChecker freshQuantumUsageVariable
       let qualifiedQbitType = TcQuantumQualifiedType (UnknownQuantumUsage 0) (TcPrimitiveType TypPrimQbit)
       unify inferenceTestSpan qualifiedQbitType qualifiedQbitType) `shouldBe`
       Right [(0, "open quantum usage, rank 0")]
@@ -193,18 +193,18 @@ runInferenceVariableTests = runTests $ Test.do
 
   test "a general variable unified with u8 is fixed to u8" $
     checkerResultFromEmptyState (do
-      liftInferenceOperation (freshTypeVariables [AnyTypeDomain])
+      liftInferenceOperationIntoTypeChecker (freshTypeVariables [AnyTypeDomain])
       unify inferenceTestSpan (TcPrimitiveType TypPrimU8) (TcVariable 0)
-      liftInferenceOperation (tcTypeToLeafType (TcVariable 0))) `shouldBe`
+      liftInferenceOperationIntoTypeChecker (tcTypeToLeafType (TcVariable 0))) `shouldBe`
       Right u8Type
 
   test "a general variable merged with an integer literal variable and later unified with u8 fixes both to u8" $
     checkerResultFromEmptyState (do
-      liftInferenceOperation (do
+      liftInferenceOperationIntoTypeChecker (do
         freshTypeVariables [AnyTypeDomain, IntegerLiteralDomain]
         mergeTypeVariables inferenceTestSpan 0 1)
       unify inferenceTestSpan (TcPrimitiveType TypPrimU8) (TcVariable 0)
-      liftInferenceOperation (do
+      liftInferenceOperationIntoTypeChecker (do
         openGeneralVariableId <- defaultOpenVariables
         variableTypes <- traverse tcTypeToLeafType [TcVariable 0, TcVariable 1]
         pure (openGeneralVariableId, variableTypes))) `shouldBe`
@@ -212,7 +212,7 @@ runInferenceVariableTests = runTests $ Test.do
 
   test "a general variable merged with an integer literal variable cannot later be fixed to bool" $
     checkerResultFromEmptyState (do
-      liftInferenceOperation (do
+      liftInferenceOperationIntoTypeChecker (do
         freshTypeVariables [AnyTypeDomain, IntegerLiteralDomain]
         mergeTypeVariables inferenceTestSpan 0 1)
       unify inferenceTestSpan (TcPrimitiveType TypPrimBool) (TcVariable 0)) `shouldBe`

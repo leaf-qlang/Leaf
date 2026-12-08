@@ -135,19 +135,6 @@ public export
 usizeMaximum : Nat
 usizeMaximum = 18446744073709551615
 
-||| The largest value of an unsigned integer type; Nothing for any other type.
-public export
-unsignedIntegerMaximum : TypPrimName -> Maybe Nat
-unsignedIntegerMaximum primitiveName =
-  case primitiveName of
-    TypPrimU8    => Just 255
-    TypPrimU16   => Just 65535
-    TypPrimU32   => Just 4294967295
-    TypPrimU64   => Just 18446744073709551615
-    TypPrimU128  => Just 340282366920938463463374607431768211455
-    TypPrimUsize => Just usizeMaximum
-    _            => Nothing
-
 public export
 data ArrayLengthProblem
   = NonUsizeLengthSuffix TypPrimName                -- `3i8`, `3u64`

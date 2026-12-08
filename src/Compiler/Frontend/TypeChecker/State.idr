@@ -17,6 +17,7 @@ import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.QuantumAnnotations
 import Compiler.Frontend.Source
 import Compiler.Frontend.Syntax.Common
+import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Token
 
 %default total
@@ -34,9 +35,17 @@ data LoopContext
   | UnitLoop                     -- while / for: break takes no value
 
 public export
+data DeferredTypeRuleCheck
+  = DeferredUnaryOperatorCheck SourceSpan UnaryOperator TcType           -- operation span, operator, operand type
+  | DeferredBinaryOperatorCheck SourceSpan BinaryOperator TcType TcType  -- operation span, operator, left and right operand types
+  | DeferredCastCheck SourceSpan TcType LeafType                         -- cast span, source type, target type
+  | DeferredConditionCheck String SourceSpan NodeId TcType               -- construct name (if, while), condition span, condition node, condition type
+
+public export
 record InferenceState where                                          -- per function or const initializer, emptied by writeback
   constructor MkInferenceState
   nextInferenceVariableId    : Nat                                   -- identifier of the next fresh inference variable
+  currentPathDiverges        : Bool                                  -- whether the path reaching the code that pass B is checking right now has already diverged
   inferenceVariables         : SortedMap Nat InferenceVariableState  -- inference variables by their Nat identifier: placeholders for something the type checker doesn't know yet.
   expressionTypes            : SortedMap NodeId TcType               -- type of every expression in the body being checked
   patternTypes               : SortedMap NodeId TcType               -- type of each pattern node in the body being checked
@@ -44,7 +53,8 @@ record InferenceState where                                          -- per func
   scratchBinders             : List SymbolId                         -- list of the local bindings in the current body that were declared with let scratch
   uncomputeModeBinders       : List SymbolId                         -- list of the variables in the current function that were declared with :=
   integerLiterals            : List (SourceSpan, NodeId, Integer)    -- list of the integer literals in the current body whose range can't be checked yet
-  negatedIntegerVariables    : List (SourceSpan, TcType)             -- each negation whose operand was an integer variable whose type is not yet resolved
+  deferredTypeRuleChecks     : List DeferredTypeRuleCheck            -- info for type rules (operators, casts, conditions) whose operand types were not yet resolved, 
+                                                                     -- to be checked at writeback
   enclosingLoops             : List LoopContext                      -- stack of loops surrounding the code that pass B is checking right now, innermost first
   linearQualifiers           : List (SourceSpan, NodeId)             -- each remaining `let linear` qualifier's span and its pattern's NodeId, checked at writeback
   anyTypeDomainVariableSpans : SortedMap Nat SourceSpan              -- where writeback reports CannotInferType for each AnyTypeDomain type variable still open
@@ -53,7 +63,7 @@ record InferenceState where                                          -- per func
  
 public export
 emptyInferenceState : InferenceState
-emptyInferenceState = MkInferenceState 0 empty empty empty empty [] [] [] [] [] [] empty Data.SortedSet.empty
+emptyInferenceState = MkInferenceState 0 False empty empty empty empty [] [] [] [] []  [] empty Data.SortedSet.empty
 
 public export
 record TypeCheckerState where
@@ -146,14 +156,34 @@ recordIntegerLiteral literalSpan literalNodeId literalValue =
   modify $ \currentState => { inferenceState.integerLiterals := (literalSpan, literalNodeId, literalValue) :: currentState.inferenceState.integerLiterals } currentState
 
 export
-recordNegatedIntegerVariable : (negationSpan : SourceSpan) -> (operandType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
-recordNegatedIntegerVariable negationSpan operandType =
-  modify $ \currentState => { inferenceState.negatedIntegerVariables := (negationSpan, operandType) :: currentState.inferenceState.negatedIntegerVariables } currentState
+recordDeferredTypeRuleCheck : DeferredTypeRuleCheck -> StateT TypeCheckerState (Either CheckFailure) ()
+recordDeferredTypeRuleCheck deferredTypeRuleCheck =
+  modify $ \currentState => { inferenceState.deferredTypeRuleChecks := deferredTypeRuleCheck :: currentState.inferenceState.deferredTypeRuleChecks } currentState
+
+export
+setCurrentPathDiverges : (pathDiverges : Bool) -> StateT TypeCheckerState (Either CheckFailure) ()
+setCurrentPathDiverges pathDiverges =
+  modify $ \currentState => { inferenceState.currentPathDiverges := pathDiverges } currentState
+
+export
+pushEnclosingLoop : LoopContext -> StateT TypeCheckerState (Either CheckFailure) ()
+pushEnclosingLoop loopContext =
+  modify $ \currentState => { inferenceState.enclosingLoops := loopContext :: currentState.inferenceState.enclosingLoops } currentState
+
+export
+popEnclosingLoop : StateT TypeCheckerState (Either CheckFailure) ()
+popEnclosingLoop =
+  modify $ \currentState => { inferenceState.enclosingLoops := drop 1 currentState.inferenceState.enclosingLoops } currentState
 
 export
 recordLinearQualifier : (qualifierSpan : SourceSpan) -> (patternNodeId : NodeId) -> StateT TypeCheckerState (Either CheckFailure) ()
 recordLinearQualifier qualifierSpan patternNodeId =
   modify $ \currentState => { inferenceState.linearQualifiers := (qualifierSpan, patternNodeId) :: currentState.inferenceState.linearQualifiers } currentState
+
+export
+recordCoercion : NodeId -> Coercion -> StateT TypeCheckerState (Either CheckFailure) ()
+recordCoercion coercedNodeId coercion =
+  modify $ \currentState => { typeTables.coercions := insert coercedNodeId coercion currentState.typeTables.coercions } currentState
 
 export
 recordCallResolution : NodeId -> CallResolution -> StateT TypeCheckerState (Either CheckFailure) ()
@@ -170,8 +200,8 @@ recordCallResolution callNodeId callResolution =
 --------------------------------------------------------------------------------
 
 export
-liftInferenceOperation : StateT InferenceState (Either TypeError) a -> StateT TypeCheckerState (Either CheckFailure) a
-liftInferenceOperation inferenceOperation = do
+liftInferenceOperationIntoTypeChecker : StateT InferenceState (Either TypeError) a -> StateT TypeCheckerState (Either CheckFailure) a
+liftInferenceOperationIntoTypeChecker inferenceOperation = do
   checkerState <- get
   case runStateT checkerState.inferenceState inferenceOperation of
     Left typeError => liftTypeError typeError

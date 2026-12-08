@@ -1,5 +1,7 @@
 module TypeChecker.Phases.BodyCheckTest
 
+import Data.SortedMap
+import Compiler.Frontend.ASTData
 import TestFramework
 
 import Compiler.Frontend.TypeChecker.Data
@@ -97,10 +99,9 @@ literalTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let h = 0x1ff_u8; }"
       `shouldBe` rejectedWith (IntegerLiteralOutOfRange 511 u8 (spanAt 1 18))
 
-  -- Waits for step 6 (binary operators).
-  -- test "exponent float literals default to f64" $
-  --   signaturesAndBodiesOutcome "fn f() -> f64 { let x = 1.0e-3; let y = 12E+99; let z = 12E+99_f64; x + y + z }"
-  --     `shouldBe` accepted
+  test "exponent float literals default to f64" $
+    signaturesAndBodiesOutcome "fn f() -> f64 { let x = 1.0e-3; let y = 12E+99; let z = 12E+99_f64; x + y + z }"
+      `shouldBe` accepted
 
   test "an integer literal is not a float" $
     signaturesAndBodiesOutcome "fn f() { let x: f64 = 1; }"
@@ -119,6 +120,10 @@ literalTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let x = 300; let y: u8 = x; }"
       `shouldBe` rejectedWith (IntegerLiteralOutOfRange 300 u8 (spanAt 1 18))
 
+  test "a negated literal that becomes unsigned only after inference is rejected at the negation" $
+    signaturesAndBodiesOutcome "fn f() { let x = -0; let y: u8 = x; }"
+      `shouldBe` rejectedWith (InvalidUnaryOperand "-" u8 (spanAt 1 18))
+
 -- Param and string literals
 paramAndStringTests : List TestResult
 paramAndStringTests = Test.do
@@ -133,20 +138,22 @@ paramAndStringTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let t = Param(\"a\", \"b\"); }"
       `shouldBe` rejectedWith (WrongArgumentCount 1 2 (spanAt 1 18))
 
-  -- Waits for step 6 (unary operators).
-  -- test "a param has no arithmetic" $
-  --   signaturesAndBodiesOutcome "fn f() { let t = Param(\"t\"); let u = -t; }"
-  --     `shouldBe` rejectedWith (InvalidUnaryOperand "-" param (spanAt 1 38))
+  test "a param has no arithmetic" $
+    signaturesAndBodiesOutcome "fn f() { let t = Param(\"t\"); let u = -t; }"
+      `shouldBe` rejectedWith (InvalidUnaryOperand "-" param (spanAt 1 38))
+
+  test "a param has no logical not" $
+    signaturesAndBodiesOutcome "fn f() { let t = Param(\"t\"); let u = !t; }"
+      `shouldBe` rejectedWith (InvalidUnaryOperand "!" param (spanAt 1 38))
 
   -- Waits for step 7 (tuples).
   -- test "a string literal inside a tuple is unsupported" $
   --   signaturesAndBodiesOutcome "fn f() { let t = (\"theta\", 1); }"
   --     `shouldBe` rejectedWith (UnsupportedFeature "string literal" (spanAt 1 19))
 
-  -- Waits for step 6 (if).
-  -- test "Param's argument must be the string literal itself" $
-  --   signaturesAndBodiesOutcome "fn f(c: bool) { let t = Param(if c { \"a\" } else { \"b\" }); }"
-  --     `shouldBe` rejectedWith (UnsupportedFeature "string literal" (spanAt 1 38))
+  test "Param's argument must be the string literal itself" $
+    signaturesAndBodiesOutcome "fn f(c: bool) { let t = Param(if c { \"a\" } else { \"b\" }); }"
+      `shouldBe` rejectedWith (UnsupportedFeature "string literal" (spanAt 1 38))
 
   -- Waits for step 9 (calls).
   -- test "a user function named Param shadows the prelude Param" $
@@ -272,18 +279,16 @@ nameTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let g: bool = RZX; }"
       `shouldBe` rejectedWith (TypeMismatch bool (LeafFunctionType EffectUnitary [SupportAdjoint, SupportCtrl] [angle64, linearQbit, linearQbit] (tuple [linearQbit, linearQbit])) (spanAt 1 24))
 
-  -- Waits for step 6 (binary operators).
-  -- test "a local may shadow a prelude function" $
-  --   signaturesAndBodiesOutcome "fn f() -> i32 { let sin = 3; sin + 1 }" `shouldBe` accepted
+  test "a local may shadow a prelude function" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let sin = 3; sin + 1 }" `shouldBe` accepted
 
   -- Waits for step 9 (calls).
   -- test "a function name used as a value has the function's type" $
   --   signaturesAndBodiesOutcome "classical fn inc(x: i32) -> i32 { x + 1 } fn f() -> i32 { let g = inc; g(1) }"
   --     `shouldBe` accepted
 
-  -- Waits for step 6 (binary operators).
-  -- test "a local may shadow a user function" $
-  --   signaturesAndBodiesOutcome "fn g() -> bool { true } fn f() -> i32 { let g = 1; g + 1 }" `shouldBe` accepted
+  test "a local may shadow a user function" $
+    signaturesAndBodiesOutcome "fn g() -> bool { true } fn f() -> i32 { let g = 1; g + 1 }" `shouldBe` accepted
 
 -- Operators
 operatorTests : List TestResult
@@ -302,6 +307,28 @@ operatorTests = Test.do
   test "arithmetic is not defined on booleans" $
     signaturesAndBodiesOutcome "fn f(a: bool, b: bool) { let c = a + b; }"
       `shouldBe` rejectedWith (InvalidBinaryOperands "+" bool bool (spanAt 1 34))
+
+  test "arithmetic is not defined on bits" $
+    signaturesAndBodiesOutcome "fn f(a: bit, b: bit) { let c = a + b; }"
+      `shouldBe` rejectedWith (InvalidBinaryOperands "+" bit bit (spanAt 1 32))
+
+  test "angles of one type can be added and subtracted" $
+    signaturesAndBodiesOutcome "fn f(a: angle64, b: angle64) { let s = a + b; let d = a - b; }" `shouldBe` accepted
+
+  test "angles cannot be multiplied" $
+    signaturesAndBodiesOutcome "fn f(a: angle64, b: angle64) { let p = a * b; }"
+      `shouldBe` rejectedWith (InvalidBinaryOperands "*" angle64 angle64 (spanAt 1 40))
+
+  test "arithmetic on an integer that becomes a bit only after inference is rejected" $
+    signaturesAndBodiesOutcome "fn f() { let x = 1; let y = x + x; let z: bit = y; }"
+      `shouldBe` rejectedWith (InvalidBinaryOperands "+" bit bit (spanAt 1 29))
+
+  test "multiplying a float that becomes an angle only after inference is rejected" $
+    signaturesAndBodiesOutcome "fn f() { let x = 1.5; let y = x * x; let a: angle64 = y; }"
+      `shouldBe` rejectedWith (InvalidBinaryOperands "*" angle64 angle64 (spanAt 1 31))
+
+  test "adding a float that becomes an angle only after inference is accepted" $
+    signaturesAndBodiesOutcome "fn f() { let x = 1.5; let y = x + x; let a: angle64 = y; }" `shouldBe` accepted
 
   test "negation applies to signed integers and floats" $
     signaturesAndBodiesOutcome "fn f(a: i32, b: f64) { let x = -a; let y = -b; }" `shouldBe` accepted
@@ -332,6 +359,10 @@ operatorTests = Test.do
     signaturesAndBodiesOutcome "fn f(a: f64) { let b = a & a; }"
       `shouldBe` rejectedWith (InvalidBinaryOperands "&" f64 f64 (spanAt 1 24))
 
+  test "bitwise operands must have one integer type" $
+    signaturesAndBodiesOutcome "fn f(a: u8, b: u32) { let c = a & b; }"
+      `shouldBe` rejectedWith (InvalidBinaryOperands "&" u8 u32 (spanAt 1 31))
+
   test "a comparison produces bool" $
     signaturesAndBodiesOutcome "fn f(a: i32) -> bool { a < 5 }" `shouldBe` accepted
 
@@ -342,6 +373,18 @@ operatorTests = Test.do
   test "owned qubits cannot be compared" $
     signaturesAndBodiesOutcome "fn f(q: qbit, r: qbit) -> bool { q == r }"
       `shouldBe` rejectedWith (InvalidBinaryOperands "==" linearQbit linearQbit (spanAt 1 34))
+
+  test "booleans and bits take every comparison" $
+    signaturesAndBodiesOutcome "fn f(a: bool, b: bool, c: bit, d: bit) { let e = a == b; let g = a < b; let h = c != d; let i = c >= d; }"
+      `shouldBe` accepted
+
+  test "params cannot be compared" $
+    signaturesAndBodiesOutcome "fn f() { let t = Param(\"t\"); let u = Param(\"u\"); let c = t == u; }"
+      `shouldBe` rejectedWith (InvalidBinaryOperands "==" param param (spanAt 1 58))
+
+  test "arrays cannot be compared" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 2], b: [i32; 2]) { let e = a == b; }"
+      `shouldBe` rejectedWith (InvalidBinaryOperands "==" (array i32 2) (array i32 2) (spanAt 1 42))
 
   test "shift operands may have different integer types" $
     signaturesAndBodiesOutcome "fn f(a: u8, s: i32) -> u8 { a << s }" `shouldBe` accepted
@@ -354,11 +397,25 @@ operatorTests = Test.do
     signaturesAndBodiesOutcome "fn f(a: f64, s: u32) -> f64 { a << s }"
       `shouldBe` rejectedWith (InvalidBinaryOperands "<<" f64 u32 (spanAt 1 31))
 
-  test "operators accept a shared reference to a primitive" $
-    signaturesAndBodiesOutcome "fn f() -> i32 { let x = 10; let r = &x; r + 1 }" `shouldBe` accepted
+  test "a bit cannot be shifted" $
+    signaturesAndBodiesOutcome "fn f(a: bit) { let b = a << 1; }"
+      `shouldBe` rejectedWith (InvalidBinaryOperands "<<" bit i32 (spanAt 1 24))
 
-  test "a comparison accepts two references of the same type" $
-    signaturesAndBodiesOutcome "fn f(a: &i32, b: &i32) -> bool { a == b }" `shouldBe` accepted
+  test "a bit cannot be a shift amount" $
+    signaturesAndBodiesOutcome "fn f(a: u8, b: bit) { let c = a << b; }"
+      `shouldBe` rejectedWith (InvalidBinaryOperands "<<" u8 bit (spanAt 1 31))
+
+  test "shifting an integer that becomes a bit only after inference is rejected" $
+    signaturesAndBodiesOutcome "fn f() { let x = 1; let y = x << 2; let z: bit = x; }"
+      `shouldBe` rejectedWith (InvalidBinaryOperands "<<" bit i32 (spanAt 1 29))
+
+  -- Waits for step 8 (references).
+  -- test "operators accept a shared reference to a primitive" $
+  --   signaturesAndBodiesOutcome "fn f() -> i32 { let x = 10; let r = &x; r + 1 }" `shouldBe` accepted
+
+  -- Waits for step 8 (references).
+  -- test "a comparison accepts two references of the same type" $
+  --   signaturesAndBodiesOutcome "fn f(a: &i32, b: &i32) -> bool { a == b }" `shouldBe` accepted
 
   test "negation applies to angles" $
     signaturesAndBodiesOutcome "fn f(a: angle64) { let x = -a; }" `shouldBe` accepted
@@ -374,6 +431,29 @@ operatorTests = Test.do
   test "comparison operands must have one type" $
     signaturesAndBodiesOutcome "fn f(a: i32, b: i64) -> bool { a < b }"
       `shouldBe` rejectedWith (InvalidBinaryOperands "<" i32 i64 (spanAt 1 32))
+
+  test "! flips a bit and the result is a bit" $
+    signaturesAndBodiesOutcome "fn f(b: bit) { let c: bit = !b; let d: bit = !0; }" `shouldBe` accepted
+
+  test "negation does not apply to bits" $
+    signaturesAndBodiesOutcome "fn f(b: bit) { let c = -b; }"
+      `shouldBe` rejectedWith (InvalidUnaryOperand "-" bit (spanAt 1 24))
+
+  test "! does not apply to an unsuffixed float literal's type" $
+    signaturesAndBodiesOutcome "fn f() { let x = 1.5; let y = !x; }"
+      `shouldBe` rejectedWith (InvalidUnaryOperand "!" f64 (spanAt 1 31))
+
+  test "a later use may fix a negated integer to a signed type" $
+    signaturesAndBodiesOutcome "fn f() { let x = 5; let y: i64 = -x; }" `shouldBe` accepted
+
+  test "a negated integer that becomes unsigned only after inference is rejected at the negation" $
+    signaturesAndBodiesOutcome "fn f() { let x = 5; let y = -x; let z: u8 = y; }"
+      `shouldBe` rejectedWith (InvalidUnaryOperand "-" u8 (spanAt 1 29))
+
+  -- Waits for step 7 (arrays and indexing).
+  -- test "an operator needs its operand's type where it is applied" $
+  --   signaturesAndBodiesOutcome "fn f() { let a = []; let y = -a[0]; }"
+  --     `shouldBe` rejectedWith (CannotInferType (spanAt 1 14))
 
 -- Compound assignment
 compoundAssignmentTests : List TestResult
@@ -438,6 +518,36 @@ castTests = Test.do
   test "bool does not cast to a float" $
     signaturesAndBodiesOutcome "fn f(b: bool) { let x = b as f64; }"
       `shouldBe` rejectedWith (InvalidCast bool f64 (spanAt 1 25))
+
+  test "every classical primitive casts to itself" $
+    signaturesAndBodiesOutcome "fn f(b: bool, c: bit, a: angle32, d: angle64, p: param) { let v = b as bool; let w = c as bit; let x = a as angle32; let y = d as angle64; let z = p as param; }"
+      `shouldBe` accepted
+
+  test "a qubit casts to itself" $
+    signaturesAndBodiesOutcome "fn f(q: qbit) -> qbit { q as qbit }" `shouldBe` accepted
+
+  test "a param casts only to itself" $
+    signaturesAndBodiesOutcome "fn f(p: param) { let x = p as f64; }"
+      `shouldBe` rejectedWith (InvalidCast param f64 (spanAt 1 26))
+
+  test "a cast from an unsuffixed integer is checked again once its type is known" $
+    signaturesAndBodiesOutcome "fn f() { let x = 1; let f = x as f64; let b: bit = x; }"
+      `shouldBe` rejectedWith (InvalidCast bit f64 (spanAt 1 29))
+
+  test "an unsuffixed integer that becomes a bit casts to bit" $
+    signaturesAndBodiesOutcome "fn f() { let x = 1; let y = x as bit; let z: bit = x; }" `shouldBe` accepted
+
+  test "an unsuffixed integer that defaults to i32 does not cast to bit" $
+    signaturesAndBodiesOutcome "fn f() { let x = 1; let y = x as bit; }"
+      `shouldBe` rejectedWith (InvalidCast i32 bit (spanAt 1 29))
+
+  test "a cast from an unsuffixed float is checked again once its type is known" $
+    signaturesAndBodiesOutcome "fn f() { let x = 1.5; let y = x as f32; let a: angle64 = x; }"
+      `shouldBe` rejectedWith (InvalidCast angle64 f32 (spanAt 1 31))
+
+  test "an unsuffixed integer does not cast to bool whatever its type" $
+    signaturesAndBodiesOutcome "fn f() { let x = 1; let b = x as bool; }"
+      `shouldBe` rejectedWith (InvalidCast i32 bool (spanAt 1 29))
 
 -- Tuples
 tupleTests : List TestResult
@@ -689,6 +799,12 @@ functionValueTests = Test.do
       `shouldBe` rejectedWith (TypeMismatch (fnType EffectClassical [i32] bool) (fnType EffectClassical [i32] i32) (spanAt 1 121))
 
 -- Conditionals
+recordedCoercionsAreOneBitToBool : TypeTables -> Bool
+recordedCoercionsAreOneBitToBool typeTables =
+  case values typeTables.coercions of
+    [BitToBool] => True
+    _ => False
+
 conditionalTests : List TestResult
 conditionalTests = Test.do
   test "an if condition may be a bool" $
@@ -724,28 +840,87 @@ conditionalTests = Test.do
     signaturesAndBodiesOutcome "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let r = if c { a } else { s }; }"
       `shouldBe` rejectedWith (TypeMismatch (ref (array i32 2)) (ref (slice i32)) (spanAt 1 68))
 
-  test "an expected slice type reaches both branches" $
-    signaturesAndBodiesOutcome "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let r: &[i32] = if c { a } else { s }; }"
-      `shouldBe` accepted
+  test "a bit condition records a BitToBool coercion" $
+    bimap show recordedCoercionsAreOneBitToBool (signaturesAndBodiesTables "fn f(b: bit) { if b { } }")
+      `shouldBe` Right True
+
+  test "an unsuffixed integer literal that defaults to i32 is not a condition" $
+    signaturesAndBodiesOutcome "fn f() { if 1 { } }"
+      `shouldBe` rejectedWith (InvalidConditionType "if" i32 (spanAt 1 13))
+
+  test "an unsuffixed integer condition that later becomes a bit is accepted" $
+    signaturesAndBodiesOutcome "fn f() { let x = 1; if x { }; let b: bit = x; }" `shouldBe` accepted
+
+  test "an unsuffixed integer condition that becomes a bit records a BitToBool coercion" $
+    bimap show recordedCoercionsAreOneBitToBool (signaturesAndBodiesTables "fn f() { let x = 1; if x { }; let b: bit = x; }")
+      `shouldBe` Right True
+
+  test "an unsuffixed integer condition is checked again once its type is known" $
+    signaturesAndBodiesOutcome "fn f() { let x = 1; if x { }; let y: u8 = x; }"
+      `shouldBe` rejectedWith (InvalidConditionType "if" u8 (spanAt 1 24))
+
+  test "an unsuffixed integer condition that defaults to i32 is rejected" $
+    signaturesAndBodiesOutcome "fn f() { let x = 1; if x { }; }"
+      `shouldBe` rejectedWith (InvalidConditionType "if" i32 (spanAt 1 24))
+
+  test "an unsuffixed float literal is never a condition" $
+    signaturesAndBodiesOutcome "fn f() { if 1.5 { } }"
+      `shouldBe` rejectedWith (InvalidConditionType "if" f64 (spanAt 1 13))
+
+  test "an if whose branches all diverge makes the path diverge" $
+    signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { let x: bool = { if c { return 1; } else { return 2; }; }; 3 }" `shouldBe` accepted
+
+  test "an if with one diverging branch does not make the path diverge" $
+    signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { let x: bool = { if c { return 1; } else { 2 }; }; 3 }"
+      `shouldBe` rejectedWith (TypeMismatch bool unit (spanAt 1 38))
+
+  test "an if without else does not make the path diverge" $
+    signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { let x: bool = { if c { return 1; }; }; 3 }"
+      `shouldBe` rejectedWith (TypeMismatch bool unit (spanAt 1 38))
+
+  -- Waits for step 8 (coercions).
+  -- test "an expected slice type reaches both branches" $
+  --   signaturesAndBodiesOutcome "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let r: &[i32] = if c { a } else { s }; }"
+  --     `shouldBe` accepted
 
 -- Loops
 loopTests : List TestResult
 loopTests = Test.do
-  test "a while condition may be a bool or a bit" $
-    signaturesAndBodiesOutcome "fn f(b: bit) { let mut count = 0; while count <= 5 { count += 1; } while b { } }"
-      `shouldBe` accepted
+  -- Waits for step 8 (assignment).
+  -- test "a while condition may be a bool or a bit" $
+  --   signaturesAndBodiesOutcome "fn f(b: bit) { let mut count = 0; while count <= 5 { count += 1; } while b { } }"
+  --     `shouldBe` accepted
+
+  test "while conditions may be bools and bits" $
+    signaturesAndBodiesOutcome "fn f(b: bit, c: bool) { while c { } while b { } }" `shouldBe` accepted
 
   test "a while condition must be a bool or a bit" $
     signaturesAndBodiesOutcome "fn f(n: i32) { while n { } }"
       `shouldBe` rejectedWith (InvalidConditionType "while" i32 (spanAt 1 22))
 
-  test "a loop has the type of its break values" $
-    signaturesAndBodiesOutcome "fn f() -> i32 { let mut count = 0; let result = loop { if count == 3 { break count; } count += 1; }; result }"
-      `shouldBe` accepted
+  test "an unsuffixed integer while condition that later becomes a bit is accepted" $
+    signaturesAndBodiesOutcome "fn f() { let x = 1; while x { }; let b: bit = x; }" `shouldBe` accepted
 
-  test "a bare break contributes unit to its loop's type" $
-    signaturesAndBodiesOutcome "fn f() -> i32 { loop { break; } }"
-      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 24))
+  test "a while body must be unit" $
+    signaturesAndBodiesOutcome "fn f(c: bool) { while c { 5 } }"
+      `shouldBe` rejectedWith (TypeMismatch unit i32 (spanAt 1 27))
+
+  -- Waits for step 8 (assignment).
+  -- test "a loop has the type of its break values" $
+  --   signaturesAndBodiesOutcome "fn f() -> i32 { let mut count = 0; let result = loop { if count == 3 { break count; } count += 1; }; result }"
+  --     `shouldBe` accepted
+
+  test "a loop has the type of its reachable break value" $
+    signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { let result = loop { if c { break 3; } }; result }" `shouldBe` accepted
+
+  -- Waits for step 8 (expected types reach breaks).
+  -- test "a bare break contributes unit to its loop's type" $
+  --   signaturesAndBodiesOutcome "fn f() -> i32 { loop { break; } }"
+  --     `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 24))
+
+  test "a loop with only a bare break has unit type" $
+    signaturesAndBodiesOutcome "fn f() { let x = loop { break; }; let y: i32 = x; }"
+      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 48))
 
   test "a loop without a break never produces a value" $
     signaturesAndBodiesOutcome "fn f() -> i32 { loop { } }" `shouldBe` accepted
@@ -762,9 +937,23 @@ loopTests = Test.do
     signaturesAndBodiesOutcome "fn f() { while true { break 5; } }"
       `shouldBe` rejectedWith (BreakValueInUnitLoop (spanAt 1 23))
 
-  test "a for loop cannot break with a value" $
-    signaturesAndBodiesOutcome "fn f() { for i in 0..3 { break 1; } }"
-      `shouldBe` rejectedWith (BreakValueInUnitLoop (spanAt 1 26))
+  test "a bare break may leave a while loop" $
+    signaturesAndBodiesOutcome "fn f(c: bool) { while c { break; } }" `shouldBe` accepted
+
+  test "a break leaves only the innermost loop" $
+    signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { loop { while c { break; } break 4; } }" `shouldBe` accepted
+
+  test "a loop body must be unit" $
+    signaturesAndBodiesOutcome "fn f() { loop { 5 } }"
+      `shouldBe` rejectedWith (TypeMismatch unit i32 (spanAt 1 17))
+
+  test "continue never produces a value" $
+    signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { loop { if c { continue; } else { break 1; } } }" `shouldBe` accepted
+
+  -- Waits for step 7 (for).
+  -- test "a for loop cannot break with a value" $
+  --   signaturesAndBodiesOutcome "fn f() { for i in 0..3 { break 1; } }"
+  --     `shouldBe` rejectedWith (BreakValueInUnitLoop (spanAt 1 26))
 
 -- for loops (spec §32)
 forLoopTests : List TestResult
@@ -845,18 +1034,35 @@ blockTests = Test.do
     signaturesAndBodiesOutcome "fn f() -> i32 { true }"
       `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 17))
 
-  -- Waits for step 6 (blocks).
-  -- test "a block has the value of its tail expression" $
-  --   signaturesAndBodiesOutcome "fn f() -> i32 { let x = { let a = 1; let b = 2; a + b }; x }" `shouldBe` accepted
+  test "a block has the value of its tail expression" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let x = { let a = 1; let b = 2; a + b }; x }" `shouldBe` accepted
 
-  -- Waits for step 6 (blocks).
-  -- test "a block without a tail has unit type" $
-  --   signaturesAndBodiesOutcome "fn f() { let unit: () = { let a = 1; }; }" `shouldBe` accepted
+  test "a block without a tail has unit type" $
+    signaturesAndBodiesOutcome "fn f() { let unit: () = { let a = 1; }; }" `shouldBe` accepted
 
-  -- Waits for step 6 (blocks).
-  -- test "a block's type must fit its use" $
-  --   signaturesAndBodiesOutcome "fn f() { let x: i32 = { let a = 1; }; }"
-  --     `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 23))
+  test "a block's type must fit its use" $
+    signaturesAndBodiesOutcome "fn f() { let x: i32 = { let a = 1; }; }"
+      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 23))
+
+  test "a block without a tail whose path has diverged is !" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let x: bool = { return 1; }; 3 }" `shouldBe` accepted
+
+  test "an unreachable tail still gives the block its type" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let x: bool = { return 1; 2 }; 3 }"
+      `shouldBe` rejectedWith (TypeMismatch bool i32 (spanAt 1 31))
+
+  test "a block diverges when a let initializer diverges" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let x: bool = { let y: i32 = return 1; }; 3 }" `shouldBe` accepted
+
+  test "a block diverges when a nested block diverges" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let x: bool = { { return 1; }; }; 3 }" `shouldBe` accepted
+
+  test "an unreachable block still has its own type" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { return 1; let x: bool = { 2 }; 3 }"
+      `shouldBe` rejectedWith (TypeMismatch bool i32 (spanAt 1 41))
+
+  test "an unreachable block that does not diverge keeps the enclosing path diverged" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let x: bool = { return 1; { 2 }; }; 4 }" `shouldBe` accepted
 
   test "an explicit return is checked against the declared result" $
     signaturesAndBodiesOutcome "fn f() -> i32 { return true; }"
@@ -866,27 +1072,50 @@ blockTests = Test.do
     signaturesAndBodiesOutcome "fn f() -> i32 { }"
       `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 15))
 
-  -- Waits for step 6 (if).
-  -- test "returns in both branches make the generated unit return unreachable" $
-  --   signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { if c { return 1; } else { return 2; }; }" `shouldBe` accepted
+  test "returns in both branches make the generated unit return unreachable" $
+    signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { if c { return 1; } else { return 2; }; }" `shouldBe` accepted
 
-  -- Waits for step 6 (if).
-  -- test "an early return and a final return type-check" $
-  --   signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { if c { return 1; } return 2; }" `shouldBe` accepted
+  test "an early return and a final return type-check" $
+    signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { if c { return 1; } return 2; }" `shouldBe` accepted
+
+  test "an unreachable generated return is recorded as ! and its value as ()" $
+    bimap show
+      (\typeTables => (length (filter (== unit) (values typeTables.expressionTypes)), length (filter (== LeafNeverType) (values typeTables.expressionTypes))))
+      (signaturesAndBodiesTables "fn f(c: bool) -> i32 { if c { return 1; } else { return 2; }; }")
+      `shouldBe` Right (1, 4)
+
+  test "a loop without a break makes the generated unit return unreachable" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { loop { }; }" `shouldBe` accepted
+
+  test "a reachable generated unit return is still checked against the result type" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { while true { return 1; }; }"
+      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 15))
+
+  test "an unreachable written unit return is still checked against the result type" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { return 1; return (); }"
+      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 34))
 
   test "unreachable code is still type-checked" $
     signaturesAndBodiesOutcome "fn f(y: i32) -> i32 { return 1; let x: bool = y; }"
       `shouldBe` rejectedWith (TypeMismatch bool i32 (spanAt 1 47))
 
-  -- Waits for step 6 (if).
-  -- test "a block-like statement without a semicolon must be unit" $
-  --   signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { if c { 1 } else { 2 } 3 }"
-  --     `shouldBe` rejectedWith (TypeMismatch unit i32 (spanAt 1 24))
+  test "a block-like statement without a semicolon must be unit" $
+    signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { if c { 1 } else { 2 } 3 }"
+      `shouldBe` rejectedWith (TypeMismatch unit i32 (spanAt 1 24))
 
-  -- Waits for step 6 (while).
-  -- test "a while loop does not diverge even when its body returns" $
-  --   signaturesAndBodiesOutcome "fn f() -> i32 { while true { return 1; } }"
-  --     `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 17))
+  test "a unit block-like statement without a semicolon is accepted" $
+    signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { if c { } 3 }" `shouldBe` accepted
+
+  test "a diverging block-like statement without a semicolon is accepted" $
+    signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { if c { return 1; } else { return 2; } 3 }" `shouldBe` accepted
+
+  test "a block statement without a semicolon must be unit" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { { true } 2 }"
+      `shouldBe` rejectedWith (TypeMismatch unit bool (spanAt 1 17))
+
+  test "a while loop does not diverge even when its body returns" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { while true { return 1; } }"
+      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 17))
 
 -- Bindings and patterns
 patternTests : List TestResult
@@ -1217,9 +1446,9 @@ contextualInferenceTests = Test.do
     signaturesAndBodiesOutcome "fn take(x: f64) {} fn f(x: i32) { take(x); }"
       `shouldBe` rejectedWith (TypeMismatch f64 i32 (spanAt 1 40))
 
-  test "an unreachable tail does not change a diverging block type" $
+  test "an unreachable tail still gives a diverging block its type" $
     signaturesAndBodiesOutcome "fn f() -> i32 { { return 1; true } }"
-      `shouldBe` accepted
+      `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 17))
 
   test "nested loops keep their break-value types separate" $
     signaturesAndBodiesOutcome "fn f() -> i32 { loop { let done: bool = loop { break true; }; if done { break 7; } } }"
@@ -1626,10 +1855,13 @@ runBodyCheckTests =
     , nameTests
     , blockTests
     , quantumUsageTests
+    , operatorTests
+    , castTests
+    , conditionalTests
+    , loopTests
+    , unreachableBreakTests
     -- The groups below wait for steps 6 to 11; restore them as those steps land.
-    -- , operatorTests
     -- , compoundAssignmentTests
-    -- , castTests
     -- , tupleTests
     -- , arrayTests
     -- , sliceTests
@@ -1637,8 +1869,6 @@ runBodyCheckTests =
     -- , memberTests
     -- , callTests
     -- , functionValueTests
-    -- , conditionalTests
-    -- , loopTests
     -- , forLoopTests
     -- , rangeTests
     -- , patternTests
@@ -1656,7 +1886,6 @@ runBodyCheckTests =
     -- , inferenceOccursCheckTests
     -- , callableComponentTests
     -- , aliasedAngleTests
-    -- , unreachableBreakTests
     -- , storedRangeIndexTests
     -- , unspecifiedDiagnosticTests
     -- , usizeTests
