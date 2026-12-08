@@ -119,7 +119,7 @@ resolutionCycleTypeError typeTables blockedItems =
     declaredSymbolName symbolId =
       case lookup symbolId typeTables.symbols of
         Just symbolInfo => symbolInfo.declaredName
-        Nothing => unreachable __FILE__ "resolutionCycleTypeError" "a cycle references an unknown symbol"
+        Nothing => unreachable __FILE__ {function = "resolutionCycleTypeError"} {reason = "a cycle references an unknown symbol"}
 
     -- Each blocked item's own symbol, paired with the symbol it waits for.
     awaitedSymbolByWaitingSymbol : List (SymbolId, SymbolId)
