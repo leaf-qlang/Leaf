@@ -25,9 +25,8 @@ import TypeChecker.Helper
 -- Function signatures
 functionSignatureTests : List TestResult
 functionSignatureTests = Test.do
-  -- Waits for step 6 (binary operators).
-  -- test "a function with primitive parameters and result type-checks" $
-  --   signaturesAndBodiesOutcome "fn add(x: i32, y: i32) -> i32 { x + y }" `shouldBe` accepted
+  test "a function with primitive parameters and result type-checks" $
+    signaturesAndBodiesOutcome "fn add(x: i32, y: i32) -> i32 { x + y }" `shouldBe` accepted
 
   -- Waits for step 9 (calls).
   -- test "an omitted return type is unit" $
@@ -64,16 +63,17 @@ functionSignatureTests = Test.do
   -- test "a function type without an effect or result is general and returns unit" $
   --   signaturesAndBodiesOutcome "fn run(g: fn(value: i32)) { g(1); }" `shouldBe` accepted
 
-  -- Waits for step 6 (binary operators).
+  -- Waits for step 9 (calls).
   -- test "a declared function is a value of its function type" $
   --   signaturesAndBodiesOutcome "classical fn inc(x: i32) -> i32 { x + 1 } fn run(g: classical fn(x: i32) -> i32) -> i32 { g(1) } fn main() -> i32 { run(inc) }"
   --     `shouldBe` accepted
 
-  -- Waits for step 6 (binary operators).
+  -- Waits for step 9 (calls).
   -- test "parameter names do not take part in function type equality" $
   --   signaturesAndBodiesOutcome "classical fn inc(y: i32) -> i32 { y + 1 } fn run(g: classical fn(x: i32) -> i32) -> i32 { g(1) } fn main() -> i32 { run(inc) }"
   --     `shouldBe` accepted
 
+  -- Waits for step 10 (casts in constant expressions).
   -- test "pub items type-check like private ones" $
   --   signaturesAndBodiesOutcome "pub const N: u32 = 2; pub fn f(a: [i32; N as usize]) -> [i32; N as usize] { a }" `shouldBe` accepted
 
@@ -113,12 +113,12 @@ forwardReferenceTests = Test.do
   -- test "a function may call a function declared later" $
   --   signaturesAndBodiesOutcome "fn f() -> i32 { g() } fn g() -> i32 { 1 }" `shouldBe` accepted
 
-  -- Waits for step 6 (if).
+  -- Waits for step 9 (calls).
   -- test "a recursive function needs only its own signature" $
   --   signaturesAndBodiesOutcome "classical fn fact(n: u32) -> u32 { if n == 0 { 1 } else { n * fact(n - 1) } }"
   --     `shouldBe` accepted
 
-  -- Waits for step 6 (if).
+  -- Waits for step 9 (calls).
   -- test "mutually recursive functions are not a declaration cycle" $
   --   signaturesAndBodiesOutcome "fn even(n: u32) -> bool { if n == 0 { true } else { odd(n - 1) } } fn odd(n: u32) -> bool { if n == 0 { false } else { even(n - 1) } }"
   --     `shouldBe` accepted
@@ -245,7 +245,7 @@ constantParameterTests = Test.do
 -- Const functions are classical
 constFunctionTests : List TestResult
 constFunctionTests = Test.do
-  -- Waits for step 6 (binary operators).
+  -- Waits for step 9 (calls).
   -- test "a const fn may be written classical" $
   --   signaturesAndBodiesOutcome "const classical fn square(x: i32) -> i32 { x * x } classical fn f() -> i32 { square(3) }"
   --     `shouldBe` accepted
