@@ -1,339 +1,842 @@
+||| Helpers for the scope and name resolution tests.
+|||
+||| A test program is Leaf with labels on the names the test is about, such as
+||| `x@old` (see LabelledSource). The entry points resolve the program and
+||| report each problem as a sentence that names the labels:
+|||
+||| - `resolutionProblems`: the problems of a program that should resolve;
+|||   `[]` when it resolves and every check below passes.
+||| - `scopeTreeOf`: the scopes, declarations and references of a program
+|||   that resolves, as indented text, below its problems.
+||| - `resolutionErrorOf`: the error of a program that should not resolve,
+|||   with each position given as a label.
+|||
+||| For a program that resolves, every entry point runs
+||| `validateResolvedModule`, the consistency check and the label rules.
+|||
+||| The consistency check compares the resolver's tables with the resolved AST:
+|||
+||| - C1. Every resolved name has exactly one reference entry. The entry
+|||   targets the symbol the AST names, has the name's span and text, and
+|||   has the role and context node that the name's position implies.
+||| - C2. Every reference entry belongs to a resolved name of the AST.
+||| - C3. Every symbol declared in the source has exactly one declaring name
+|||   in the AST, and its symbol entry, scope binding and local variable
+|||   metadata agree with that name. The symbol entry and the binding have
+|||   the visibility the declaration gives: public with `pub` and module-wide
+|||   without it for a function or constant, lexical for a parameter or local.
+|||   The binding is a declared binding, unless a later declaration of the
+|||   same name in the same scope has taken it. A scope binds only names it
+|||   declares, so a constant pattern binds nothing.
+||| - C4. Every node of the kinds that resolution visits has a scope.
+||| - C5. A node's scope is its parent node's scope or nested in it.
+||| - C6. Every block has a block scope of its own, and every scope created
+|||   for source code originates from a distinct node of the AST.
+|||
+||| The label rules:
+|||
+||| 1. All names with the same label resolve to the same symbol.
+||| 2. Names with different labels resolve to different symbols.
+||| 3. A labelled name is a resolved name.
+||| 4. `@none` marks a name that must not resolve, such as a field or method
+|||    name, and `@prelude` a name that resolves to a prelude symbol. Rules 1
+|||    and 2 do not apply to them.
+|||
+||| In a program that does not resolve, labels only name positions, so each
+||| label marks one name.
 module ScopeAndNameResolution.ResolveTestHelper
 
 import Compiler.Frontend.ScopeAndNameResolver.Data
+import Compiler.Frontend.ScopeAndNameResolver.Resolve
+import Compiler.Frontend.ScopeAndNameResolver.Validate
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.Source
 import Compiler.Frontend.Syntax.AST
-import Compiler.Frontend.Syntax.Attribute
 import Compiler.Frontend.Syntax.Common
-import Compiler.Frontend.Syntax.Contract
 import Compiler.Frontend.Syntax.Doc
 import Compiler.Frontend.Syntax.Name
+import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Syntax.Pattern
-import Compiler.Frontend.Syntax.Type
 import ScopeAndNameResolution.Helper
+import ScopeAndNameResolution.LabelledSource
+import ScopeAndNameResolution.ResolvedAstWalk
 
 import Data.List
-import Data.List1
 import Data.Maybe
 import Data.SnocList
 import Data.SortedMap
+import Data.String
 
 %default total
 
-export
-elementAt : Nat -> List a -> Maybe a
-elementAt _ [] = Nothing
-elementAt Z (element :: _) = Just element
-elementAt (S remainingIndex) (_ :: remainingElements) = elementAt remainingIndex remainingElements
+--------------------------------------------------------------------------------
+-- Resolution errors with labels
+--------------------------------------------------------------------------------
 
-export
-functionNamed : String -> ResolvedModule -> Maybe (AstInfo, FunctionDeclarationNode ResolvedAstPhase)
-functionNamed functionNameText resolvedModule =
-  let MkSourceFileNode _ sourceFileItems = resolvedModule.ast.nodeValue
-  in head' (mapMaybe matchingFunction sourceFileItems)
+||| A resolution error with each position given as the label of the name the
+||| resolver pointed at. A position that is not exactly a labelled name with
+||| the reported text is written as the reported name and its position in the
+||| program as written, for example "n at 1:22".
+public export
+data LabelledResolutionError
+  = UnresolvedNameAt String
+  | UnresolvedTypePathAt String
+  | DuplicateDeclarationAt String String      -- the duplicate, the earlier declaration
+  | InaccessibleSymbolAt String
+  | BindingShadowsConstantAt String String    -- the mutable binder, the constant
+  | LocalValueUsedAsConstantAt String String  -- the use, the local's declaration
+
+public export
+Eq LabelledResolutionError where
+  UnresolvedNameAt firstName == UnresolvedNameAt secondName = firstName == secondName
+  UnresolvedTypePathAt firstPath == UnresolvedTypePathAt secondPath = firstPath == secondPath
+  DuplicateDeclarationAt firstDuplicate firstEarlier == DuplicateDeclarationAt secondDuplicate secondEarlier =
+    firstDuplicate == secondDuplicate && firstEarlier == secondEarlier
+  InaccessibleSymbolAt firstName == InaccessibleSymbolAt secondName = firstName == secondName
+  BindingShadowsConstantAt firstBinder firstConstant == BindingShadowsConstantAt secondBinder secondConstant =
+    firstBinder == secondBinder && firstConstant == secondConstant
+  LocalValueUsedAsConstantAt firstUse firstLocal == LocalValueUsedAsConstantAt secondUse secondLocal =
+    firstUse == secondUse && firstLocal == secondLocal
+  _ == _ = False
+
+public export
+Show LabelledResolutionError where
+  show (UnresolvedNameAt nameLabel) = "UnresolvedNameAt \{show nameLabel}"
+  show (UnresolvedTypePathAt pathLabel) = "UnresolvedTypePathAt \{show pathLabel}"
+  show (DuplicateDeclarationAt duplicateLabel earlierLabel) = "DuplicateDeclarationAt \{show duplicateLabel} \{show earlierLabel}"
+  show (InaccessibleSymbolAt nameLabel) = "InaccessibleSymbolAt \{show nameLabel}"
+  show (BindingShadowsConstantAt binderLabel constantLabel) = "BindingShadowsConstantAt \{show binderLabel} \{show constantLabel}"
+  show (LocalValueUsedAsConstantAt useLabel localLabel) = "LocalValueUsedAsConstantAt \{show useLabel} \{show localLabel}"
+
+-- The label of the name the resolver reported at this span.
+reportedPositionLabel : LabelledSource -> (reportedName : String) -> SourceSpan -> String
+reportedPositionLabel labelledSource reportedName reportedSpan =
+  case labelCovering labelledSource reportedSpan of
+    Just sourceLabel =>
+      if sourceLabel.labelledText == reportedName then sourceLabel.labelName else unlabelledPosition
+    Nothing => unlabelledPosition
   where
-    matchingFunction : ResolvedItem -> Maybe (AstInfo, FunctionDeclarationNode ResolvedAstPhase)
-    matchingFunction (MkAstNode itemInfo _ (ItemFunction functionDeclaration)) =
-      if functionDeclaration.functionName.nodeValue.nameNodeText == functionNameText then Just (itemInfo, functionDeclaration) else Nothing
-    matchingFunction _ = Nothing
+    unlabelledPosition : String
+    unlabelledPosition = "\{reportedName} at \{writtenPositionText labelledSource reportedSpan.start}"
 
-export
-constantNamed : String -> ResolvedModule -> Maybe (AstInfo, ConstDeclarationNode ResolvedAstPhase)
-constantNamed constantNameText resolvedModule =
-  let MkSourceFileNode _ sourceFileItems = resolvedModule.ast.nodeValue
-  in head' (mapMaybe matchingConstant sourceFileItems)
-  where
-    matchingConstant : ResolvedItem -> Maybe (AstInfo, ConstDeclarationNode ResolvedAstPhase)
-    matchingConstant (MkAstNode itemInfo _ (ItemConst constDeclaration)) =
-      if constDeclaration.constName.nodeValue.nameNodeText == constantNameText then Just (itemInfo, constDeclaration) else Nothing
-    matchingConstant _ = Nothing
+-- Symbol IDs are left out: after a failed resolution there is no module to
+-- name them from.
+labelResolutionError : LabelledSource -> ResolutionError -> LabelledResolutionError
+labelResolutionError labelledSource (UnresolvedName reportedName nameSpan) =
+  UnresolvedNameAt (reportedPositionLabel labelledSource reportedName nameSpan)
+labelResolutionError labelledSource (UnresolvedTypePath reportedPath pathSpan) =
+  UnresolvedTypePathAt (reportedPositionLabel labelledSource reportedPath pathSpan)
+labelResolutionError labelledSource (DuplicateDeclaration reportedName _ duplicateSpan earlierSpan) =
+  DuplicateDeclarationAt (reportedPositionLabel labelledSource reportedName duplicateSpan)
+                         (reportedPositionLabel labelledSource reportedName earlierSpan)
+labelResolutionError labelledSource (InaccessibleSymbol reportedName _ nameSpan) =
+  InaccessibleSymbolAt (reportedPositionLabel labelledSource reportedName nameSpan)
+labelResolutionError labelledSource (BindingShadowsConstant reportedName _ binderSpan constantSpan) =
+  BindingShadowsConstantAt (reportedPositionLabel labelledSource reportedName binderSpan)
+                           (reportedPositionLabel labelledSource reportedName constantSpan)
+labelResolutionError labelledSource (LocalValueUsedAsConstant reportedName _ useSpan localSpan) =
+  LocalValueUsedAsConstantAt (reportedPositionLabel labelledSource reportedName useSpan)
+                             (reportedPositionLabel labelledSource reportedName localSpan)
 
-export
-letAt : Nat -> ResolvedBlock -> Maybe (LetBindingNode ResolvedAstPhase)
-letAt index block = do
-  statement <- elementAt index block.nodeValue.blockStatements
-  case statement.nodeValue of
-    StatementLet binding => Just binding
-    _ => Nothing
+--------------------------------------------------------------------------------
+-- Resolving labelled programs
+--------------------------------------------------------------------------------
 
-export
-exprAt : Nat -> ResolvedBlock -> Maybe ResolvedExpr
-exprAt index block = do
-  statement <- elementAt index block.nodeValue.blockStatements
-  case statement.nodeValue of
-    StatementSemiExpression expression => Just expression
-    StatementExpression expression => Just expression
-    _ => Nothing
+-- Lexes, parses, validates and desugars the program without labels, applies
+-- `adjustSyntax`, and resolves the result.
+resolveLabelledProgram : (adjustSyntax : CanonicalSourceFile -> Either String CanonicalSourceFile) -> LabelledSource ->
+                         Either String (Either ResolutionError ResolvedModule)
+resolveLabelledProgram adjustSyntax labelledSource = do
+  canonicalSourceFile <- mapFst (\fixtureError => "the program does not compile: \{show fixtureError}")
+                                (canonicalSource labelledSource.plainSource)
+  adjustedSourceFile <- adjustSyntax canonicalSourceFile
+  pure (resolveCanonicalSyntax adjustedSourceFile)
 
--- The value returned by the statement at `index`. Desugaring turns a function
--- body's final expression into such a `return` statement.
-export
-returnedAt : Nat -> ResolvedBlock -> Maybe ResolvedExpr
-returnedAt index block = do
-  MkAstNode _ _ (ExprReturn (Just returnValue)) <- exprAt index block
-    | _ => Nothing
-  Just returnValue
+-- A program that resolved, with everything the checks and the scope tree read.
+record ResolvedProgram where
+  constructor MkResolvedProgram
+  labelledSource : LabelledSource
+  resolvedModule : ResolvedModule
+  astContents    : ResolvedAstContents
 
-export
-binder : ResolvedPattern -> Maybe ResolvedName
-binder (MkAstNode _ _ (PatternName _ binderName)) = Just binderName
-binder _ = Nothing
+-- Resolves a labelled program for the checks, or says why it cannot be checked.
+resolvedProgramOf : (adjustSyntax : CanonicalSourceFile -> Either String CanonicalSourceFile) -> String ->
+                    Either String ResolvedProgram
+resolvedProgramOf adjustSyntax labelledProgram = do
+  labelledSource <- parseLabelledSource labelledProgram
+  resolutionResult <- resolveLabelledProgram adjustSyntax labelledSource
+  case resolutionResult of
+    Left resolutionError =>
+      Left "the program does not resolve: \{show (labelResolutionError labelledSource resolutionError)}"
+    Right resolvedModule =>
+      Right (MkResolvedProgram labelledSource resolvedModule (resolvedAstContents resolvedModule.ast))
 
-nameUse : ResolvedExpr -> Maybe ResolvedName
-nameUse (MkAstNode _ _ (ExprName usedName)) = Just usedName
-nameUse _ = Nothing
+--------------------------------------------------------------------------------
+-- Describing names, symbols and scopes in messages
+--------------------------------------------------------------------------------
 
-export
-initializer : LetBindingNode ResolvedAstPhase -> Maybe ResolvedExpr
-initializer binding = map (.initializerValue) binding.letInitializer
+problemUnless : Bool -> String -> List String
+problemUnless condition problem = if condition then [] else [problem]
 
-export
-symbolId : ResolvedName -> SymbolId
-symbolId resolvedName = resolvedName.nodeValue.nameNodeSymbolId
+sameSpan : SourceSpan -> SourceSpan -> Bool
+sameSpan firstSpan secondSpan = spanKey firstSpan == spanKey secondSpan
 
-export
-scopeFor : ResolvedModule -> AstNode ResolvedAstPhase a -> Maybe ScopeInfo
-scopeFor resolvedModule astNode = do
-  scopeId <- lookup astNode.astInfo.nodeId resolvedModule.scopeTables.nodeScopes
-  lookup scopeId resolvedModule.scopeTables.scopes
+nodeIdText : NodeId -> String
+nodeIdText nodeId = "#\{show nodeId.surfaceId}.\{show nodeId.desugarId}"
 
-sameRole : ReferenceRole -> ReferenceRole -> Bool
-sameRole DeclarationReference DeclarationReference = True
-sameRole ValueReference ValueReference = True
-sameRole AssignmentTarget AssignmentTarget = True
-sameRole PatternReference PatternReference = True
-sameRole _ _ = False
+symbolKindText : SymbolKind -> String
+symbolKindText SymbolLocalBinding = "local"
+symbolKindText SymbolFunctionParameter = "parameter"
+symbolKindText SymbolSelfReceiverParameter = "self parameter"
+symbolKindText SymbolConstant = "constant"
+symbolKindText SymbolFunction = "function"
+symbolKindText SymbolAssociatedFunction = "associated function"
+symbolKindText SymbolMethod = "method"
+symbolKindText SymbolModule = "module"
+symbolKindText SymbolStruct = "struct"
+symbolKindText SymbolField = "field"
+symbolKindText SymbolEnum = "enum"
+symbolKindText SymbolEnumVariant = "enum variant"
+symbolKindText SymbolQEnum = "qenum"
+symbolKindText SymbolQEnumVariant = "qenum variant"
 
--- Compare each occurrence, role and context with its unique reference entry.
--- A compound assignment retains its operator and has one target occurrence;
--- its read-modify-write behavior is represented by the operator, not a copied name.
--- This catches missing references, wrong targets/roles/contexts and lost spans.
-export
-referenceMatches : ResolvedModule -> ReferenceRole -> NodeId -> ResolvedName -> Bool
-referenceMatches resolvedModule expectedRole contextNode occurrenceName =
-  case filter (\reference => reference.occurrence.nodeId == occurrenceName.astInfo.nodeId &&
-                       sameRole reference.role expectedRole && reference.contextNode == contextNode) (allReferences resolvedModule) of
-    [reference] => reference.target == symbolId occurrenceName && sameRole reference.role expectedRole &&
-             reference.contextNode == contextNode && reference.writtenName == occurrenceName.nodeValue.nameNodeText &&
-             spanKey reference.occurrence.span == spanKey occurrenceName.astInfo.span &&
-             lookup occurrenceName.astInfo.nodeId resolvedModule.scopeTables.nodeScopes == Just reference.enclosingScope &&
-             lookup contextNode resolvedModule.scopeTables.nodeScopes == Just reference.enclosingScope
-    _ => False
+-- The words the scope tree uses for each role.
+referenceRoleText : ReferenceRole -> String
+referenceRoleText ValueReference = "read"
+referenceRoleText AssignmentTarget = "assign"
+referenceRoleText DeclarationReference = "declare"
+referenceRoleText TypeReference = "type"
+referenceRoleText QualifierReference = "qualifier"
+referenceRoleText ImportReference = "import"
+referenceRoleText ConstructorReference = "construct"
+referenceRoleText PatternReference = "match"
+referenceRoleText FieldReference = "field"
+referenceRoleText MethodReference = "method"
 
--- Constants in patterns reference an existing symbol and introduce neither a
--- local binding nor local-variable metadata in the occurrence's scope.
-export
-constantOccurrenceMatches : ResolvedModule -> ResolvedName -> NodeId -> ResolvedName -> Bool
-constantOccurrenceMatches resolvedModule constantName contextNode occurrenceName =
-  case scopeFor resolvedModule occurrenceName of
-    Nothing => False
-    Just occurrenceScope =>
-      symbolId occurrenceName == symbolId constantName &&
-      referenceMatches resolvedModule PatternReference contextNode occurrenceName &&
-      isNothing (lookup (symbolId occurrenceName) resolvedModule.scopeTables.localVarsMeta) &&
-      isNothing (lookup occurrenceName.nodeValue.nameNodeText occurrenceScope.valueBindings) &&
-      not (elem (symbolId occurrenceName) (occurrenceScope.declaredSymbolsInOrder <>> []))
+scopeKindText : ScopeKind -> String
+scopeKindText ModuleScope = "module"
+scopeKindText FunctionScope = "function"
+scopeKindText BlockScope = "block"
+scopeKindText ForScope = "for"
+scopeKindText MatchArmScope = "match arm"
+scopeKindText ImplScope = "impl"
+scopeKindText MemberScope = "member"
 
-export
-constantPatternMatches : ResolvedModule -> ResolvedName -> ResolvedPattern -> Bool
-constantPatternMatches resolvedModule constantName pattern = case pattern.nodeValue of
-  PatternPath constantPath =>
-    let occurrenceName = MkAstNode constantPath.astInfo constantPath.metadata
-                 (MkResolvedNameNode constantPath.nodeValue.firstPathSegmentText constantPath.nodeValue.referencedSymbolId)
-    in constantPath.nodeValue.remainingPathSegmentTexts == [] &&
-       constantPath.nodeValue.firstPathSegmentText == constantName.nodeValue.nameNodeText &&
-       constantOccurrenceMatches resolvedModule constantName pattern.astInfo.nodeId occurrenceName
+visibilityText : SymbolVisibility -> String
+visibilityText PublicVisibility = "public"
+visibilityText ModuleVisibility = "module"
+visibilityText LexicalVisibility = "lexical"
+
+bindingKindText : BindingKind -> String
+bindingKindText DeclaredBinding = "declared"
+bindingKindText ImportedBinding = "imported"
+bindingKindText PreludeBinding = "prelude"
+
+isDeclarationRole : ReferenceRole -> Bool
+isDeclarationRole DeclarationReference = True
+isDeclarationRole _ = False
+
+originNodeId : SymbolOrigin -> Maybe NodeId
+originNodeId (SourceSymbol originInfo) = Just originInfo.nodeId
+originNodeId PreludeSymbol = Nothing
+originNodeId (GeneratedSymbol originInfo) = Just originInfo.nodeId
+
+scopeOriginNodeId : ScopeOrigin -> Maybe NodeId
+scopeOriginNodeId (SourceScope originInfo) = Just originInfo.nodeId
+scopeOriginNodeId PreludeScope = Nothing
+scopeOriginNodeId ExternalModuleScope = Nothing
+
+-- "x@old at 1:20", or "x at 1:20" for a name without a label. Positions are
+-- those of the program as written in the test.
+nameDescription : LabelledSource -> String -> SourceSpan -> String
+nameDescription labelledSource nameText nameSpan =
+  let labelSuffix = maybe "" (\sourceLabel => "@" ++ sourceLabel.labelName) (labelCovering labelledSource nameSpan)
+  in "\{nameText}\{labelSuffix} at \{writtenPositionText labelledSource nameSpan.start}"
+
+occurrenceDescription : ResolvedProgram -> ResolvedNameOccurrence -> String
+occurrenceDescription program occurrence = nameDescription program.labelledSource occurrence.nameText occurrence.nameInfo.span
+
+scopeDescription : ResolvedProgram -> ScopeId -> String
+scopeDescription program scopeId = case lookup scopeId program.resolvedModule.scopeTables.scopes of
+  Just scopeInfo => "the \{scopeKindText scopeInfo.kind} scope #\{show scopeId.id}"
+  Nothing => "scope #\{show scopeId.id}, which has no scope entry"
+
+isConstantSymbol : ResolvedProgram -> SymbolId -> Bool
+isConstantSymbol program symbolId = case map (.symbolKind) (lookup symbolId program.resolvedModule.scopeTables.symbols) of
+  Just SymbolConstant => True
   _ => False
 
-export
-useMatches : ResolvedModule -> ResolvedName -> ResolvedExpr -> Maybe Bool
-useMatches resolvedModule declaredName expression = do
-  usedName <- nameUse expression
-  pure (symbolId usedName == symbolId declaredName &&
-        referenceMatches resolvedModule ValueReference expression.astInfo.nodeId usedName)
-
-export
-bindingMatches : ScopeInfo -> ResolvedName -> Bool
-bindingMatches scopeInfo declaredName = case lookup declaredName.nodeValue.nameNodeText scopeInfo.valueBindings of
-  Nothing => False
-  Just scopeBinding => scopeBinding.target == symbolId declaredName &&
-    scopeBinding.writtenName == declaredName.nodeValue.nameNodeText &&
-    map spanKey scopeBinding.introducedAt == Just (spanKey declaredName.astInfo.span) &&
-    (case scopeBinding.bindingKind of DeclaredBinding => True; _ => False) &&
-    (case scopeBinding.bindingVisibility of LexicalVisibility => True; _ => False)
-
-export
-localMatches : ResolvedModule -> ResolvedName -> Bool -> Bool
-localMatches resolvedModule localName expectedMutable = case lookup (symbolId localName) resolvedModule.scopeTables.localVarsMeta of
-  Just (MkLocalVarQualifiers actualMutability ()) =>
-    case actualMutability of
-      MutableVariable => expectedMutable
-      ImmutableVariable => not expectedMutable
+isPreludeSymbol : ResolvedProgram -> SymbolId -> Bool
+isPreludeSymbol program symbolId = case map (.origin) (lookup symbolId program.resolvedModule.scopeTables.symbols) of
+  Just PreludeSymbol => True
   _ => False
 
-export
-symbolMatches : ResolvedModule -> ResolvedName -> ScopeId -> String -> AstInfo -> Bool
-symbolMatches resolvedModule declaredName expectedScope expectedKindText expectedOrigin =
-  case lookup (symbolId declaredName) resolvedModule.scopeTables.symbols of
-    Nothing => False
-    Just symbolInfo => symbolInfo.symbolId == symbolId declaredName &&
-      symbolInfo.declaredName == declaredName.nodeValue.nameNodeText &&
-      symbolInfo.declaringScope == expectedScope && symbolInfo.declaringModule == resolvedModule.rootSymbolId &&
-      kindText symbolInfo.symbolKind == expectedKindText &&
-      (case symbolInfo.origin of
-         SourceSymbol originInfo => originInfo.nodeId == expectedOrigin.nodeId && spanKey originInfo.span == spanKey expectedOrigin.span
-         _ => False)
+-- Whether the name declares its target. A parameter name that resolves to a
+-- constant is a constant pattern instead.
+isDeclaringName : ResolvedProgram -> ResolvedNameOccurrence -> Bool
+isDeclaringName program occurrence = case occurrence.namePosition of
+  FunctionNamePosition _ => True
+  ConstantNamePosition _ => True
+  ParameterNamePosition _ => not (isConstantSymbol program occurrence.targetSymbol)
+  BinderNamePosition _ => True
+  ConstantPatternPosition => False
+  ValuePosition => False
+  AssignedNamePosition => False
 
-export
-isBlock : ScopeInfo -> Bool
-isBlock scopeInfo = case scopeInfo.kind of BlockScope => True; _ => False
+declaringOccurrence : ResolvedProgram -> SymbolId -> Maybe ResolvedNameOccurrence
+declaringOccurrence program symbolId =
+  find (\occurrence => occurrence.targetSymbol == symbolId && isDeclaringName program occurrence) program.astContents.resolvedNames
 
--- Every block scope must be the scope recorded for its own AST node. This
--- also detects duplicated scope creation for blocks that contain no names.
-export
-blockScopesMatchNodes : ResolvedModule -> Bool
-blockScopesMatchNodes resolvedModule = all blockScopeMatchesNode (SortedMap.toList resolvedModule.scopeTables.scopes)
+--------------------------------------------------------------------------------
+-- Labels of resolved names
+--------------------------------------------------------------------------------
+
+isReservedLabel : String -> Bool
+isReservedLabel labelName = labelName == "none" || labelName == "prelude"
+
+-- The resolved name a label marks, if it marks one.
+labelledOccurrence : ResolvedProgram -> SourceLabel -> Maybe ResolvedNameOccurrence
+labelledOccurrence program sourceLabel =
+  find (\occurrence => labelCoversSpan sourceLabel occurrence.nameInfo.span) program.astContents.resolvedNames
+
+ordinaryLabelNames : ResolvedProgram -> List String
+ordinaryLabelNames program = nub (filter (not . isReservedLabel) (map (.labelName) program.labelledSource.sourceLabels))
+
+-- The symbol a label stands for: the target of its first declaring name, or
+-- of its first resolved name if none of its names declares anything.
+labelSymbol : ResolvedProgram -> String -> Maybe SymbolId
+labelSymbol program labelName =
+  let labelledOccurrences = mapMaybe (labelledOccurrence program)
+                              (filter (\sourceLabel => sourceLabel.labelName == labelName) program.labelledSource.sourceLabels)
+  in map (.targetSymbol) (find (isDeclaringName program) labelledOccurrences <|> head' labelledOccurrences)
+
+symbolLabel : ResolvedProgram -> SymbolId -> Maybe String
+symbolLabel program symbolId = find (\labelName => labelSymbol program labelName == Just symbolId) (ordinaryLabelNames program)
+
+-- The symbol's name with its label, if it has one: "x@old".
+labelledSymbolName : ResolvedProgram -> ResolvedSymbolInfo -> String
+labelledSymbolName program symbolInfo = symbolInfo.declaredName ++ maybe "" ("@" ++) (symbolLabel program symbolInfo.symbolId)
+
+-- "y@old (declared at 1:15)", "abs (prelude)", or "the source module", whose
+-- symbol has no name.
+symbolDescription : ResolvedProgram -> SymbolId -> String
+symbolDescription program symbolId =
+  if symbolId == program.resolvedModule.rootSymbolId then "the source module" else
+  case lookup symbolId program.resolvedModule.scopeTables.symbols of
+  Nothing => "symbol #\{show symbolId.id}, which has no symbol entry"
+  Just symbolInfo => case symbolInfo.origin of
+    PreludeSymbol => "\{symbolInfo.declaredName} (prelude)"
+    _ => case declaringOccurrence program symbolId of
+      Just declaration =>
+        "\{labelledSymbolName program symbolInfo} (declared at \{writtenPositionText program.labelledSource declaration.nameInfo.span.start})"
+      Nothing => labelledSymbolName program symbolInfo
+
+labelRuleProblems : ResolvedProgram -> List String
+labelRuleProblems program =
+  concatMap labelledNameProblems program.labelledSource.sourceLabels ++
+  concatMap sameLabelProblems (ordinaryLabelNames program) ++
+  concatMap differentLabelProblem (pairsOfLabels labelSymbols)
   where
-    blockScopeMatchesNode : (ScopeId, ScopeInfo) -> Bool
-    blockScopeMatchesNode (scopeId, scopeInfo) = case (scopeInfo.kind, scopeInfo.origin) of
-      (BlockScope, SourceScope originInfo) =>
-        lookup originInfo.nodeId resolvedModule.scopeTables.nodeScopes == Just scopeId
-      _ => True
+    labelledNameText : SourceLabel -> String
+    labelledNameText sourceLabel =
+      "label \{sourceLabel.labelName}: \{sourceLabel.labelledText} at " ++
+      writtenPositionText program.labelledSource (MkSourcePos sourceLabel.line sourceLabel.startColumn)
 
-export
-patternBinders : ResolvedPattern -> List (ResolvedPattern, ResolvedName)
-patternBinders pattern@(MkAstNode _ _ patternNode) = case patternNode of
-  PatternName _ binderName => [(pattern, binderName)]
-  PatternTuple elementPatterns => concatMap recur (forget elementPatterns)
-  PatternArray elementPatterns => concatMap recur elementPatterns
-  _ => []
+    -- Rules 3 and 4.
+    labelledNameProblems : SourceLabel -> List String
+    labelledNameProblems sourceLabel = case (sourceLabel.labelName, labelledOccurrence program sourceLabel) of
+      ("none", Nothing) => []
+      ("none", Just occurrence) =>
+        ["\{labelledNameText sourceLabel} resolves to \{symbolDescription program occurrence.targetSymbol}"]
+      (_, Nothing) => ["\{labelledNameText sourceLabel} is not a resolved name"]
+      ("prelude", Just occurrence) =>
+        problemUnless (isPreludeSymbol program occurrence.targetSymbol)
+          "\{labelledNameText sourceLabel} resolves to \{symbolDescription program occurrence.targetSymbol}, not to a prelude symbol"
+      (_, Just _) => []
+
+    -- Rule 1.
+    sameLabelProblems : String -> List String
+    sameLabelProblems labelName = case labelSymbol program labelName of
+      Nothing => []
+      Just expectedSymbol => concatMap (labelledNameMismatch expectedSymbol)
+                               (filter (\sourceLabel => sourceLabel.labelName == labelName) program.labelledSource.sourceLabels)
+      where
+        labelledNameMismatch : SymbolId -> SourceLabel -> List String
+        labelledNameMismatch expectedSymbol sourceLabel = case labelledOccurrence program sourceLabel of
+          Nothing => []
+          Just occurrence =>
+            problemUnless (occurrence.targetSymbol == expectedSymbol)
+              ("\{labelledNameText sourceLabel} resolves to \{symbolDescription program occurrence.targetSymbol}, " ++
+               "not to \{symbolDescription program expectedSymbol}")
+
+    labelSymbols : List (String, SymbolId)
+    labelSymbols = mapMaybe (\labelName => map (\symbolId => (labelName, symbolId)) (labelSymbol program labelName))
+                            (ordinaryLabelNames program)
+
+    pairsOfLabels : List (String, SymbolId) -> List ((String, SymbolId), (String, SymbolId))
+    pairsOfLabels [] = []
+    pairsOfLabels (firstLabel :: laterLabels) = map (\laterLabel => (firstLabel, laterLabel)) laterLabels ++ pairsOfLabels laterLabels
+
+    -- Rule 2.
+    differentLabelProblem : ((String, SymbolId), (String, SymbolId)) -> List String
+    differentLabelProblem ((firstLabelName, firstSymbol), (secondLabelName, secondSymbol)) =
+      problemUnless (firstSymbol /= secondSymbol)
+        "labels \{firstLabelName} and \{secondLabelName} name the same symbol, \{symbolDescription program firstSymbol}"
+
+--------------------------------------------------------------------------------
+-- The consistency check
+--------------------------------------------------------------------------------
+
+uncoveredConstructProblems : ResolvedProgram -> List String
+uncoveredConstructProblems program = map uncoveredConstructProblem program.astContents.uncoveredConstructs
   where
-    recur : ResolvedPattern -> List (ResolvedPattern, ResolvedName)
-    recur nestedPattern = patternBinders (assert_smaller patternNode nestedPattern)
+    uncoveredConstructProblem : (AstInfo, String) -> String
+    uncoveredConstructProblem (constructInfo, constructDescription) =
+      "the consistency check does not cover \{constructDescription} yet (at \{writtenPositionText program.labelledSource constructInfo.span.start})"
 
-export
-blockBody : ResolvedExpr -> Maybe ResolvedBlock
-blockBody (MkAstNode _ _ expressionNode) = case expressionNode of
-  ExprBlock block => Just block
-  ExprLoop block => Just block
-  ExprWhile _ block => Just block
-  ExprCtrl (ControlledBlock _ _ block) => Just block
-  ExprAdjoint (AdjointBlock block) => Just block
-  _ => Nothing
+expectedReferenceRole : ResolvedProgram -> ResolvedNameOccurrence -> ReferenceRole
+expectedReferenceRole program occurrence = case occurrence.namePosition of
+  FunctionNamePosition _ => DeclarationReference
+  ConstantNamePosition _ => DeclarationReference
+  ParameterNamePosition _ => if isConstantSymbol program occurrence.targetSymbol then PatternReference else DeclarationReference
+  BinderNamePosition _ => DeclarationReference
+  ConstantPatternPosition => PatternReference
+  ValuePosition => ValueReference
+  AssignedNamePosition => AssignmentTarget
 
--- Shared semantic assertion for constructs that introduce an ordinary block.
-export
-blockIsolation : String -> Either String Bool
-blockIsolation blockConstruct = checkSource
-  ("fn f(q: qbit) { " ++ blockConstruct ++ " { let inner = 1; inner; } q; }") $ \resolvedModule => do
-    (_, functionDeclaration) <- functionNamed "f" resolvedModule
-    [MkAstNode _ _ (NormalParameter _ _ qbitParameter _)] <- pure functionDeclaration.functionParameters
-      | _ => Nothing
-    outerScope <- scopeFor resolvedModule functionDeclaration.functionBody
-    constructExpression <- exprAt 0 functionDeclaration.functionBody
-    constructScope <- scopeFor resolvedModule constructExpression
-    constructBlock <- blockBody constructExpression
-    innerScope <- scopeFor resolvedModule constructBlock
-    innerBinding <- letAt 0 constructBlock
-    innerName <- binder innerBinding.letPattern
-    innerUse <- exprAt 1 constructBlock
-    afterExpression <- exprAt 1 functionDeclaration.functionBody
-    innerUse <- useMatches resolvedModule innerName innerUse
-    afterUse <- useMatches resolvedModule qbitParameter afterExpression
-    pure (isBlock innerScope && innerScope.id /= outerScope.id && innerScope.parent == Just outerScope.id &&
-          constructScope.id == outerScope.id && bindingMatches innerScope innerName &&
-          isNothing (lookup "inner" outerScope.valueBindings) && innerUse && afterUse)
+contextNodeDescription : NamePosition -> String
+contextNodeDescription (FunctionNamePosition _) = "item"
+contextNodeDescription (ConstantNamePosition _) = "item"
+contextNodeDescription (ParameterNamePosition _) = "parameter"
+contextNodeDescription (BinderNamePosition _) = "pattern"
+contextNodeDescription ConstantPatternPosition = "pattern"
+contextNodeDescription ValuePosition = "expression"
+contextNodeDescription AssignedNamePosition = "assignment target"
 
--- The parser currently sets the filename on the source-file node only.
--- Check diagnostic coordinates independently; referenceMatches above checks
--- that the full incoming AST span is preserved in the reference table.
-export
-coordinates : SourceSpan -> (Nat, Nat, Nat, Nat)
-coordinates sourceSpan = (sourceSpan.start.line, sourceSpan.start.column, sourceSpan.end.line, sourceSpan.end.column)
-
-export
-unresolved : String -> String -> Either String Bool
-unresolved sourceText expectedName = map (== expectedName) (expectUnresolvedName sourceText)
-
-export
-nodeHasScope : ResolvedModule -> ScopeId -> AstNode ResolvedAstPhase a -> Bool
-nodeHasScope resolvedModule expectedScope astNode = lookup astNode.astInfo.nodeId resolvedModule.scopeTables.nodeScopes == Just expectedScope
-
-export
-parameterNames : FunctionDeclarationNode ResolvedAstPhase -> Maybe (List ResolvedName)
-parameterNames functionDeclaration = traverse normalParameterName functionDeclaration.functionParameters
+-- C1.
+referenceEntryProblems : ResolvedProgram -> List String
+referenceEntryProblems program = concatMap occurrenceProblems program.astContents.resolvedNames
   where
-    normalParameterName : AstNode ResolvedAstPhase (FunctionParameterNode ResolvedAstPhase) -> Maybe ResolvedName
-    normalParameterName (MkAstNode _ _ (NormalParameter _ _ parameterNameNode _)) = Just parameterNameNode
-    normalParameterName _ = Nothing
+    entryProblems : ResolvedNameOccurrence -> SymbolReference -> List String
+    entryProblems occurrence reference =
+      let describedName = occurrenceDescription program occurrence
+          expectedRole = expectedReferenceRole program occurrence
+      in problemUnless (reference.target == occurrence.targetSymbol)
+           ("the reference entry of \{describedName} targets \{symbolDescription program reference.target}, " ++
+            "but the AST names \{symbolDescription program occurrence.targetSymbol}") ++
+         problemUnless (sameSpan reference.occurrence.span occurrence.nameInfo.span)
+           "the reference entry of \{describedName} records the span of \{nameDescription program.labelledSource reference.writtenName reference.occurrence.span}" ++
+         problemUnless (reference.writtenName == occurrence.nameText)
+           "the reference entry of \{describedName} records the written name \{show reference.writtenName}" ++
+         problemUnless (referenceRoleText reference.role == referenceRoleText expectedRole)
+           "the reference entry of \{describedName} has the role \{referenceRoleText reference.role}; the name's position needs \{referenceRoleText expectedRole}" ++
+         problemUnless (reference.contextNode == occurrence.contextInfo.nodeId)
+           ("the reference entry of \{describedName} records the context node \{nodeIdText reference.contextNode}, " ++
+            "not the \{contextNodeDescription occurrence.namePosition} \{nodeIdText occurrence.contextInfo.nodeId} that contains the name")
 
-export
-assignmentAt : Nat -> ResolvedBlock -> Maybe (AssignmentNode ResolvedAstPhase)
-assignmentAt index block = do
-  statement <- elementAt index block.nodeValue.blockStatements
-  case statement.nodeValue of
-    StatementAssignment assignment => Just assignment
-    _ => Nothing
+    occurrenceProblems : ResolvedNameOccurrence -> List String
+    occurrenceProblems occurrence =
+      case filter (\reference => reference.occurrence.nodeId == occurrence.nameInfo.nodeId) (allReferences program.resolvedModule) of
+        [] => ["\{occurrenceDescription program occurrence} has no reference entry"]
+        [reference] => entryProblems occurrence reference
+        references => ["\{occurrenceDescription program occurrence} has \{show (length references)} reference entries"]
 
-export
-usesInScope : ResolvedModule -> ScopeId -> List (ResolvedName, ResolvedExpr) -> Maybe Bool
-usesInScope resolvedModule expectedScope expectedUses = do
-  useMatchResults <- traverse (\(declaredName, expression) => useMatches resolvedModule declaredName expression) expectedUses
-  pure (all id useMatchResults && all (\(_, expression) => nodeHasScope resolvedModule expectedScope expression) expectedUses)
-
--- The test supplies the expected name occurrences explicitly; this helper
--- does not discover them by traversing the same expression cases as Resolve.
-export
-expressionUses : String -> List String -> (ResolvedExpr -> Maybe (List ResolvedExpr)) -> Either String Bool
-expressionUses expressionText expectedNameTexts selectUses = checkSource
-  ("const N: i32 = 2; fn g(x: i32, n: i32) {} fn f(a: [i32; 2], i: i32, x: i32, n: i32, pair: (i32, i32)) { " ++
-   expressionText ++ "; }") $ \resolvedModule => do
-    (_, constDeclaration) <- constantNamed "N" resolvedModule
-    (_, functionG) <- functionNamed "g" resolvedModule
-    (_, functionF) <- functionNamed "f" resolvedModule
-    parameterNameNodes <- parameterNames functionF
-    let declarations = SortedMap.fromList $ map (\nameNode => (nameNode.nodeValue.nameNodeText, nameNode))
-                                     (constDeclaration.constName :: functionG.functionName :: parameterNameNodes)
-    expectedDeclarations <- traverse (\nameText => SortedMap.lookup nameText declarations) expectedNameTexts
-    bodyExpression <- exprAt 0 functionF.functionBody
-    uses <- selectUses bodyExpression
-    usedNames <- traverse nameUse uses
-    bodyScope <- scopeFor resolvedModule functionF.functionBody
-    usesMatch <- usesInScope resolvedModule bodyScope.id (zip expectedDeclarations uses)
-    pure (length uses == length expectedNameTexts && usesMatch && nodeHasScope resolvedModule bodyScope.id bodyExpression &&
-          map (\reference => reference.occurrence.nodeId) (valueReferences resolvedModule) == map (\nameNode => nameNode.astInfo.nodeId) usedNames)
-
--- Compare the complete occurrence inventory as well as each reference's
--- contents, so omitted entries and additional entries both fail the assertion.
-export
-referenceInventory : ResolvedModule -> List (ReferenceRole, NodeId, ResolvedName) -> Bool
-referenceInventory resolvedModule expectedReferences =
-  let buckets = SortedMap.toList resolvedModule.scopeTables.references
-      actualOccurrences = concatMap (\(bucketKey, bucketReferences) => map (\reference => (bucketKey, reference.occurrence.nodeId)) (bucketReferences <>> [])) buckets
-  in map fst buckets == sort (nub (map (\(_, _, occurrenceName) => symbolId occurrenceName) expectedReferences)) &&
-     sort actualOccurrences == sort (map (\(_, _, occurrenceName) => (symbolId occurrenceName, occurrenceName.astInfo.nodeId)) expectedReferences) &&
-     all (\(expectedRole, contextNode, occurrenceName) => referenceMatches resolvedModule expectedRole contextNode occurrenceName) expectedReferences
-
-export
-valueReferenceOccurrence : ResolvedExpr -> Maybe (ReferenceRole, NodeId, ResolvedName)
-valueReferenceOccurrence nameExpression = do
-  usedName <- nameUse nameExpression
-  pure (ValueReference, nameExpression.astInfo.nodeId, usedName)
-
-export
-sourceSymbols : ResolvedModule -> List ResolvedSymbolInfo
-sourceSymbols resolvedModule = filter fromSource (map snd (SortedMap.toList resolvedModule.scopeTables.symbols))
+-- C2.
+strayReferenceProblems : ResolvedProgram -> List String
+strayReferenceProblems program = concatMap strayReferenceProblem (allReferences program.resolvedModule)
   where
-    fromSource : ResolvedSymbolInfo -> Bool
-    fromSource symbolInfo = case symbolInfo.origin of SourceSymbol _ => True; _ => False
+    strayReferenceProblem : SymbolReference -> List String
+    strayReferenceProblem reference =
+      problemUnless (any (\occurrence => occurrence.nameInfo.nodeId == reference.occurrence.nodeId) program.astContents.resolvedNames)
+        ("a reference entry (\{referenceRoleText reference.role}) for " ++
+         "\{nameDescription program.labelledSource reference.writtenName reference.occurrence.span} belongs to no resolved name of the AST")
 
--- The parser currently accepts only a bare identifier after `for`. For richer
--- resolver fixtures, move the first let's already parsed pattern into the
--- following loop, then remove that let. Its node IDs and diagnostic positions
--- are retained, and the resulting AST contains each node only once.
-moveLetPatternToFor : SourceFile CanonicalAstPhase -> Maybe (SourceFile CanonicalAstPhase)
+declaredSymbolKind : NamePosition -> Maybe SymbolKind
+declaredSymbolKind (FunctionNamePosition _) = Just SymbolFunction
+declaredSymbolKind (ConstantNamePosition _) = Just SymbolConstant
+declaredSymbolKind (ParameterNamePosition _) = Just SymbolFunctionParameter
+declaredSymbolKind (BinderNamePosition _) = Just SymbolLocalBinding
+declaredSymbolKind ConstantPatternPosition = Nothing
+declaredSymbolKind ValuePosition = Nothing
+declaredSymbolKind AssignedNamePosition = Nothing
+
+-- The visibility of a declaration's symbol entry and binding: public with
+-- `pub` and module-wide without it for a function or constant, lexical for a
+-- parameter or local.
+declaredVisibility : NamePosition -> Maybe SymbolVisibility
+declaredVisibility (FunctionNamePosition (Just VisibilityPublic)) = Just PublicVisibility
+declaredVisibility (FunctionNamePosition Nothing) = Just ModuleVisibility
+declaredVisibility (ConstantNamePosition (Just VisibilityPublic)) = Just PublicVisibility
+declaredVisibility (ConstantNamePosition Nothing) = Just ModuleVisibility
+declaredVisibility (ParameterNamePosition _) = Just LexicalVisibility
+declaredVisibility (BinderNamePosition _) = Just LexicalVisibility
+declaredVisibility ConstantPatternPosition = Nothing
+declaredVisibility ValuePosition = Nothing
+declaredVisibility AssignedNamePosition = Nothing
+
+-- The `mut` written on a parameter or local; Nothing for other names.
+writtenMutability : NamePosition -> Maybe (Maybe Mutability)
+writtenMutability (ParameterNamePosition mutability) = Just mutability
+writtenMutability (BinderNamePosition mutability) = Just mutability
+writtenMutability _ = Nothing
+
+-- The symbol entry of a function or constant records its item as origin; that
+-- of a parameter or local records its name.
+expectedOrigin : ResolvedNameOccurrence -> AstInfo
+expectedOrigin occurrence = case occurrence.namePosition of
+  FunctionNamePosition _ => occurrence.contextInfo
+  ConstantNamePosition _ => occurrence.contextInfo
+  _ => occurrence.nameInfo
+
+-- C3.
+declarationProblems : ResolvedProgram -> List String
+declarationProblems program =
+  concatMap declaringNameProblems declaringNames ++
+  concatMap declarationCountProblems sourceSymbols ++
+  concatMap scopeBindingProblems (SortedMap.toList scopeTables.scopes)
+  where
+    scopeTables : ScopeTables
+    scopeTables = program.resolvedModule.scopeTables
+
+    declaringNames : List ResolvedNameOccurrence
+    declaringNames = filter (isDeclaringName program) program.astContents.resolvedNames
+
+    sourceSymbols : List ResolvedSymbolInfo
+    sourceSymbols = filter isDeclaredInSource (map snd (SortedMap.toList scopeTables.symbols))
+      where
+        isDeclaredInSource : ResolvedSymbolInfo -> Bool
+        isDeclaredInSource symbolInfo = case symbolInfo.origin of
+          SourceSymbol _ => symbolInfo.symbolId /= program.resolvedModule.rootSymbolId
+          _ => False
+
+    -- Whether `bindingTarget` is declared after `symbolInfo` in the scope that
+    -- declares both: a later declaration of the same name took the binding.
+    isLaterDeclarationInSameScope : ResolvedSymbolInfo -> SymbolId -> Bool
+    isLaterDeclarationInSameScope symbolInfo bindingTarget =
+      case lookup symbolInfo.declaringScope scopeTables.scopes of
+        Nothing => False
+        Just scopeInfo => case break (== symbolInfo.symbolId) (scopeInfo.declaredSymbolsInOrder <>> []) of
+          (_, _ :: laterDeclaredSymbols) => elem bindingTarget laterDeclaredSymbols
+          (_, []) => False
+
+    bindingProblems : ResolvedNameOccurrence -> ResolvedSymbolInfo -> List String
+    bindingProblems occurrence symbolInfo =
+      case lookup symbolInfo.declaringScope scopeTables.scopes >>= \scopeInfo => lookup occurrence.nameText scopeInfo.valueBindings of
+        Nothing => ["the declaring scope of \{occurrenceDescription program occurrence} has no binding for \{show occurrence.nameText}"]
+        Just scopeBinding =>
+          let describedName = occurrenceDescription program occurrence
+              expectedVisibilityText = maybe "?" visibilityText (declaredVisibility occurrence.namePosition)
+          in if scopeBinding.target /= occurrence.targetSymbol
+               then problemUnless (isLaterDeclarationInSameScope symbolInfo scopeBinding.target)
+                      ("the binding of \{describedName} names \{symbolDescription program scopeBinding.target}, " ++
+                       "which is not a later declaration in the same scope")
+               else problemUnless (map spanKey scopeBinding.introducedAt == Just (spanKey occurrence.nameInfo.span))
+                      "the binding of \{describedName} does not record the name as where it was introduced" ++
+                    problemUnless (scopeBinding.writtenName == occurrence.nameText)
+                      "the binding of \{describedName} records the written name \{show scopeBinding.writtenName}" ++
+                    problemUnless (case scopeBinding.bindingKind of DeclaredBinding => True; _ => False)
+                      "the binding of \{describedName} is \{bindingKindText scopeBinding.bindingKind}; a declaration makes a declared binding" ++
+                    problemUnless (visibilityText scopeBinding.bindingVisibility == expectedVisibilityText)
+                      "the binding of \{describedName} has \{visibilityText scopeBinding.bindingVisibility} visibility; the declaration needs \{expectedVisibilityText}"
+
+    localMetadataProblems : ResolvedNameOccurrence -> List String
+    localMetadataProblems occurrence = case writtenMutability occurrence.namePosition of
+      Nothing => []
+      Just mutability => case lookup occurrence.targetSymbol scopeTables.localVarsMeta of
+        Nothing => ["\{occurrenceDescription program occurrence} has no local variable metadata"]
+        Just localQualifiers => case (mutability, localQualifiers.mutability) of
+          (Nothing, ImmutableVariable) => []
+          (Just Mutable, MutableVariable) => []
+          (Nothing, MutableVariable) =>
+            ["the local variable metadata of \{occurrenceDescription program occurrence} records a `mut` that the program does not write"]
+          (Just Mutable, ImmutableVariable) =>
+            ["the local variable metadata of \{occurrenceDescription program occurrence} does not record the written `mut`"]
+
+    declaringNameProblems : ResolvedNameOccurrence -> List String
+    declaringNameProblems occurrence = case lookup occurrence.targetSymbol scopeTables.symbols of
+      Nothing => ["\{occurrenceDescription program occurrence} declares symbol #\{show occurrence.targetSymbol.id}, which has no symbol entry"]
+      Just symbolInfo =>
+        let describedName = occurrenceDescription program occurrence
+            expectedKindText = maybe "?" symbolKindText (declaredSymbolKind occurrence.namePosition)
+            expectedVisibilityText = maybe "?" visibilityText (declaredVisibility occurrence.namePosition)
+        in problemUnless (symbolKindText symbolInfo.symbolKind == expectedKindText)
+             "the symbol entry of \{describedName} has the kind \{symbolKindText symbolInfo.symbolKind}; the name declares a \{expectedKindText}" ++
+           problemUnless (symbolInfo.declaredName == occurrence.nameText)
+             "the symbol entry of \{describedName} records the name \{show symbolInfo.declaredName}" ++
+           problemUnless (Just symbolInfo.declaringScope == lookup occurrence.nameInfo.nodeId scopeTables.nodeScopes)
+             "the symbol entry of \{describedName} records \{scopeDescription program symbolInfo.declaringScope} as declaring scope, not the name's scope" ++
+           problemUnless (symbolInfo.declaringModule == program.resolvedModule.rootSymbolId)
+             "the symbol entry of \{describedName} records \{symbolDescription program symbolInfo.declaringModule} as declaring module, not the source module" ++
+           problemUnless (visibilityText symbolInfo.visibility == expectedVisibilityText)
+             "the symbol entry of \{describedName} has \{visibilityText symbolInfo.visibility} visibility; the declaration needs \{expectedVisibilityText}" ++
+           problemUnless (isExpectedOrigin symbolInfo.origin)
+             "the symbol entry of \{describedName} records the wrong origin" ++
+           bindingProblems occurrence symbolInfo ++
+           localMetadataProblems occurrence
+      where
+        isExpectedOrigin : SymbolOrigin -> Bool
+        isExpectedOrigin (SourceSymbol originInfo) =
+          originInfo.nodeId == (expectedOrigin occurrence).nodeId && sameSpan originInfo.span (expectedOrigin occurrence).span
+        isExpectedOrigin PreludeSymbol = False
+        isExpectedOrigin (GeneratedSymbol _) = False
+
+    -- A scope created for source code binds only names it declares: a
+    -- constant pattern, for example, binds nothing.
+    scopeBindingProblems : (ScopeId, ScopeInfo) -> List String
+    scopeBindingProblems (scopeId, scopeInfo) = case scopeInfo.origin of
+      SourceScope _ => concatMap bindingProblem (SortedMap.toList scopeInfo.valueBindings)
+      PreludeScope => []
+      ExternalModuleScope => []
+      where
+        bindingProblem : (String, ScopeBinding) -> List String
+        bindingProblem (boundName, scopeBinding) =
+          problemUnless (map (.declaringScope) (lookup scopeBinding.target scopeTables.symbols) == Just scopeId)
+            "\{scopeDescription program scopeId} binds \{show boundName} to \{symbolDescription program scopeBinding.target}, which it does not declare"
+
+    declarationCountProblems : ResolvedSymbolInfo -> List String
+    declarationCountProblems symbolInfo =
+      case length (filter (\occurrence => occurrence.targetSymbol == symbolInfo.symbolId) declaringNames) of
+        1 => []
+        0 => let originPosition = case symbolInfo.origin of
+                   SourceSymbol originInfo => " (origin at \{writtenPositionText program.labelledSource originInfo.span.start})"
+                   _ => ""
+             in ["the \{symbolKindText symbolInfo.symbolKind} \{symbolInfo.declaredName}\{originPosition} has no declaring name in the AST"]
+        declaringNameCount => ["\{symbolDescription program symbolInfo.symbolId} is declared by \{show declaringNameCount} names"]
+
+-- Whether `scopeId` is `enclosingScopeId` or a scope nested in it. The walk up
+-- the parent chain is bounded by the number of scopes, in case it has a cycle.
+isSameOrNestedScope : ScopeTables -> (scopeId : ScopeId) -> (enclosingScopeId : ScopeId) -> Bool
+isSameOrNestedScope scopeTables scopeId enclosingScopeId = climb (length (SortedMap.toList scopeTables.scopes)) scopeId
+  where
+    climb : Nat -> ScopeId -> Bool
+    climb remainingSteps currentScopeId =
+      if currentScopeId == enclosingScopeId then True else
+        case remainingSteps of
+          Z => False
+          S stepsAfterThis => case lookup currentScopeId scopeTables.scopes >>= (.parent) of
+            Nothing => False
+            Just parentScopeId => climb stepsAfterThis parentScopeId
+
+-- C4 and C5.
+nodeScopeProblems : ResolvedProgram -> List String
+nodeScopeProblems program = concatMap scopedNodeProblems program.astContents.scopedNodes
+  where
+    scopeTables : ScopeTables
+    scopeTables = program.resolvedModule.scopeTables
+
+    scopedNodeProblems : ScopedNode -> List String
+    scopedNodeProblems scopedNode =
+      let nodePosition = writtenPositionText program.labelledSource scopedNode.nodeInfo.span.start
+      in case lookup scopedNode.nodeInfo.nodeId scopeTables.nodeScopes of
+           Nothing => ["the \{scopedNode.nodeDescription} at \{nodePosition} has no scope"]
+           Just nodeScope => case scopedNode.parentNodeId >>= \parentNodeId => lookup parentNodeId scopeTables.nodeScopes of
+             -- The source file has no parent, and a parent without a scope is reported on its own.
+             Nothing => []
+             Just parentScope =>
+               problemUnless (isSameOrNestedScope scopeTables nodeScope parentScope)
+                 ("the \{scopedNode.nodeDescription} at \{nodePosition} is in \{scopeDescription program nodeScope}, " ++
+                  "which is neither its parent's scope, \{scopeDescription program parentScope}, nor nested in it")
+
+-- C6.
+blockScopeProblems : ResolvedProgram -> List String
+blockScopeProblems program =
+  concatMap blockProblems program.astContents.blocks ++ concatMap originProblems sourceScopes
+  where
+    scopeTables : ScopeTables
+    scopeTables = program.resolvedModule.scopeTables
+
+    blockProblems : AstInfo -> List String
+    blockProblems blockInfo = case lookup blockInfo.nodeId scopeTables.nodeScopes of
+      -- C4 reports a block without a scope.
+      Nothing => []
+      Just blockScopeId =>
+        let hasOwnBlockScope = case lookup blockScopeId scopeTables.scopes of
+              Just scopeInfo => case scopeInfo.kind of
+                BlockScope => scopeOriginNodeId scopeInfo.origin == Just blockInfo.nodeId
+                _ => False
+              Nothing => False
+        in problemUnless hasOwnBlockScope
+             "the block at \{writtenPositionText program.labelledSource blockInfo.span.start} is in \{scopeDescription program blockScopeId}, not in a block scope of its own"
+
+    sourceScopes : List (ScopeId, NodeId)
+    sourceScopes = mapMaybe (\(scopeId, scopeInfo) => map (\originId => (scopeId, originId)) (scopeOriginNodeId scopeInfo.origin))
+                            (SortedMap.toList scopeTables.scopes)
+
+    originProblems : (ScopeId, NodeId) -> List String
+    originProblems (scopeId, originId) =
+      problemUnless (any (\scopedNode => scopedNode.nodeInfo.nodeId == originId) program.astContents.scopedNodes)
+        "\{scopeDescription program scopeId} originates from the node \{nodeIdText originId}, which is not in the AST" ++
+      problemUnless (all (\(otherScopeId, otherOriginId) => otherScopeId == scopeId || otherOriginId /= originId) sourceScopes)
+        "\{scopeDescription program scopeId} shares its origin node \{nodeIdText originId} with another scope"
+
+consistencyProblems : ResolvedProgram -> List String
+consistencyProblems program =
+  uncoveredConstructProblems program ++
+  referenceEntryProblems program ++
+  strayReferenceProblems program ++
+  declarationProblems program ++
+  nodeScopeProblems program ++
+  blockScopeProblems program
+
+-- What validateResolvedModule reports, then the consistency check, then the label rules.
+programProblems : ResolvedProgram -> List String
+programProblems program =
+  map (\invariantError => "the resolved module is invalid: \{show invariantError}") (validateResolvedModule program.resolvedModule) ++
+  consistencyProblems program ++
+  labelRuleProblems program
+
+--------------------------------------------------------------------------------
+-- The scope tree
+--------------------------------------------------------------------------------
+
+scopeHeader : ResolvedProgram -> ScopeInfo -> String
+scopeHeader program scopeInfo = case scopeInfo.kind of
+  ModuleScope => "[module]"
+  FunctionScope => "[function \{functionName}]"
+  BlockScope => "[block]"
+  ForScope => "[for]"
+  MatchArmScope => "[match arm]"
+  ImplScope => "[impl]"
+  MemberScope => "[member]"
+  where
+    -- The function whose symbol entry has the same origin node as the scope.
+    functionName : String
+    functionName =
+      let originSymbols = filter (\symbolInfo => isJust (originNodeId symbolInfo.origin) && originNodeId symbolInfo.origin == scopeOriginNodeId scopeInfo.origin)
+                                 (map snd (SortedMap.toList program.resolvedModule.scopeTables.symbols))
+      in maybe "?" (.declaredName) (head' originSymbols)
+
+-- "pub function f", "local mut x@x", "local y@first (shadowed)".
+declarationLines : ResolvedProgram -> ScopeInfo -> List String
+declarationLines program scopeInfo = mapMaybe declarationLine (scopeInfo.declaredSymbolsInOrder <>> [])
+  where
+    visibilityWords : ResolvedSymbolInfo -> List String
+    visibilityWords symbolInfo = case symbolInfo.visibility of
+      PublicVisibility => ["pub"]
+      _ => []
+
+    mutabilityWords : ResolvedSymbolInfo -> List String
+    mutabilityWords symbolInfo = case map (.mutability) (lookup symbolInfo.symbolId program.resolvedModule.scopeTables.localVarsMeta) of
+      Just MutableVariable => ["mut"]
+      _ => []
+
+    -- A later declaration in the same scope took the name.
+    shadowedWords : ResolvedSymbolInfo -> List String
+    shadowedWords symbolInfo = case lookup symbolInfo.declaredName scopeInfo.valueBindings of
+      Just scopeBinding => if scopeBinding.target == symbolInfo.symbolId then [] else ["(shadowed)"]
+      Nothing => []
+
+    declarationLine : SymbolId -> Maybe String
+    declarationLine symbolId = case lookup symbolId program.resolvedModule.scopeTables.symbols of
+      Nothing => Just "symbol #\{show symbolId.id}, which has no symbol entry"
+      Just symbolInfo => case symbolInfo.origin of
+        PreludeSymbol => Nothing
+        _ => Just (unwords (visibilityWords symbolInfo ++ [symbolKindText symbolInfo.symbolKind] ++ mutabilityWords symbolInfo ++
+                            [labelledSymbolName program symbolInfo] ++ shadowedWords symbolInfo))
+
+-- "read x@x", "assign x@x", "match U@const", "read abs (prelude)".
+referenceLines : ResolvedProgram -> ScopeId -> List String
+referenceLines program scopeId = map referenceLine (filter isMadeFromScope (allReferences program.resolvedModule))
+  where
+    isMadeFromScope : SymbolReference -> Bool
+    isMadeFromScope reference = reference.enclosingScope == scopeId && not (isDeclarationRole reference.role)
+
+    referenceLine : SymbolReference -> String
+    referenceLine reference =
+      let targetText = case lookup reference.target program.resolvedModule.scopeTables.symbols of
+            Nothing => "symbol #\{show reference.target.id}"
+            Just symbolInfo => case symbolInfo.origin of
+              PreludeSymbol => "\{symbolInfo.declaredName} (prelude)"
+              _ => labelledSymbolName program symbolInfo
+      in "\{referenceRoleText reference.role} \{targetText}"
+
+-- One header per scope; under it, indented, the symbols the scope declares in
+-- declaration order, the references made from it in source order, and its
+-- child scopes in source order. The prelude is left out.
+scopeTreeLines : ResolvedProgram -> List String
+scopeTreeLines program = scopeLines (length allScopes) 0 program.resolvedModule.rootScopeId
+  where
+    allScopes : List ScopeInfo
+    allScopes = map snd (SortedMap.toList program.resolvedModule.scopeTables.scopes)
+
+    indentation : Nat -> String
+    indentation depth = Data.String.replicate (2 * depth) ' '
+
+    sourceOrder : ScopeInfo -> (Nat, Nat, Nat)
+    sourceOrder scopeInfo = case scopeInfo.origin of
+      SourceScope originInfo => (originInfo.span.start.line, originInfo.span.start.column, scopeInfo.id.id)
+      _ => (0, 0, scopeInfo.id.id)
+
+    childScopes : ScopeId -> List ScopeInfo
+    childScopes scopeId =
+      sortBy (\firstScope, secondScope => compare (sourceOrder firstScope) (sourceOrder secondScope))
+             (filter (\scopeInfo => scopeInfo.parent == Just scopeId) allScopes)
+
+    -- `remainingDepth` bounds the depth by the number of scopes, in case the parent chain has a cycle.
+    scopeLines : (remainingDepth : Nat) -> (depth : Nat) -> ScopeId -> List String
+    scopeLines Z _ _ = []
+    scopeLines (S remainingDepth) depth scopeId = case lookup scopeId program.resolvedModule.scopeTables.scopes of
+      Nothing => []
+      Just scopeInfo =>
+        (indentation depth ++ scopeHeader program scopeInfo) ::
+        map (indentation (S depth) ++) (declarationLines program scopeInfo ++ referenceLines program scopeId) ++
+        concatMap (\childScope => scopeLines remainingDepth (S depth) childScope.id) (childScopes scopeId)
+
+--------------------------------------------------------------------------------
+-- Entry points
+--------------------------------------------------------------------------------
+
+resolutionProblemsWith : (adjustSyntax : CanonicalSourceFile -> Either String CanonicalSourceFile) -> String -> List String
+resolutionProblemsWith adjustSyntax labelledProgram =
+  either (\problem => [problem]) programProblems (resolvedProgramOf adjustSyntax labelledProgram)
+
+scopeTreeOfWith : (adjustSyntax : CanonicalSourceFile -> Either String CanonicalSourceFile) -> String -> String
+scopeTreeOfWith adjustSyntax labelledProgram = case resolvedProgramOf adjustSyntax labelledProgram of
+  Left problem => problem
+  Right program => joinBy "\n" (map ("problem: " ++) (programProblems program) ++ scopeTreeLines program)
+
+resolutionErrorOfWith : (adjustSyntax : CanonicalSourceFile -> Either String CanonicalSourceFile) -> String ->
+                        Either String LabelledResolutionError
+resolutionErrorOfWith adjustSyntax labelledProgram = do
+  labelledSource <- parseLabelledSource labelledProgram
+  let labelNames = map (.labelName) labelledSource.sourceLabels
+  case nub (filter (\labelName => count (== labelName) labelNames > 1) labelNames) of
+    [] => Right ()
+    repeatedLabelNames => Left "in a program that does not resolve, each label marks one name; repeated: \{joinBy ", " repeatedLabelNames}"
+  resolutionResult <- resolveLabelledProgram adjustSyntax labelledSource
+  case resolutionResult of
+    Left resolutionError => Right (labelResolutionError labelledSource resolutionError)
+    Right _ => Left "the program resolved"
+
+||| The problems of a labelled program that should resolve: `[]` when it
+||| resolves and passes validateResolvedModule, the consistency check and the
+||| label rules.
+export
+resolutionProblems : String -> List String
+resolutionProblems = resolutionProblemsWith Right
+
+||| The scope tree of a labelled program that resolves, below a line for each
+||| of its problems.
+export
+scopeTreeOf : String -> String
+scopeTreeOf = scopeTreeOfWith Right
+
+||| The resolution error of a labelled program that should not resolve, or why
+||| there is none.
+export
+resolutionErrorOf : String -> Either String LabelledResolutionError
+resolutionErrorOf = resolutionErrorOfWith Right
+
+--------------------------------------------------------------------------------
+-- `for` patterns the parser cannot read yet
+--------------------------------------------------------------------------------
+
+-- The parser currently accepts only a bare identifier after `for`. To test
+-- richer `for` patterns, the first `let` of each function gives its already
+-- parsed pattern to the `for` loop that follows it, and the `let` is removed.
+-- The moved nodes keep their node IDs and spans, so labels still apply.
+moveLetPatternToFor : CanonicalSourceFile -> Maybe CanonicalSourceFile
 moveLetPatternToFor sourceFile = do
   let MkSourceFileNode fileDocs sourceFileItems = sourceFile.nodeValue
   adjustedItems <- traverse moveInFunction sourceFileItems
@@ -373,101 +876,73 @@ moveLetPatternToFor sourceFile = do
         pure ({ nodeValue := ItemFunction ({ functionBody := adjustedFunctionBody } functionDeclaration) } item)
       _ => Just item
 
-withForPattern : String -> (Either FixtureError ResolvedModule -> Either String a) -> Either String a
-withForPattern sourceText inspect = do
-  canonicalSourceFile <- either (Left . show) Right (canonicalSource sourceText)
-  adjustedSourceFile <- case moveLetPatternToFor canonicalSourceFile of
-    Nothing => Left "Expected a let pattern followed by a for loop in the canonical fixture"
-    Just adjustedSourceFile => Right adjustedSourceFile
-  inspect (resolveCanonicalSource adjustedSourceFile)
+moveLetPatternIntoForLoop : CanonicalSourceFile -> Either String CanonicalSourceFile
+moveLetPatternIntoForLoop canonicalSourceFile = case moveLetPatternToFor canonicalSourceFile of
+  Nothing => Left "each function must start with a `let` followed by a `for` loop"
+  Just adjustedSourceFile => Right adjustedSourceFile
 
+||| `resolutionProblems`, after the first `let` of each function gives its
+||| pattern to the `for` loop that follows it.
 export
-checkForPattern : String -> (ResolvedModule -> Maybe a) -> Either String a
-checkForPattern sourceText inspect = withForPattern sourceText $ \resolutionResult => case resolutionResult of
-  Left fixtureError => Left (show fixtureError)
-  Right resolvedModule => case inspect resolvedModule of
-    Nothing => Left "Unexpected resolved for-pattern fixture or missing table entry"
-    Just inspectedValue => Right inspectedValue
+resolutionProblemsAfterMovingLetPatternIntoFor : String -> List String
+resolutionProblemsAfterMovingLetPatternIntoFor = resolutionProblemsWith moveLetPatternIntoForLoop
 
--- Resolve a matching single declaration to obtain the expected conflicting
--- SymbolId without depending on how many synthetic Prelude symbols exist.
+||| `scopeTreeOf`, after the first `let` of each function gives its pattern to
+||| the `for` loop that follows it.
 export
-duplicateDeclaration : String -> String -> String -> (Nat, Nat, Nat, Nat) -> Either String Bool
-duplicateDeclaration firstSource secondSource declaredName expectedSpan = do
-  expectedConflict <- checkSource firstSource $ \resolvedModule => do
-    rootScope <- lookup resolvedModule.rootScopeId resolvedModule.scopeTables.scopes
-    rootBinding <- lookup declaredName rootScope.valueBindings
-    previousSpan <- rootBinding.introducedAt
-    pure (rootBinding.target, spanKey previousSpan)
-  case resolveSource (firstSource ++ "\n" ++ secondSource) of
-    Left (ResolutionFailure (DuplicateDeclaration reportedName conflictingSymbols duplicateSpan previousSpan)) =>
-      Right (reportedName == declaredName && conflictingSymbols == [fst expectedConflict] && coordinates duplicateSpan == expectedSpan &&
-             duplicateSpan.file == previousSpan.file && spanKey previousSpan == snd expectedConflict)
-    Left fixtureError => Left (show fixtureError)
-    Right _ => Left "Expected DuplicateDeclaration, but resolution succeeded"
+scopeTreeOfAfterMovingLetPatternIntoFor : String -> String
+scopeTreeOfAfterMovingLetPatternIntoFor = scopeTreeOfWith moveLetPatternIntoForLoop
 
--- Duplicate binders are a resolution error, whereas repeated constant pattern
--- occurrences are legal and must not be rejected by post-parse validation.
+||| `resolutionErrorOf`, after the first `let` of each function gives its
+||| pattern to the `for` loop that follows it.
 export
-duplicateBinder : String -> Either String (String, (Nat, Nat, Nat, Nat), (Nat, Nat, Nat, Nat))
-duplicateBinder sourceText = case resolveSource sourceText of
-  Left (ResolutionFailure (DuplicateDeclaration reportedName [_] currentSpan previousSpan)) =>
-    Right (reportedName, coordinates currentSpan, coordinates previousSpan)
-  Left fixtureError => Left (show fixtureError)
-  Right _ => Left "Expected DuplicateDeclaration, but resolution succeeded"
+resolutionErrorOfAfterMovingLetPatternIntoFor : String -> Either String LabelledResolutionError
+resolutionErrorOfAfterMovingLetPatternIntoFor = resolutionErrorOfWith moveLetPatternIntoForLoop
 
-export
-duplicateForBinder : String -> Either String (String, (Nat, Nat, Nat, Nat), (Nat, Nat, Nat, Nat))
-duplicateForBinder sourceText = withForPattern sourceText $ \resolutionResult => case resolutionResult of
-  Left (ResolutionFailure (DuplicateDeclaration reportedName [_] currentSpan previousSpan)) =>
-    Right (reportedName, coordinates currentSpan, coordinates previousSpan)
-  Left fixtureError => Left (show fixtureError)
-  Right _ => Left "Expected DuplicateDeclaration, but resolution succeeded"
+--------------------------------------------------------------------------------
+-- Details that labels do not show
+--------------------------------------------------------------------------------
 
--- Returns the name and the binder and constant coordinates of the expected
--- BindingShadowsConstant diagnostic.
+||| The numbers of the symbols that the resolution error of a program carries.
 export
-constantShadowing : String -> Either String (String, (Nat, Nat, Nat, Nat), (Nat, Nat, Nat, Nat))
-constantShadowing sourceText = case resolveSource sourceText of
-  Left (ResolutionFailure (BindingShadowsConstant reportedName _ binderSpan constantSpan)) =>
-    Right (reportedName, coordinates binderSpan, coordinates constantSpan)
-  Left fixtureError => Left (show fixtureError)
-  Right _ => Left "Expected BindingShadowsConstant, but resolution succeeded"
-
-export
-forConstantShadowing : String -> Either String (String, (Nat, Nat, Nat, Nat), (Nat, Nat, Nat, Nat))
-forConstantShadowing sourceText = withForPattern sourceText $ \resolutionResult => case resolutionResult of
-  Left (ResolutionFailure (BindingShadowsConstant reportedName _ binderSpan constantSpan)) =>
-    Right (reportedName, coordinates binderSpan, coordinates constantSpan)
-  Left fixtureError => Left (show fixtureError)
-  Right _ => Left "Expected BindingShadowsConstant, but resolution succeeded"
-
--- Returns the name and the use and local declaration coordinates of the
--- expected LocalValueUsedAsConstant diagnostic.
-export
-nonConstantUse : String -> Either String (String, (Nat, Nat, Nat, Nat), (Nat, Nat, Nat, Nat))
-nonConstantUse sourceText = case resolveSource sourceText of
-  Left (ResolutionFailure (LocalValueUsedAsConstant reportedName _ useSpan localSpan)) =>
-    Right (reportedName, coordinates useSpan, coordinates localSpan)
-  Left fixtureError => Left (show fixtureError)
-  Right _ => Left "Expected LocalValueUsedAsConstant, but resolution succeeded"
-
--- Returns the written type path and coordinates of the expected
--- UnresolvedTypePath diagnostic.
-export
-unresolvedTypePath : String -> Either String (String, (Nat, Nat, Nat, Nat))
-unresolvedTypePath sourceText = case resolveSource sourceText of
-  Left (ResolutionFailure (UnresolvedTypePath typePathText typePathSpan)) =>
-    Right (typePathText, coordinates typePathSpan)
-  Left fixtureError => Left (show fixtureError)
-  Right _ => Left "Expected UnresolvedTypePath, but resolution succeeded"
-
--- Every value reference resolves to a symbol with the given kind, in source order.
-export
-valueReferenceKinds : ResolvedModule -> Maybe (List (String, String))
-valueReferenceKinds resolvedModule = traverse describeReferenceTarget (valueReferences resolvedModule)
+resolutionErrorSymbolNumbersOf : String -> Either String (List Nat)
+resolutionErrorSymbolNumbersOf program = case resolveSource program of
+  Left (ResolutionFailure resolutionError) => Right (map (.id) (errorSymbols resolutionError))
+  Left otherFailure => Left (show otherFailure)
+  Right _ => Left "the program resolved"
   where
-    describeReferenceTarget : SymbolReference -> Maybe (String, String)
-    describeReferenceTarget reference = do
-      targetSymbol <- lookup reference.target resolvedModule.scopeTables.symbols
-      pure (reference.writtenName, kindText targetSymbol.symbolKind)
+    errorSymbols : ResolutionError -> List SymbolId
+    errorSymbols (UnresolvedName _ _) = []
+    errorSymbols (UnresolvedTypePath _ _) = []
+    errorSymbols (DuplicateDeclaration _ conflictingSymbols _ _) = conflictingSymbols
+    errorSymbols (InaccessibleSymbol _ inaccessibleSymbol _) = [inaccessibleSymbol]
+    errorSymbols (BindingShadowsConstant _ constantSymbol _ _) = [constantSymbol]
+    errorSymbols (LocalValueUsedAsConstant _ localSymbol _ _) = [localSymbol]
+
+||| The number of the symbol a name is bound to in the module scope of a
+||| program that resolves, as a list of one, to compare with
+||| `resolutionErrorSymbolNumbersOf`.
+export
+moduleSymbolNumbersNamed : String -> String -> Either String (List Nat)
+moduleSymbolNumbersNamed nameText program = do
+  resolvedModule <- mapFst show (resolveSource program)
+  case lookup resolvedModule.rootScopeId resolvedModule.scopeTables.scopes >>= \rootScope => lookup nameText rootScope.valueBindings of
+    Just rootBinding => Right [rootBinding.target.id]
+    Nothing => Left "the module scope has no binding for \{show nameText}"
+
+||| The operators of the assignment statements in the body of each function.
+export
+assignmentOperatorsOf : String -> Either String (List AssignmentOperator)
+assignmentOperatorsOf program = do
+  resolvedModule <- mapFst show (resolveSource program)
+  pure (concatMap functionAssignmentOperators resolvedModule.ast.nodeValue.sourceFileItems)
+  where
+    statementAssignmentOperator : ResolvedStatement -> List AssignmentOperator
+    statementAssignmentOperator statement = case statement.nodeValue of
+      StatementAssignment assignment => [assignment.assignmentOperator.nodeValue]
+      _ => []
+
+    functionAssignmentOperators : ResolvedItem -> List AssignmentOperator
+    functionAssignmentOperators item = case item.nodeValue of
+      ItemFunction functionDeclaration => concatMap statementAssignmentOperator functionDeclaration.functionBody.nodeValue.blockStatements
+      _ => []

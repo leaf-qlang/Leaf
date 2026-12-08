@@ -7,7 +7,6 @@ import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.Source
 import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.TypeChecker.Type
-import ScopeAndNameResolution.Helper
 
 import Data.List
 import Data.SnocList
@@ -81,33 +80,6 @@ withScopeOrder : Nat -> SnocList SymbolId -> ResolvedModule -> ResolvedModule
 withScopeOrder scopeNumber declarationOrder resolvedModule =
   { scopeTables.scopes := updateExisting (\scopeInfo => { declaredSymbolsInOrder := declarationOrder } scopeInfo)
                                     (MkScopeId scopeNumber) resolvedModule.scopeTables.scopes } resolvedModule
-
--- Compound assignments retain their operator, so each written value occurrence
--- should be visited once, including occurrences inside scoped target expressions.
-repeatedReads : ResolvedModule -> List String
-repeatedReads resolvedModule =
-  let valueReads = valueReferences resolvedModule
-      repeatedValueReads = filter (\valueRead => length (filter (\otherRead => otherRead.occurrence.nodeId == valueRead.occurrence.nodeId) valueReads) > 1) valueReads
-  in sort (nub (map (.writtenName) repeatedValueReads))
-
-localNames : ResolvedModule -> List String
-localNames resolvedModule =
-  sort (map (.declaredName) (filter isLocal (map snd (SortedMap.toList resolvedModule.scopeTables.symbols))))
-  where
-    isLocal : ResolvedSymbolInfo -> Bool
-    isLocal symbol = case symbol.symbolKind of
-      SymbolLocalBinding => True
-      _ => False
-
-uniqueBlockScopeOrigins : ResolvedModule -> Bool
-uniqueBlockScopeOrigins resolvedModule =
-  let blockScopeOrigins = mapMaybe sourceOrigin (map snd (SortedMap.toList resolvedModule.scopeTables.scopes)) in
-    length blockScopeOrigins == length (nub blockScopeOrigins)
-  where
-    sourceOrigin : ScopeInfo -> Maybe NodeId
-    sourceOrigin scopeInfo = case (scopeInfo.kind, scopeInfo.origin) of
-      (BlockScope, SourceScope originInfo) => Just originInfo.nodeId
-      _ => Nothing
 
 diagnostics : ResolvedModule -> List String
 diagnostics = map show . validateResolvedModule
@@ -575,40 +547,6 @@ runResolutionValidationTests = runTests $ Test.do
     diagnostics ({ scopeTables.references := fromList
                     [(MkSymbolId 1, [< { role := DeclarationReference } localReadReference])] }
                  validModule) `shouldBe` []
-
-  test "indexed compound assignments resolve each target subexpression once" $
-    checkSource "fn f(mut a: [i32; 2], i: i32, x: i32) { a[i] += x; }" (\resolvedModule =>
-      Just (map (.writtenName) (valueReferences resolvedModule), repeatedReads resolvedModule))
-      `shouldBe` Right (["a", "i", "x"], [])
-
-  test "tuple-index compound assignments resolve their base once" $
-    checkSource "fn f(mut pair: (i32, i32), x: i32) { pair.0 += x; }" (\resolvedModule =>
-      Just (map (.writtenName) (valueReferences resolvedModule), repeatedReads resolvedModule))
-      `shouldBe` Right (["pair", "x"], [])
-
-  test "field compound assignments retain deferred member lookup" $
-    checkSource "fn f(mut value: i32, x: i32) { value.field += x; }" (\resolvedModule =>
-      Just (map (.writtenName) (valueReferences resolvedModule), repeatedReads resolvedModule,
-            filter (== "field") (map (.writtenName) (allReferences resolvedModule)),
-            filter (== "field") (map (.declaredName) (map snd (SortedMap.toList resolvedModule.scopeTables.symbols)))))
-      `shouldBe` Right (["value", "x"], [], [], [])
-
-  test "a compound-assignment block index resolves an outer variable in one scope" $
-    checkSource "fn f(mut a: [i32; 2], i: i32) { a[{ i }] += 1; }" (\resolvedModule =>
-      Just (map (.writtenName) (valueReferences resolvedModule), repeatedReads resolvedModule, uniqueBlockScopeOrigins resolvedModule))
-      `shouldBe` Right (["a", "i"], [], True)
-
-  test "a compound-assignment block index creates its local symbol and scope once" $
-    checkSource "fn f(mut a: [i32; 2]) { a[{ let i = 0; i }] += 1; }" (\resolvedModule =>
-      Just (map (.writtenName) (valueReferences resolvedModule), repeatedReads resolvedModule,
-            localNames resolvedModule, uniqueBlockScopeOrigins resolvedModule))
-      `shouldBe` Right (["a", "i"], [], ["i"], True)
-
-  test "compound-assignment conditional indices preserve distinct branch scopes" $
-    checkSource "fn f(mut a: [i32; 2], choose: bool) { a[if choose { let i = 0; i } else { let i = 1; i }] += 1; }" (\resolvedModule =>
-      Just (map (.writtenName) (valueReferences resolvedModule), repeatedReads resolvedModule,
-            localNames resolvedModule, uniqueBlockScopeOrigins resolvedModule))
-      `shouldBe` Right (["a", "choose", "i", "i"], [], ["i", "i"], True)
 
   test "collapsed path qualifier occurrences may lack their own scope mapping" $
     diagnostics ({ scopeTables.references := fromList [(MkSymbolId 0,

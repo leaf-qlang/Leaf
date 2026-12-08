@@ -4,6 +4,7 @@
 module TestFramework
 
 import Data.Maybe
+import Data.String
 
 %default total
 
@@ -33,6 +34,21 @@ test testName (MkDiagnostic actualValue expectedValue) =
   ]
   where
     mismatchReport = "    expected: \{show expectedValue}\n    actual:   \{show actualValue}"
+
+||| A test of multi-line text, such as a printed tree. A failure prints the
+||| expected and the actual text line by line, instead of as one escaped string.
+export
+testText : String -> Diagnostic String -> List TestResult
+testText testName (MkDiagnostic actualText expectedText) =
+  [
+    MkTestResult testName (if actualText == expectedText then Nothing else Just mismatchReport)
+  ]
+  where
+    indentedLines : String -> String
+    indentedLines text = joinBy "\n" (map ("      " ++) (lines text))
+
+    mismatchReport : String
+    mismatchReport = "    expected:\n\{indentedLines expectedText}\n    actual:\n\{indentedLines actualText}"
 
 ||| One test per case: `computeActualValue` applied to each input should give
 ||| the value paired with it. Each test is named after `testGroupName` and its input.
