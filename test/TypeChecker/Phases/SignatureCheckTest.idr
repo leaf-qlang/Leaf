@@ -85,6 +85,22 @@ functionSignatureTests = Test.do
     signaturesAndBodiesOutcome "fn f() -> [i32] {}"
       `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 11))
 
+  test "an owned slice inside a tuple parameter is unsized" $
+    signaturesAndBodiesOutcome "fn f(p: ([i32], i32)) {}"
+      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 10))
+
+  test "the element slice of a referenced slice of slices is unsized" $
+    signaturesAndBodiesOutcome "fn f(r: &[[i32]]) {}"
+      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 11))
+
+  test "an owned slice constant type is unsized" $
+    signaturesAndBodiesOutcome "const S: [i32] = [1];"
+      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 10))
+
+  test "an owned slice parameter of a function-typed parameter is unsized" $
+    signaturesAndBodiesOutcome "fn run(g: fn(xs: [i32])) {}"
+      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 18))
+
 -- `affine` qualifiers in written signature types are not supported yet. Pass A
 -- reports `UnsupportedFeature "affine"` at the qualifier before any body is
 -- visited.
@@ -105,6 +121,10 @@ affineQualifierTests = Test.do
   test "an affine qualifier inside a function-typed parameter is unsupported" $
     signaturesAndBodiesOutcome "fn run(oracle: unitary fn(q: affine qbit) -> qbit) {}"
       `shouldBe` rejectedWith (UnsupportedFeature "affine" (spanAt 1 30))
+
+  test "an affine qualifier inside an array parameter type is unsupported" $
+    signaturesAndBodiesOutcome "fn f(qs: [affine qbit; 2]) {}"
+      `shouldBe` rejectedWith (UnsupportedFeature "affine" (spanAt 1 11))
 
 -- Forward references and recursion
 forwardReferenceTests : List TestResult
@@ -202,9 +222,9 @@ signatureLengthTests = Test.do
   --   signaturesAndBodiesOutcome "fn f(a: [i32; 3]) {} fn g() { f([1, 2]); }"
   --     `shouldBe` rejectedWith (TypeMismatch (array i32 3) (array i32 2) (spanAt 1 33))
 
-  -- test "a returned array's length must equal the declared result's" $
-  --   signaturesAndBodiesOutcome "fn f() -> [i32; 2] { [1, 2, 3] }"
-  --     `shouldBe` rejectedWith (TypeMismatch (array i32 2) (array i32 3) (spanAt 1 22))
+  test "a returned array's length must equal the declared result's" $
+    signaturesAndBodiesOutcome "fn f() -> [i32; 2] { [1, 2, 3] }"
+      `shouldBe` rejectedWith (TypeMismatch (array i32 2) (array i32 3) (spanAt 1 22))
 
 -- Constant items
 constantItemTests : List TestResult
@@ -212,17 +232,16 @@ constantItemTests = Test.do
   test "a constant has its written type" $
     signaturesAndBodiesOutcome "const FIVE: i32 = 5; fn f() -> i32 { FIVE }" `shouldBe` accepted
 
-  -- test "a constant's written type is used where it is read" $
-  --   signaturesAndBodiesOutcome "const FLAG: bool = true; fn f() -> i32 { FLAG }"
-  --     `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 42))
+  test "a constant's written type is used where it is read" $
+    signaturesAndBodiesOutcome "const FLAG: bool = true; fn f() -> i32 { FLAG }"
+      `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 42))
 
   -- Waits for step 7 (arrays).
   -- test "an array constant has its written type" $
   --   signaturesAndBodiesOutcome "const A: [i32; 3] = [1, 2, 3]; fn f() -> i32 { A[0] }" `shouldBe` accepted
 
-  -- Waits for step 7 (tuples).
-  -- test "a tuple constant has its written type" $
-  --   signaturesAndBodiesOutcome "const T: (u32, bool) = (3, true); fn f() -> bool { T.1 }" `shouldBe` accepted
+  test "a tuple constant has its written type" $
+    signaturesAndBodiesOutcome "const T: (u32, bool) = (3, true); fn f() -> bool { T.1 }" `shouldBe` accepted
 
 -- Parameter names that resolve to constants
 constantParameterTests : List TestResult
@@ -257,6 +276,22 @@ constFunctionTests = Test.do
   test "a const fn cannot be written general" $
     signaturesAndBodiesOutcome "const general fn f() {}"
       `shouldBe` rejectedWith (EffectViolation EffectClassical EffectGeneral (spanAt 1 7))
+
+  test "a const fn cannot be written uncompsafe" $
+    signaturesAndBodiesOutcome "const uncompsafe fn f() {}"
+      `shouldBe` rejectedWith (EffectViolation EffectClassical EffectUncompsafe (spanAt 1 7))
+
+  test "a const fn cannot be written isometry" $
+    signaturesAndBodiesOutcome "const isometry fn f() {}"
+      `shouldBe` rejectedWith (EffectViolation EffectClassical EffectIsometry (spanAt 1 7))
+
+  test "a const fn cannot be written coisometry" $
+    signaturesAndBodiesOutcome "const coisometry fn f() {}"
+      `shouldBe` rejectedWith (EffectViolation EffectClassical EffectCoisometry (spanAt 1 7))
+
+  test "a const fn written classical or without an effect is accepted" $
+    signaturesAndBodiesOutcome "const classical fn square(x: i32) -> i32 { x * x } const fn cube(x: i32) -> i32 { x * x * x }"
+      `shouldBe` accepted
 
   -- test "a const fn that is never called cannot call a non-const function" $
   --   signaturesAndBodiesOutcome "fn g() -> u32 { 3 } const fn f() -> u32 { g() }"

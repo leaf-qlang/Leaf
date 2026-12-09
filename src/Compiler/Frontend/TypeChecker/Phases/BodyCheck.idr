@@ -240,10 +240,11 @@ unifyAndReturnWhetherTypesMatch sourceSpan expectedType actualType = do
     (TcUnitType, TcUnitType) => pure True
     (TcTupleType expectedElementTypes, TcTupleType actualElementTypes) =>
       unifyComponentLists (forget expectedElementTypes) (forget actualElementTypes)
-    (TcArrayType expectedElementType expectedLength, TcArrayType actualElementType actualLength) =>
-      if expectedLength == actualLength
-        then unifyComponents expectedElementType actualElementType
-        else pure False
+    -- The element types are unified even when the lengths differ, so the element
+    -- variable of an empty array is solved and the mismatch can show both types.
+    (TcArrayType expectedElementType expectedLength, TcArrayType actualElementType actualLength) => do
+      elementTypesMatch <- unifyComponents expectedElementType actualElementType
+      pure (elementTypesMatch && expectedLength == actualLength)
     (TcSliceType expectedElementType, TcSliceType actualElementType) =>
       unifyComponents expectedElementType actualElementType
     (TcRangeType expectedRangeShape expectedElementType, TcRangeType actualRangeShape actualElementType) =>
@@ -750,6 +751,113 @@ typeCast castSpan sourceType targetLeafType = do
     _ => reportInvalidCast castSpan sourceType targetLeafType
 
 --------------------------------------------------------------------------------
+-- Pass B: indexing and tuple projection
+--------------------------------------------------------------------------------
+
+reportNotIndexable : (indexingSpan : SourceSpan) -> (resolvedIndexedType : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
+reportNotIndexable indexingSpan resolvedIndexedType = do
+  checkerState <- get
+  case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables resolvedIndexedType of
+    Just indexedLeafType => liftTypeError (NotIndexable indexedLeafType indexingSpan)
+    Nothing => liftTypeError (CannotInferType indexingSpan)
+
+typeBehindAllReferences : (resolvedType : TcType) -> TcType
+typeBehindAllReferences (TcReferenceType _ referencedType) = typeBehindAllReferences referencedType
+typeBehindAllReferences resolvedType = resolvedType
+
+||| The value of an index or slice endpoint written as an integer literal, such as `3`
+||| or `3usize`. Only such an index is checked against a known array length here.
+integerLiteralIndexValue : ResolvedExpr -> Maybe Nat
+integerLiteralIndexValue (MkAstNode _ _ (ExprLiteral (MkAstNode _ _ (LiteralIntegerRaw rawLiteralText)))) =
+  integerLiteralValue rawLiteralText
+integerLiteralIndexValue _ = Nothing
+
+||| A slice range's literal endpoints must lie within a known array length. The start and
+||| an exclusive end may equal the length, which gives an empty slice at the end; an
+||| inclusive end may not. As in Rust, a range that runs backwards is reported before an
+||| end past the length. A range stored in a local first is checked at run time.
+checkLiteralSliceRangeBounds : (arrayLength : Nat) -> (rangeIndex : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) ()
+checkLiteralSliceRangeBounds arrayLength (MkAstNode rangeInfo _ (ExprRange maybeStart (MkAstNode _ _ rangeOperator) maybeEnd)) = do
+  let literalStartValue = maybeStart >>= integerLiteralIndexValue
+      literalEndValue = maybeEnd >>= integerLiteralIndexValue
+      -- An inclusive end e stops the slice where the exclusive end e + 1 would.
+      sliceEndOf : Nat -> Nat
+      sliceEndOf endValue = if rangeOperator == RangeInclusive then S endValue else endValue
+  case (literalStartValue, literalEndValue) of
+    (Just startValue, Just endValue) =>
+      when (startValue > sliceEndOf endValue) $
+        liftTypeError (ReversedRange (cast startValue) (cast endValue) rangeInfo.span)
+    _ => pure ()
+  case (maybeEnd, literalEndValue) of
+    (Just end, Just endValue) =>
+      when (sliceEndOf endValue > arrayLength) $
+        liftTypeError (IndexOutOfBounds (cast endValue) arrayLength end.astInfo.span)
+    _ => pure ()
+  case (maybeStart, literalStartValue) of
+    (Just start, Just startValue) =>
+      when (startValue > arrayLength) $
+        liftTypeError (IndexOutOfBounds (cast startValue) arrayLength start.astInfo.span)
+    _ => pure ()
+checkLiteralSliceRangeBounds _ _ = pure ()
+
+||| `a[i]` indexes an array or a slice, behind any number of references. The index is
+||| decided by its type, not its syntax, since a range may be stored in a local first: a
+||| range index must have `usize` endpoints and yields the unsized slice `[T]`; any other
+||| index is an element index that must be `usize` and yields `T`. An integer-literal
+||| index or slice endpoint outside a known array length is IndexOutOfBounds; every
+||| other index is checked at run time.
+typeIndexing : (indexingSpan : SourceSpan) -> (indexedType : TcType) -> (index : ResolvedExpr) -> (indexType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
+typeIndexing indexingSpan indexedType index indexType = do
+  resolvedIndexedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences indexedType)
+  (elementType, knownArrayLength) <-
+    case typeBehindAllReferences resolvedIndexedType of
+      TcArrayType elementType arrayLength => pure (elementType, Just arrayLength)
+      TcSliceType elementType => pure (elementType, Nothing)
+      TcVariable rootId => do
+        (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
+        case rootState of
+          OpenTypeVariable AnyTypeDomain _ => reportCouldNotInferOperandType rootId
+          _ => reportNotIndexable indexingSpan resolvedIndexedType
+      _ => reportNotIndexable indexingSpan resolvedIndexedType
+  resolvedIndexType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences indexType)
+  case resolvedIndexType of
+    TcRangeType rangeShape _ => do
+      isAssignableTo index.astInfo.span resolvedIndexType (TcRangeType rangeShape (TcPrimitiveType TypPrimUsize))
+      case knownArrayLength of
+        Just arrayLength => checkLiteralSliceRangeBounds arrayLength index
+        Nothing => pure ()
+      pure (TcSliceType elementType)
+    _ => do
+      isAssignableTo index.astInfo.span resolvedIndexType (TcPrimitiveType TypPrimUsize)
+      case (knownArrayLength, integerLiteralIndexValue index) of
+        (Just arrayLength, Just indexValue) =>
+          when (indexValue >= arrayLength) $
+            liftTypeError (IndexOutOfBounds (cast indexValue) arrayLength index.astInfo.span)
+        _ => pure ()
+      pure elementType
+
+||| The first slice type in a resolved type that is not behind a reference. A local of
+||| such a type would hold an unsized value, as `let s = a[1..3];` would.
+ownedSliceTypeIn : (resolvedType : TcType) -> Maybe TcType
+ownedSliceTypeIn resolvedType =
+  case resolvedType of
+    TcSliceType _ => Just resolvedType
+    TcTupleType componentTypes => choiceMap recur (forget componentTypes)
+    TcArrayType elementType _ => recur elementType
+    TcQuantumQualifiedType _ qualifiedType => recur qualifiedType
+    _ => Nothing
+  where
+    recur : TcType -> Maybe TcType
+    recur componentType = ownedSliceTypeIn (assert_smaller resolvedType componentType)
+
+reportUnsizedValue : (valueSpan : SourceSpan) -> (resolvedSliceType : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
+reportUnsizedValue valueSpan resolvedSliceType = do
+  checkerState <- get
+  case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables resolvedSliceType of
+    Just sliceLeafType => liftTypeError (UnsizedValue sliceLeafType valueSpan)
+    Nothing => liftTypeError (CannotInferType valueSpan)
+
+--------------------------------------------------------------------------------
 -- Pass B: conditionals
 --------------------------------------------------------------------------------
 
@@ -898,9 +1006,30 @@ mutual
           BuiltinWeaken => notImplemented __FILE__ {function = "inferExpression"} {feature = "weaken builtin function"}
       ExprSelf selfReceiver => notImplemented __FILE__ {function = "inferExpression"} {feature = "self"}
       ExprParenthesized inner => unreachable __FILE__ {function = "inferExpression"} {reason = "parenthesized expressions should have been removed during the desugaring phase"}
-      ExprTuple elements => ?inferExpressionTupleHole
-      ExprArray elements => ?inferExpressionArrayHole
-      ExprRepeatedArray element count => ?inferExpressionRepeatedArrayHole
+      ExprTuple elements => TcTupleType <$> traverse inferNestedExpression elements
+      -- An empty array gets a general element variable, which an expected type or a
+      -- later use may solve. Otherwise the elements' types are joined, so a mismatch
+      -- is reported at the first element that does not fit the ones before it.
+      ExprArray elements =>
+        case elements of
+          [] => do
+            elementType <- liftInferenceOperationIntoTypeChecker (freshTypeVariable expressionInfo.span AnyTypeDomain)
+            pure (TcArrayType elementType 0)
+          firstElement :: remainingElements => do
+            firstElementType <- inferNestedExpression firstElement
+            joinedElementType <-
+              foldlM
+                (\joinedElementType, element => do
+                  elementType <- inferNestedExpression element
+                  joinTypes element.astInfo.span joinedElementType elementType)
+                firstElementType
+                remainingElements
+            pure (TcArrayType joinedElementType (length elements))
+      ExprRepeatedArray element count => do
+        elementType <- inferNestedExpression element
+        repeatCount <- evalConstExprNat count
+        recordExpressionType count.astInfo.nodeId (TcPrimitiveType TypPrimUsize)
+        pure (TcArrayType elementType repeatCount)
       ExprStructLiteral path fields => notImplemented __FILE__ {function = "inferExpression"} {feature = "struct literals"}
       ExprCall callee arguments => do
         calleeIsPreludeParam <- isPreludeParamFunction callee
@@ -909,8 +1038,34 @@ mutual
           else ?inferExpressionCallHole
       ExprMethodCall receiver name arguments => ?inferExpressionMethodCallHole
       ExprField object name => ?inferExpressionFieldHole
-      ExprTupleIndex tuple indexText => ?inferExpressionTupleIndexHole
-      ExprIndex object index => ?inferExpressionIndexHole
+      ExprTupleIndex tuple indexText => do
+        let isNonNegativeDecimal : String -> Bool
+            isNonNegativeDecimal text =
+              case unpack text of
+                [] => False
+                ['0'] => True
+                firstDigit :: otherDigits => firstDigit /= '0' && all isDigit (firstDigit :: otherDigits)
+        if not (isNonNegativeDecimal indexText)
+         then liftTypeError (DecimalLiteralExpected indexText tuple.astInfo.span)
+         else do
+           let index = cast {to = Nat} indexText
+           tupleType <- inferNestedExpression tuple
+           resolvedTupleType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences tupleType)
+           case typeBehindAllReferences resolvedTupleType of
+             TcTupleType componentTypes =>
+               case getAt index (forget componentTypes) of
+                 Just componentType => pure componentType
+                 Nothing => liftTypeError (IndexOutOfBounds (cast index) (length componentTypes) expressionInfo.span)
+             TcVariable rootId => do
+               (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
+               case rootState of
+                 OpenTypeVariable AnyTypeDomain _ => reportCouldNotInferOperandType rootId
+                 _ => reportNotIndexable expressionInfo.span resolvedTupleType
+             _ => reportNotIndexable expressionInfo.span resolvedTupleType
+      ExprIndex indexedObject index => do
+        indexedType <- inferNestedExpression indexedObject
+        indexType <- inferNestedExpression index
+        typeIndexing expressionInfo.span indexedType index indexType
       ExprUnary operatorNode operand =>
         case (operatorNode.nodeValue, operand) of
           (UnaryNegate, MkAstNode operandInfo _ (ExprLiteral (MkAstNode _ _ (LiteralIntegerRaw rawLiteralText)))) => do
@@ -950,7 +1105,25 @@ mutual
           BinaryLessEqual => typeComparisonOperation binaryOperator expressionInfo.span leftType rightType
           BinaryShiftLeft => typeShiftOperation binaryOperator expressionInfo.span leftType rightType
           BinaryShiftRight => typeShiftOperation binaryOperator expressionInfo.span leftType rightType
-      ExprRange start operator end => ?inferExpressionRangeHole
+      -- As in Rust, both endpoints have one type, the range's element type: the end is
+      -- checked against the start's type. Endpoints may have any type; `for` and
+      -- indexing constrain it where the range is used. The parser rejects `a..=` and
+      -- `..=` without an end, so an inclusive operator always has one.
+      ExprRange maybeStart (MkAstNode _ _ rangeOperator) maybeEnd =>
+        case (maybeStart, maybeEnd) of
+          (Just start, Just end) => do
+            startType <- inferNestedExpression start
+            checkNestedExpression startType end
+            pure (TcRangeType (BoundedRange rangeOperator) startType)
+          (Just start, Nothing) => do
+            startType <- inferNestedExpression start
+            pure (TcRangeType FromRange startType)
+          (Nothing, Just end) => do
+            endType <- inferNestedExpression end
+            pure (TcRangeType (ToRange rangeOperator) endType)
+          -- `..` has no endpoint to give it an element type. Its only use is as a slice
+          -- index, so its element type is the index type `usize`.
+          (Nothing, Nothing) => pure (TcRangeType FullRange (TcPrimitiveType TypPrimUsize))
       ExprCast operand target => do
         sourceType <- inferNestedExpression operand
         checkWrittenTypeIsSizedAndSupported target
@@ -1123,7 +1296,11 @@ mutual
 
   ||| Checks an expression against an expected type and records the expression's own
   ||| type. A literal, possibly under a unary minus, takes the expected primitive when
-  ||| it can; every other construct is inferred and then checked with isAssignableTo.
+  ||| it can. A tuple checked against a tuple type of the same arity checks each element
+  ||| against its component type, and has the expected type; an array checked against an
+  ||| array type of the same length does the same with the element type. A repetition
+  ||| checked against an array type checks its element against the element type. Every
+  ||| other construct is inferred and then checked with isAssignableTo.
   checkExpression : (expected : TcType) -> ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) ()
   checkExpression expectedType resolvedExpression@(MkAstNode expressionInfo expressionMetadata expressionNode) =
     case expressionNode of
@@ -1149,6 +1326,49 @@ mutual
         recordExpressionType expressionInfo.nodeId negatedLiteralType
         recordExpressionType operandInfo.nodeId negatedLiteralType
         isAssignableTo expressionInfo.span negatedLiteralType expectedType
+      ExprTuple elements => do
+        resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences expectedType)
+        case resolvedExpectedType of
+          TcTupleType expectedComponentTypes =>
+            if length expectedComponentTypes == length elements
+              then do
+                traverse_
+                  (\(expectedComponentType, element) => checkExpression expectedComponentType (assert_smaller resolvedExpression element))
+                  (zip expectedComponentTypes elements)
+                recordExpressionType expressionInfo.nodeId resolvedExpectedType
+              else do
+                inferredType <- inferExpression resolvedExpression
+                isAssignableTo expressionInfo.span inferredType expectedType
+          _ => do
+            inferredType <- inferExpression resolvedExpression
+            isAssignableTo expressionInfo.span inferredType expectedType
+      ExprArray elements => do
+        resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences expectedType)
+        case resolvedExpectedType of
+          TcArrayType expectedElementType expectedLength =>
+            if expectedLength == length elements
+              then do
+                traverse_ (\element => checkExpression expectedElementType (assert_smaller resolvedExpression element)) elements
+                recordExpressionType expressionInfo.nodeId resolvedExpectedType
+              else do
+                inferredType <- inferExpression resolvedExpression
+                isAssignableTo expressionInfo.span inferredType expectedType
+          _ => do
+            inferredType <- inferExpression resolvedExpression
+            isAssignableTo expressionInfo.span inferredType expectedType
+      ExprRepeatedArray element count => do
+        resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences expectedType)
+        case resolvedExpectedType of
+          TcArrayType expectedElementType _ => do
+            checkExpression expectedElementType (assert_smaller resolvedExpression element)
+            repeatCount <- evalConstExprNat count
+            recordExpressionType count.astInfo.nodeId (TcPrimitiveType TypPrimUsize)
+            let repeatedArrayType = TcArrayType expectedElementType repeatCount
+            recordExpressionType expressionInfo.nodeId repeatedArrayType
+            isAssignableTo expressionInfo.span repeatedArrayType expectedType
+          _ => do
+            inferredType <- inferExpression resolvedExpression
+            isAssignableTo expressionInfo.span inferredType expectedType
       _ => do
         inferredType <- inferExpression resolvedExpression
         isAssignableTo expressionInfo.span inferredType expectedType
@@ -1169,7 +1389,14 @@ mutual
         (Just expectedType, Just initializer) => do
           checkExpression expectedType (assert_smaller letInitializer initializer.initializerValue)
           pure expectedType
-        (Nothing, Just initializer) => inferExpression (assert_smaller letInitializer initializer.initializerValue)
+        -- A range index yields an unsized slice, which a local cannot hold: it must be
+        -- used through a reference.
+        (Nothing, Just initializer) => do
+          initializerType <- inferExpression (assert_smaller letInitializer initializer.initializerValue)
+          resolvedInitializerType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences initializerType)
+          case ownedSliceTypeIn resolvedInitializerType of
+            Just sliceType => reportUnsizedValue initializer.initializerValue.astInfo.span sliceType
+            Nothing => pure initializerType
         (Just expectedType, Nothing) => pure expectedType
         (Nothing, Nothing) => liftInferenceOperationIntoTypeChecker (freshTypeVariable letPattern.astInfo.span AnyTypeDomain)
     recordLetPatternType letPattern bindingType

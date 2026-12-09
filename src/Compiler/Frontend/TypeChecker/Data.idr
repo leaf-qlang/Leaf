@@ -187,6 +187,8 @@ data TypeError
   | InvalidUnaryOperand String LeafType SourceSpan             -- operator, operand type
   | InvalidBinaryOperands String LeafType LeafType SourceSpan  -- operator, left type, right type
   | NotIndexable LeafType SourceSpan                           -- attempted indexing on an unsupported type
+  | NotIterable LeafType SourceSpan                            -- attempted iterating over a value of a type that does not support iteration
+  | DecimalLiteralExpected String SourceSpan                   -- expected a decimal number, got something else
   | IntegerLiteralOutOfRange Integer LeafType SourceSpan       -- literal value, target type
   | InvalidCast LeafType LeafType SourceSpan                   -- source type, target type
   | InvalidQuantumQualifier String LeafType SourceSpan         -- qualifier, annotated type, ex: let scratch n: i32 = 5;
@@ -195,7 +197,7 @@ data TypeError
   | QuantumWidthMismatch String Nat Nat SourceSpan             -- context, expected width, actual width. ex: ctrl(&q0, &q1).on(bs"1").apply(H)(&target);
   | EffectViolation FunctionEffect FunctionEffect SourceSpan   -- enclosing effect restriction, offending operation's effect, ex: measr(&q) inside a unitary function,
   | MissingCapability String SourceSpan                        -- required capability (adjoint or ctrl), ex: adjoint(f) when f has no established adjoint support
-  | InvalidQuantumPattern String SourceSpan               -- explanation of the invalid pattern, ex: mixing integer and basis-string patterns in one qmatch, or using _ in smatch.
+  | InvalidQuantumPattern String SourceSpan                    -- explanation of the invalid pattern: mixing integer and basis-string patterns in one qmatch, using _ in smatch.
   | CyclicDeclaration (List String) SourceSpan                 -- symbols involved in a declaration dependency cycle
   -- Constant evaluation
   | NotAConstantExpression SourceSpan                          -- non-const or indirect call, for loop or quantum operation in a const context
@@ -252,6 +254,10 @@ showTypeError typeError =
       at sourceSpan $ "Operator '" ++ operatorName ++ "' cannot be applied to types '" ++ show leftType ++ "' and '" ++ show rightType ++ "'."
     NotIndexable indexedType sourceSpan =>
       at sourceSpan $ "Cannot index a value of type '" ++ show indexedType ++ "'."
+    NotIterable iterateType sourceSpan =>
+      at sourceSpan $ "Cannot iterate over a value of type '" ++ show iterateType ++ "'."
+    DecimalLiteralExpected literalString sourceSpan =>
+      at sourceSpan $ "Expected a decimal number but got '" ++ literalString ++ "'."
     IntegerLiteralOutOfRange literalValue targetType sourceSpan =>
       at sourceSpan $ "Integer literal " ++ show literalValue ++ " is out of range for type '" ++ show targetType ++ "'."
     InvalidCast sourceType targetType sourceSpan =>

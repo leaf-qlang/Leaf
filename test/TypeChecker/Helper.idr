@@ -20,6 +20,7 @@ import Compiler.Frontend.Lexer.Error
 import Compiler.Frontend.Lexer.Lexer
 import Compiler.Frontend.Parser.Error
 import Compiler.Frontend.Parser.Parser
+import Compiler.Frontend.QuantumAnnotations
 import Compiler.Frontend.Source
 import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.Syntax.Common
@@ -92,6 +93,31 @@ localBindingTypes bindingName typeTables =
       case (symbolInfo.symbolKind, symbolInfo.symbolType) of
         (SymbolLocalBinding, ResolvedType leafType) =>
           if symbolInfo.declaredName == bindingName then Just leafType else Nothing
+        _ => Nothing
+
+||| How writeback classified the storage of the local bindings named `bindingName`, in
+||| declaration order, described in words so that a test can compare it.
+export
+localBindingStorageDescriptions : (bindingName : String) -> TypeTables -> List String
+localBindingStorageDescriptions bindingName typeTables =
+  mapMaybe storageDescriptionOfNamedLocalBinding (SortedMap.toList typeTables.symbols)
+  where
+    describeStorage : QbitStorageStatus -> String
+    describeStorage storage =
+      case storage of
+        PendingQbitClassification => "pending classification"
+        NotQbitLocal => "not a qubit local"
+        AssignedQbitStorage (MkQuantumStorageProperties NoAutomaticCleanup) => "qubit storage without automatic cleanup"
+        AssignedQbitStorage (MkQuantumStorageProperties ScratchCleanup) => "qubit storage with scratch cleanup"
+        AssignedQbitStorage (MkQuantumStorageProperties UncomputeOnReturn) => "qubit storage uncomputed on return"
+
+    storageDescriptionOfNamedLocalBinding : (SymbolId, TypedSymbolInfo) -> Maybe String
+    storageDescriptionOfNamedLocalBinding (symbolId, symbolInfo) =
+      case symbolInfo.symbolKind of
+        SymbolLocalBinding =>
+          if symbolInfo.declaredName == bindingName
+            then map (\localVariableQualifiers => describeStorage localVariableQualifiers.quantumStorage) (lookup symbolId typeTables.localVarsMeta)
+            else Nothing
         _ => Nothing
 
 export

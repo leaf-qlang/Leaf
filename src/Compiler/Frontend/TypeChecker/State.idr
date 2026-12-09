@@ -53,8 +53,8 @@ record InferenceState where                                          -- per func
   scratchBinders             : List SymbolId                         -- list of the local bindings in the current body that were declared with let scratch
   uncomputeModeBinders       : List SymbolId                         -- list of the variables in the current function that were declared with :=
   integerLiterals            : List (SourceSpan, NodeId, Integer)    -- list of the integer literals in the current body whose range can't be checked yet
-  deferredTypeRuleChecks     : List DeferredTypeRuleCheck            -- info for type rules (operators, casts, conditions) whose operand types were not yet resolved, 
-                                                                     -- to be checked at writeback
+  deferredTypeRuleChecks     : List DeferredTypeRuleCheck            -- info for type rules (operators, casts, conditions)
+                                                                     -- whose operand types were not yet resolved to be checked at writeback
   enclosingLoops             : List LoopContext                      -- stack of loops surrounding the code that pass B is checking right now, innermost first
   linearQualifiers           : List (SourceSpan, NodeId)             -- each remaining `let linear` qualifier's span and its pattern's NodeId, checked at writeback
   anyTypeDomainVariableSpans : SortedMap Nat SourceSpan              -- where writeback reports CannotInferType for each AnyTypeDomain type variable still open
