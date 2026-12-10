@@ -148,13 +148,16 @@ runExpressionParseTests = runTests $ Test.do
   test "let bindings accept the auto-uncompute initializer" $
     printsUnchangedStrict "fn compute() { let q: qbit := f(q); let result := compute_value(); }"
 
+  test "let bindings may omit both the type and the initializer" $
+    printsUnchangedStrict "fn f() { let x; let (mut a, b); }"
+
   test "let bindings report the markers accepted after a pattern" $
     parseErrorDetails "fn f() {let x + 1;}" `shouldBe`
-      parseErrorAt (1, 15) (1, 16) "expected ':', '=' or ':=', but got symbol +"
+      parseErrorAt (1, 15) (1, 16) "expected ':', '=', ':=' or ';', but got symbol +"
 
   test "let bindings report the markers accepted after a type annotation" $
     parseErrorDetails "fn f() {let x: i32 + 1;}" `shouldBe`
-      parseErrorAt (1, 20) (1, 21) "expected '=' or ':=', but got symbol +"
+      parseErrorAt (1, 20) (1, 21) "expected '=', ':=' or ';', but got symbol +"
 
   testEach "a let binding must end in a semicolon" parseErrorDetails
     [ ("fn f() {let x = 1 let y = 2;}", parseErrorAt (1, 19) (1, 22) "expected ';', but got keyword let")
@@ -294,6 +297,14 @@ runExpressionParseTests = runTests $ Test.do
   test "open-ended ranges terminate at commas and closing delimiters" $
     parseAndPrettyPrintStrict "fn ranges() {g(1.., ..2, ..); [1.., ..]; (1.., ..)}" `shouldBe`
       Right "fn ranges() { g((1..), (..2), (..)); [(1..), (..)]; ((1..), (..)) }"
+
+  test "an open range in a head ends before the block" $
+    parseAndPrettyPrintStrict "fn ranges() {for i in 1.. {} while ..{} for j in .. {}}" `shouldBe`
+      Right "fn ranges() { for i in (1..) { } while (..) { } for j in (..) { } }"
+
+  test "an open range outside a head takes a block as its bound" $
+    parseAndPrettyPrintStrict "fn ranges() {let r = 1.. { 5 }; while return 1.. { 5 } {}}" `shouldBe`
+      Right "fn ranges() { let r = (1..{ 5 }); while return (1..{ 5 }) { } }"
 
   -- Blocks and control flow
 

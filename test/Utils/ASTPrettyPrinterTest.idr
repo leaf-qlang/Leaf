@@ -290,13 +290,13 @@ runASTPrettyPrinterTests = runTests $ Test.do
                 TokSym SymEq, TokIntLitRaw "7", TokSym SymSemi, TokSym SymRBrace, TokEOF])
 
   test "heads round trip with and without parentheses" $
-    roundTrips "fn f() { if (FLAG) {} if FLAG {} if -B {} while x < B {} for i in a..B {} for i in (0..) {} }"
+    roundTrips "fn f() { if (FLAG) {} if FLAG {} if -B {} while x < B {} for i in a..B {} for i in (0..) {} for i in 0.. {} }"
 
-  -- As in Rust, a head does not allow struct literals, so a name before the
-  -- block needs no parentheses; an open range would still take the block.
+  -- As in Rust, a head does not allow struct literals, so a name or an open range
+  -- before the block needs no parentheses.
   test "heads are parenthesized only when the following block is at risk" $
     canonicalContains ["if FLAG { }", "if a { }", "while x < B { }", "while x < b { }",
-                       "if x == B[0] { }", "for i in (0..) { }", "for i in 0..N { }"]
+                       "if x == B[0] { }", "for i in 0.. { }", "for i in 0..N { }"]
       ("fn f() { if (FLAG) {} if (a) {} while (x < (B)) {} while (x < (b)) {} if (x == B[0]) {} " ++
        "for i in (0..) {} for i in 0..(N) {} }")
 
@@ -306,6 +306,12 @@ runASTPrettyPrinterTests = runTests $ Test.do
     map (\head => showExpr PrettyLax (surface (ExprWhile head emptyBlock))) [returning (nameExpr "X"),
                                                                              returning (nameExpr "x")]
       `shouldBe` ["while (return X) { }", "while return x { }"]
+
+  -- There an open range would also take the block as its bound.
+  test "an open range in a head's return value is still parenthesized" $
+    let openRange = surface (ExprRange (Just (integer "1")) (surface RangeExclusive) Nothing)
+    in map (\head => showExpr PrettyLax (surface (ExprWhile head emptyBlock))) [returning openRange, openRange]
+      `shouldBe` ["while (return 1..) { }", "while 1.. { }"]
 
   test "block-like operands outside statement position need no parentheses" $
     printsAsWritten ("fn f() { let x = if a { 1 } else { 2 } + 3; let y = { 1 }.foo(); " ++

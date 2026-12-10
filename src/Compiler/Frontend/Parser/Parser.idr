@@ -1310,8 +1310,9 @@ parseRangeAfterOperator rangeStart rangeOperator operatorBounds
       operatorSpan = sourceSpan operatorBounds
       rangeOperatorNode = surfaceAstNode
         (MkAstInfo operatorNodeId operatorSpan) rangeOperator
+      blockFollowsInHead = not smaller.structLiteralsAllowed && nextTokenSatisfies (== TokSym SymLBrace) tokens
       openEnded = case rangeOperator of
-        RangeExclusive => nextTokenSatisfies isOpenRangeTerminator tokens
+        RangeExclusive => nextTokenSatisfies isOpenRangeTerminator tokens || blockFollowsInHead
         RangeInclusive => False
    in if openEnded
         then
@@ -2256,16 +2257,16 @@ parseLetInitializer smaller nodeId
         parseLetInitializerValue marker bounds smaller nodeId remaining
           (suffixWithinStrict (uncons Same) suffix) recur
     Nothing =>
-      Fail0 (B (Expected ["=", ":="] (describeToken (TokSym symbol))) bounds)
+      Fail0 (B (Expected ["=", ":=", ";"] (describeToken (TokSym symbol))) bounds)
 parseLetInitializer _ _ ((B token bounds) :: _) _ _ =
-  Fail0 (B (Expected ["=", ":="] (describeToken token)) bounds)
+  Fail0 (B (Expected ["=", ":=", ";"] (describeToken token)) bounds)
 
 ||| Parses a `let` statement with qualifiers, pattern, optional type, and optional initializer.
 ||| The phases are deliberately ordered as they appear in source: storage qualifiers,
 ||| pattern, optional `: type`, then optional `=`/`:=` initializer. A semicolon is
-||| always consumed by this function. At least a type or an initializer is required;
-||| a typed binding may omit its initializer. Malformed punctuation after any
-||| completed phase is reported at that token.
+||| always consumed by this function. As in Rust, both the type and the initializer may
+||| be omitted (`let x;`), and the binding is then initialized and typed by a later
+||| assignment. Malformed punctuation after any completed phase is reported at that token.
 ||| Tested by:
 ||| `fn mutable() { let mut x: i32 = 0; x = 5; let mut values = [0, 0]; values[0] = 10; }`.
 parseLetStatement :
@@ -2326,10 +2327,14 @@ parseLetStatement smaller nodeId
                         (makeLetStatement (Just typeAnnotation) (Just initializer) semiBounds,
                          finalNodeId)
                         finalTokens
+        (B (TokSym SymSemi) semiBounds) :: finalTokens =>
+          Succ0
+            (makeLetStatement Nothing Nothing semiBounds, afterPatternNodeId)
+            finalTokens
         (B (TokSym symbol) markerBounds) :: afterMarker =>
           case initializerMarker symbol of
             Nothing =>
-              Fail0 (B (Expected [":", "=", ":="] (describeToken (TokSym symbol)))
+              Fail0 (B (Expected [":", "=", ":=", ";"] (describeToken (TokSym symbol)))
                 markerBounds)
             Just _ =>
               let Succ0 (initializer, finalNodeId) afterInitializer :=
@@ -2348,7 +2353,7 @@ parseLetStatement smaller nodeId
                      finalNodeId)
                     finalTokens
         (B unexpected bounds) :: _ =>
-          Fail0 (B (Expected [":", "=", ":="] (describeToken unexpected)) bounds)
+          Fail0 (B (Expected [":", "=", ":=", ";"] (describeToken unexpected)) bounds)
         [] => Fail0 (B EOI NoBounds)
 parseLetStatement _ _ ((B token bounds) :: _) _ _ =
   Fail0 (B (Expected ["let"] (describeToken token)) bounds)

@@ -40,6 +40,8 @@ data DeferredTypeRuleCheck
   | DeferredBinaryOperatorCheck SourceSpan BinaryOperator TcType TcType  -- operation span, operator, left and right operand types
   | DeferredCastCheck SourceSpan TcType LeafType                         -- cast span, source type, target type
   | DeferredConditionCheck String SourceSpan NodeId TcType               -- construct name (if, while), condition span, condition node, condition type
+  | DeferredRepeatedElementCheck SourceSpan Nat TcType                   -- element span, repeat count, element type
+  | DeferredForRangeCheck SourceSpan TcType TcType                       -- iterable span, range type, range element type
 
 public export
 record InferenceState where                                          -- per function or const initializer, emptied by writeback
@@ -53,7 +55,7 @@ record InferenceState where                                          -- per func
   scratchBinders             : List SymbolId                         -- list of the local bindings in the current body that were declared with let scratch
   uncomputeModeBinders       : List SymbolId                         -- list of the variables in the current function that were declared with :=
   integerLiterals            : List (SourceSpan, NodeId, Integer)    -- list of the integer literals in the current body whose range can't be checked yet
-  deferredTypeRuleChecks     : List DeferredTypeRuleCheck            -- info for type rules (operators, casts, conditions)
+  deferredTypeRuleChecks     : List DeferredTypeRuleCheck            -- info for type rules (operators, casts, conditions, repeat expressions)
                                                                      -- whose operand types were not yet resolved to be checked at writeback
   enclosingLoops             : List LoopContext                      -- stack of loops surrounding the code that pass B is checking right now, innermost first
   linearQualifiers           : List (SourceSpan, NodeId)             -- each remaining `let linear` qualifier's span and its pattern's NodeId, checked at writeback
@@ -283,6 +285,36 @@ mergeOpenRootsByRank firstRootId firstRank secondRootId secondRank buildSurvivin
         recordInferenceVariableState secondRootId (ParentReference firstRootId)
         recordInferenceVariableState firstRootId (buildSurvivingRootStateFromRank (S firstRank))
 
+||| The lowest-numbered variable whose root is `rootId`, which is the first one of its
+||| group to be created, since variables are numbered in creation order.
+firstCreatedVariableInGroup : (rootId : Nat) -> InferenceState -> Nat
+firstCreatedVariableInGroup rootId inferenceState =
+  case filter variableBelongsToGroup (keys inferenceState.inferenceVariables) of
+    firstCreatedVariableId :: _ => firstCreatedVariableId
+    [] => unreachable __FILE__ {function = "firstCreatedVariableInGroup"} {reason = "the root " ++ show rootId ++ " does not belong to its own group"}
+  where
+    variableBelongsToGroup : Nat -> Bool
+    variableBelongsToGroup variableId =
+      let (variableRootId, _, _) = followParentIdsToRoot inferenceState.nextInferenceVariableId variableId inferenceState.inferenceVariables []
+      in variableRootId == rootId
+
+||| After a merge, the surviving root takes the report span of the group whose first
+||| variable was created first, together with whether a `let` already moved that span,
+||| so a CannotInferType does not depend on the order in which the groups were merged.
+keepReportSpanOfFirstCreatedGroup : (rootOfFirstCreatedGroup : Nat) -> (survivingRootId : Nat) -> StateT InferenceState (Either TypeError) ()
+keepReportSpanOfFirstCreatedGroup rootOfFirstCreatedGroup survivingRootId =
+  unless (rootOfFirstCreatedGroup == survivingRootId) $ do
+    inferenceState <- get
+    case lookup rootOfFirstCreatedGroup inferenceState.anyTypeDomainVariableSpans of
+      Nothing => pure ()
+      Just reportSpan =>
+        put $ { anyTypeDomainVariableSpans := insert survivingRootId reportSpan inferenceState.anyTypeDomainVariableSpans
+              , variablesWithLetReportSpan :=
+                  if contains rootOfFirstCreatedGroup inferenceState.variablesWithLetReportSpan
+                    then insert survivingRootId inferenceState.variablesWithLetReportSpan
+                    else delete survivingRootId inferenceState.variablesWithLetReportSpan
+              } inferenceState
+
 export
 mergeTypeVariables : SourceSpan -> (expectedVariableId : Nat) -> (actualVariableId : Nat) -> StateT InferenceState (Either TypeError) ()
 mergeTypeVariables sourceSpan expectedVariableId actualVariableId = do
@@ -292,22 +324,29 @@ mergeTypeVariables sourceSpan expectedVariableId actualVariableId = do
     then pure ()
     else
       case (expectedRootState, actualRootState) of
-        (OpenTypeVariable expectedDomain expectedRank, OpenTypeVariable actualDomain actualRank) =>
-          let mergeWithDomain = \sharedDomain =>
+        (OpenTypeVariable expectedDomain expectedRank, OpenTypeVariable actualDomain actualRank) => do
+          inferenceStateBeforeMerge <- get
+          let rootOfFirstCreatedGroup =
+                if firstCreatedVariableInGroup expectedRootId inferenceStateBeforeMerge < firstCreatedVariableInGroup actualRootId inferenceStateBeforeMerge
+                  then expectedRootId
+                  else actualRootId
+              mergeWithDomain = \sharedDomain =>
                 mergeOpenRootsByRank expectedRootId expectedRank actualRootId actualRank (OpenTypeVariable sharedDomain)
-          in case (expectedDomain, actualDomain) of
-               (IntegerLiteralDomain, FloatLiteralDomain) =>
-                 lift (Left (TypeMismatch
-                   (LeafPrimitiveType TypPrimI32)
-                   (LeafPrimitiveType TypPrimF64)
-                   sourceSpan))
-               (FloatLiteralDomain, IntegerLiteralDomain) =>
-                 lift (Left (TypeMismatch
-                   (LeafPrimitiveType TypPrimF64)
-                   (LeafPrimitiveType TypPrimI32)
-                   sourceSpan))
-               (AnyTypeDomain, _) => mergeWithDomain actualDomain
-               _ => mergeWithDomain expectedDomain   -- the actual domain is AnyTypeDomain or equals the expected one
+          case (expectedDomain, actualDomain) of
+            (IntegerLiteralDomain, FloatLiteralDomain) =>
+              lift (Left (TypeMismatch
+                (LeafPrimitiveType TypPrimI32)
+                (LeafPrimitiveType TypPrimF64)
+                sourceSpan))
+            (FloatLiteralDomain, IntegerLiteralDomain) =>
+              lift (Left (TypeMismatch
+                (LeafPrimitiveType TypPrimF64)
+                (LeafPrimitiveType TypPrimI32)
+                sourceSpan))
+            (AnyTypeDomain, _) => mergeWithDomain actualDomain
+            _ => mergeWithDomain expectedDomain   -- the actual domain is AnyTypeDomain or equals the expected one
+          (survivingRootId, _) <- findInferenceVariableRootAndShortenPath expectedRootId
+          keepReportSpanOfFirstCreatedGroup rootOfFirstCreatedGroup survivingRootId
         _ =>
           unreachable __FILE__
             {function = "mergeTypeVariables"}
@@ -487,16 +526,17 @@ moveOpenAnyTypeDomainVariableSpansToLetPattern patternSpan patternType = do
 
 ||| Fixes every open root that has a default: an integer literal variable to i32,
 ||| a float literal variable to f64 and a quantum usage variable to linear. A general
-||| variable has no default and stays open; the result is the ID of the
-||| lowest-numbered one, which writeback reports as CannotInferType, or Nothing
-||| when none is left.
+||| variable has no default and stays open; the result is the root of the open group
+||| holding the lowest-numbered variable, the first one created, which writeback
+||| reports as CannotInferType, or Nothing when none is left.
 export
 defaultOpenVariables : StateT InferenceState (Either TypeError) (Maybe Nat)
 defaultOpenVariables = do
   inferenceState <- get
   let variableEntries = Data.SortedMap.toList inferenceState.inferenceVariables
   traverse_ defaultVariable variableEntries
-  pure (head' (mapMaybe openGeneralVariableId variableEntries))
+  inferenceStateAfterDefaulting <- get
+  pure (head' (mapMaybe (openGeneralRootOfVariable inferenceStateAfterDefaulting) (keys inferenceStateAfterDefaulting.inferenceVariables)))
   where
     defaultVariable : (Nat, InferenceVariableState) -> StateT InferenceState (Either TypeError) ()
     defaultVariable (variableId, variableState) =
@@ -506,9 +546,12 @@ defaultOpenVariables = do
         OpenQuantumUsage _ => recordInferenceVariableState variableId (FixedQuantumUsage QuantumUsageLinear)
         _ => pure ()
 
-    openGeneralVariableId : (Nat, InferenceVariableState) -> Maybe Nat
-    openGeneralVariableId (variableId, OpenTypeVariable AnyTypeDomain _) = Just variableId
-    openGeneralVariableId _ = Nothing
+    openGeneralRootOfVariable : InferenceState -> (variableId : Nat) -> Maybe Nat
+    openGeneralRootOfVariable inferenceStateAfterDefaulting variableId =
+      let (rootId, rootState, _) = followParentIdsToRoot inferenceStateAfterDefaulting.nextInferenceVariableId variableId inferenceStateAfterDefaulting.inferenceVariables []
+      in case rootState of
+           OpenTypeVariable AnyTypeDomain _ => Just rootId
+           _ => Nothing
 
 resolvedTcTypeToLeafType : TcType -> LeafType
 resolvedTcTypeToLeafType tcType =

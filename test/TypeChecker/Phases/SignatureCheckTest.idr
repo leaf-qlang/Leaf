@@ -236,9 +236,8 @@ constantItemTests = Test.do
     signaturesAndBodiesOutcome "const FLAG: bool = true; fn f() -> i32 { FLAG }"
       `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 42))
 
-  -- Waits for step 7 (arrays).
-  -- test "an array constant has its written type" $
-  --   signaturesAndBodiesOutcome "const A: [i32; 3] = [1, 2, 3]; fn f() -> i32 { A[0] }" `shouldBe` accepted
+  test "an array constant has its written type" $
+    signaturesAndBodiesOutcome "const A: [i32; 3] = [1, 2, 3]; fn f() -> i32 { A[0] }" `shouldBe` accepted
 
   test "a tuple constant has its written type" $
     signaturesAndBodiesOutcome "const T: (u32, bool) = (3, true); fn f() -> bool { T.1 }" `shouldBe` accepted
@@ -253,13 +252,13 @@ constantParameterTests = Test.do
   test "a constant-name parameter keeps the constant's own type" $
     signaturesAndBodiesOutcome "const UNIT: () = (); fn f(UNIT: ()) {} fn g() -> () { UNIT }" `shouldBe` accepted
 
-  -- test "a parameter named like a non-unit constant is a refutable pattern" $
-  --   signaturesAndBodiesOutcome "const ZERO: i32 = 0; fn f(ZERO: i32) {}"
-  --     `shouldBe` rejectedWith (RefutableBindingPattern (spanAt 1 27))
+  test "a parameter named like a non-unit constant is a refutable pattern" $
+    signaturesAndBodiesOutcome "const ZERO: i32 = 0; fn f(ZERO: i32) {}"
+      `shouldBe` rejectedWith (RefutableBindingPattern (spanAt 1 27))
 
-  -- test "a constant-name parameter must have the constant's type" $
-  --   signaturesAndBodiesOutcome "const UNIT: () = (); fn f(UNIT: i32) {}"
-  --     `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 27))
+  test "a constant-name parameter must have the constant's type" $
+    signaturesAndBodiesOutcome "const UNIT: () = (); fn f(UNIT: i32) {}"
+      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 27))
 
 -- Const functions are classical
 constFunctionTests : List TestResult

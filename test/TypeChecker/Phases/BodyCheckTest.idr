@@ -132,6 +132,13 @@ literalTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let x = -129i8; }"
       `shouldBe` rejectedWith (IntegerLiteralOutOfRange (-129) i8 (spanAt 1 18))
 
+  test "a negated literal typed by a later use is checked as one signed number" $
+    signaturesAndBodiesOutcome "fn f() { let x = -128; let y: i8 = x; }" `shouldBe` accepted
+
+  test "a negated literal typed by a later use below the signed minimum is rejected" $
+    signaturesAndBodiesOutcome "fn f() { let x = -129; let y: i8 = x; }"
+      `shouldBe` rejectedWith (IntegerLiteralOutOfRange (-129) i8 (spanAt 1 18))
+
   test "a negated literal cannot take an unsigned annotated type" $
     signaturesAndBodiesOutcome "fn f() { let x: u8 = -1; }"
       `shouldBe` rejectedWith (InvalidUnaryOperand "-" u8 (spanAt 1 22))
@@ -154,11 +161,39 @@ literalTests = Test.do
     signaturesAndBodiesOutcome "fn f() -> u8 { return 256; }"
       `shouldBe` rejectedWith (IntegerLiteralOutOfRange 256 u8 (spanAt 1 23))
 
+||| The call resolutions recorded for a program, in node order and described in words, so
+||| that a test can compare them: the called function's name and how each argument is passed.
+describeCallResolutions : TypeTables -> List String
+describeCallResolutions typeTables = map describeCallResolution (values typeTables.calls)
+  where
+    describeArgumentPassing : ArgumentPassing -> String
+    describeArgumentPassing ByValue = "by value"
+    describeArgumentPassing Threaded = "threaded"
+
+    describeCallee : Callee -> String
+    describeCallee (FunctionCall symbolId) =
+      "function " ++ maybe "with an unknown symbol" (.declaredName) (lookup symbolId typeTables.symbols)
+    describeCallee (MethodCall _) = "method"
+    describeCallee ValueCall = "function value"
+    describeCallee (BuiltinCall _ _) = "builtin"
+
+    describeCallResolution : CallResolution -> String
+    describeCallResolution (MkCallResolution callee argumentPassing) =
+      describeCallee callee ++ ", arguments " ++ show (map describeArgumentPassing argumentPassing)
+
 -- Param and string literals
 paramAndStringTests : List TestResult
 paramAndStringTests = Test.do
   test "Param takes a string literal and returns a param" $
     signaturesAndBodiesOutcome "fn f() { let theta: param = Param(\"theta\"); }" `shouldBe` accepted
+
+  -- The ! and () come from the `return ();` that desugaring appends to the body.
+  test "a Param call records its callee type, argument type and call resolution" $
+    bimap show (\typeTables => (values typeTables.expressionTypes, describeCallResolutions typeTables))
+      (signaturesAndBodiesTables "fn f() { let p = Param(\"theta\"); }")
+      `shouldBe` Right
+        ( [LeafNeverType, unit, fnType EffectClassical [LeafStringLiteralType] param, param, LeafStringLiteralType]
+        , ["function Param, arguments [\"by value\"]"] )
 
   test "a string literal outside Param is unsupported" $
     signaturesAndBodiesOutcome "fn f() { let name = \"theta\"; }"
@@ -344,6 +379,16 @@ letBindingTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let s: [i32]; }"
       `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 17))
 
+  test "a let without a type or an initializer that nothing types is rejected at its pattern" $
+    signaturesAndBodiesOutcome "fn f() { let x; }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 14))
+
+  -- Waits for step 8 (assignment).
+  -- test "a let without a type or an initializer is typed by a later assignment" $
+  --   bimap show (localBindingTypes "x")
+  --     (signaturesAndBodiesTables "fn f() { let x; x = 5u8; }")
+  --     `shouldBe` Right [u8]
+
 -- Type comparisons: function effects and capabilities, borrow kinds, and branch joins
 typeComparisonTests : List TestResult
 typeComparisonTests = Test.do
@@ -520,6 +565,16 @@ operatorTests = Test.do
     signaturesAndBodiesOutcome "fn f(a: bit, b: bit) { let c = a && b; }"
       `shouldBe` rejectedWith (InvalidBinaryOperands "&&" bit bit (spanAt 1 32))
 
+  test "a diverging right operand of a logical operator is accepted" $
+    signaturesAndBodiesOutcome "fn f(c: bool) -> bool { c || return false }" `shouldBe` accepted
+
+  test "a diverging left operand of a logical operator is accepted" $
+    signaturesAndBodiesOutcome "fn f(c: bool) -> bool { (return true) && c }" `shouldBe` accepted
+
+  test "a logical operator with a diverging operand is still bool" $
+    signaturesAndBodiesOutcome "fn f(c: bool) { let x: i32 = c || return; }"
+      `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 30))
+
   test "comparison operands must have one type" $
     signaturesAndBodiesOutcome "fn f(a: i32, b: i64) -> bool { a < b }"
       `shouldBe` rejectedWith (InvalidBinaryOperands "<" i32 i64 (spanAt 1 32))
@@ -670,6 +725,17 @@ castTests = Test.do
     signaturesAndBodiesOutcome "fn f(a: [i32; 2]) { let b = a as [i32; 2]; }"
       `shouldBe` rejectedWith (InvalidCast (array i32 2) (array i32 2) (spanAt 1 29))
 
+  test "a diverging value casts to a classical primitive type" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let x = (return 1) as i32; let b = (return 2) as bool; }"
+      `shouldBe` accepted
+
+  test "a diverging value casts to a qubit" $
+    signaturesAndBodiesOutcome "fn f(q: qbit) -> qbit { (return q) as qbit }" `shouldBe` accepted
+
+  test "a diverging value does not cast to a non-primitive type" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let t = (return 1) as [i32; 2]; }"
+      `shouldBe` rejectedWith (InvalidCast LeafNeverType (array i32 2) (spanAt 1 25))
+
   test "an affine qualifier in a cast target is unsupported in stage 1" $
     signaturesAndBodiesOutcome "fn f(q: qbit) { let r = q as affine qbit; }"
       `shouldBe` rejectedWith (UnsupportedFeature "affine" (spanAt 1 30))
@@ -738,14 +804,16 @@ tupleTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let x = 5; let y = x.0; }"
       `shouldBe` rejectedWith (NotIndexable i32 (spanAt 1 29))
 
-  -- Waits for step 7 (tuple patterns).
-  -- test "a tuple pattern splits a tuple" $
-  --   signaturesAndBodiesOutcome "fn f() { let (a, b, c) = (1, 2, 3); let (x, _, z) = (1, 2, 3); }" `shouldBe` accepted
+  test "a tuple index on a value whose type nothing fixes is reported where it was created" $
+    signaturesAndBodiesOutcome "fn f(i: usize) { let e = []; let x = e[i]; let y = x.0; }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 22))
 
-  -- Waits for step 7 (tuple patterns).
-  -- test "a tuple pattern must have the tuple's arity" $
-  --   signaturesAndBodiesOutcome "fn f() { let (a, b) = (1, 2, 3); }"
-  --     `shouldBe` rejectedWith (WrongPatternArity 3 2 (spanAt 1 14))
+  test "a tuple pattern splits a tuple" $
+    signaturesAndBodiesOutcome "fn f() { let (a, b, c) = (1, 2, 3); let (x, _, z) = (1, 2, 3); }" `shouldBe` accepted
+
+  test "a tuple pattern must have the tuple's arity" $
+    signaturesAndBodiesOutcome "fn f() { let (a, b) = (1, 2, 3); }"
+      `shouldBe` rejectedWith (WrongPatternArity 3 2 (spanAt 1 14))
 
 -- Arrays, repetition and indexing
 arrayTests : List TestResult
@@ -809,6 +877,32 @@ arrayTests = Test.do
   test "an expected element type solves a repeated empty array" $
     signaturesAndBodiesOutcome "fn f() { let a: [[i32; 0]; 2] = [[]; 2]; }" `shouldBe` accepted
 
+  test "a qubit cannot be copied into a repeat expression" $
+    signaturesAndBodiesOutcome "fn f(q: qbit) -> [qbit; 3] { [q; 3] }"
+      `shouldBe` rejectedWith (RepeatedElementNotCopyable linearQbit (spanAt 1 31))
+
+  test "a qubit cannot be copied into a repeat expression without an expected type" $
+    signaturesAndBodiesOutcome "fn f(q: qbit) { let a = [q; 3]; }"
+      `shouldBe` rejectedWith (RepeatedElementNotCopyable linearQbit (spanAt 1 26))
+
+  test "a repeated element holding a qubit cannot be copied" $
+    signaturesAndBodiesOutcome "fn f(q: qbit) -> [(qbit, i32); 2] { [(q, 1); 2] }"
+      `shouldBe` rejectedWith (RepeatedElementNotCopyable (tuple [linearQbit, i32]) (spanAt 1 38))
+
+  test "a qubit may fill a single repeated element" $
+    signaturesAndBodiesOutcome "fn f(q: qbit) -> [qbit; 1] { [q; 1] }" `shouldBe` accepted
+
+  test "a repeated element that a later use makes a qubit cannot be copied" $
+    signaturesAndBodiesOutcome "fn f(i: usize) { let e = []; let a = [e[i]; 3]; let b: [qbit; 0] = e; }"
+      `shouldBe` rejectedWith (RepeatedElementNotCopyable linearQbit (spanAt 1 39))
+
+  test "a repeated element that a later use makes classical can be copied" $
+    signaturesAndBodiesOutcome "fn f(i: usize) { let e = []; let a = [e[i]; 3]; let b: [i32; 0] = e; }" `shouldBe` accepted
+
+  test "a repeated element holding a qubit is rejected once its other types are known" $
+    signaturesAndBodiesOutcome "fn f(q: qbit, i: usize) { let e = []; let a = [(e[i], q); 3]; let b: [i32; 0] = e; }"
+      `shouldBe` rejectedWith (RepeatedElementNotCopyable (tuple [i32, linearQbit]) (spanAt 1 48))
+
   -- Waits for step 10 (constants and casts in repeat counts).
   -- test "a constant may be a repeat count" $
   --   signaturesAndBodiesOutcome "const N: u32 = 3; fn f() { let a: [i32; 3] = [0; N as usize]; }" `shouldBe` accepted
@@ -842,6 +936,16 @@ arrayTests = Test.do
 
   test "of two unconstrained empty arrays the first is reported" $
     signaturesAndBodiesOutcome "fn f() { let a = []; let b = []; }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 14))
+
+  test "two unconstrained empty arrays merged in either order are reported at the first" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let a = []; let b = []; let c = [a, b]; }"
+      , "fn f() { let a = []; let b = []; let c = [b, a]; }" ]
+      `shouldBe` [rejectedWith (CannotInferType (spanAt 1 14)), rejectedWith (CannotInferType (spanAt 1 14))]
+
+  test "of several unconstrained groups the one holding the first empty array is reported" $
+    signaturesAndBodiesOutcome "fn f() { let a = []; let b = []; let c = []; let d = [c, a]; }"
       `shouldBe` rejectedWith (CannotInferType (spanAt 1 14))
 
   test "an expected array type reaches each element literal" $
@@ -885,7 +989,7 @@ arrayTests = Test.do
   test "an array index has type usize" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 3], i: usize) -> i32 { a[i] }" `shouldBe` accepted
 
-  -- Waits for steps 7 and 8 (for and compound assignment).
+  -- Waits for step 8 (compound assignment).
   -- test "an index position fixes a loop variable to usize" $
   --   signaturesAndBodiesOutcome "fn f(a: [i32; 4]) -> i32 { let mut s = 0; for i in 0..4 { s += a[i]; } s }"
   --     `shouldBe` accepted
@@ -905,6 +1009,14 @@ arrayTests = Test.do
   test "only arrays and slices can be indexed" $
     signaturesAndBodiesOutcome "fn f(x: i32) -> i32 { x[0] }"
       `shouldBe` rejectedWith (NotIndexable i32 (spanAt 1 23))
+
+  test "an index on an unconstrained integer is rejected with its default type" $
+    signaturesAndBodiesOutcome "fn f() { let x = 5; let y = x[0]; }"
+      `shouldBe` rejectedWith (NotIndexable i32 (spanAt 1 29))
+
+  test "an index on a value whose type nothing fixes is reported where it was created" $
+    signaturesAndBodiesOutcome "fn f(i: usize) { let e = []; let x = e[i]; let y = x[0]; }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 22))
 
   test "an array reference can be indexed" $
     signaturesAndBodiesOutcome "fn f(a: &[i32; 3]) -> i32 { a[0] }" `shouldBe` accepted
@@ -959,7 +1071,54 @@ sliceTests = Test.do
 
   test "a local cannot hold a slice inside a tuple" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 3]) { let t = (a[0..1], 1); }"
+      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 30))
+
+  test "a statement cannot discard a slice by value" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 5]) { a[1..3]; }"
+      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 21))
+
+  test "a temporary tuple cannot hold a slice" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 5]) -> i32 { (a[1..3], 1).1 }"
       `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 29))
+
+  test "an array cannot hold a slice" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 5]) -> i32 { [a[1..3]][0][0] }"
+      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 29))
+
+  test "a repeated element cannot be a slice" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 5]) -> i32 { [a[1..3]; 2][0][0] }"
+      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 29))
+
+  test "a range start cannot be a slice" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 5]) { let r = a[0..1]..a[1..2]; }"
+      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 29))
+
+  test "a range end cannot be a slice" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 5]) { let r = ..a[1..2]; }"
+      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 31))
+
+  test "a range end cannot make an open start's type a slice" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 5], i: usize) { let e = []; let r = e[i]..a[1..2]; }"
+      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 57))
+
+  test "an element of a slice is an ordinary value" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 5]) { a[1..3][0]; let t = (a[0], a[1..3][0]); }" `shouldBe` accepted
+
+  test "an if branch cannot produce a slice by value" $
+    signaturesAndBodiesOutcome "fn f(c: bool, a: [i32; 5]) -> i32 { (if c { a[0..2] } else { a[1..3] })[0] }"
+      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 45))
+
+  test "a block cannot produce a slice by value" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 5]) -> i32 { ({ a[0..2] })[0] }"
+      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 31))
+
+  test "a loop cannot break with a slice by value" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 5]) -> i32 { (loop { break a[0..2]; })[0] }"
+      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 42))
+
+  test "branches and breaks may produce slice elements" $
+    signaturesAndBodiesOutcome "fn f(c: bool, a: [i32; 5]) -> i32 { let x = if c { a[0..2][0] } else { a[1] }; loop { break a[0..2][1] + x; } }"
+      `shouldBe` accepted
 
   test "a literal slice end past the array's length is rejected" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 5]) -> i32 { a[2..6][0] }"
@@ -975,14 +1134,17 @@ sliceTests = Test.do
 
   test "a literal slice range running backwards is rejected" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 5]) -> i32 { a[3..1][0] }"
-      `shouldBe` rejectedWith (ReversedRange 3 1 (spanAt 1 30))
+      `shouldBe` rejectedWith (BackwardsRange 3 RangeExclusive 1 (spanAt 1 30))
 
   test "an inclusive slice range ending just before its start is empty" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 5]) -> i32 { a[3..=2][0] }" `shouldBe` accepted
 
   test "an inclusive slice range ending further before its start runs backwards" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 5]) -> i32 { a[3..=1][0] }"
-      `shouldBe` rejectedWith (ReversedRange 3 1 (spanAt 1 30))
+      `shouldBe` rejectedWith (BackwardsRange 3 RangeInclusive 1 (spanAt 1 30))
+
+  test "literal slice bounds may reach the array's length" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 3]) -> i32 { a[3..][0] + a[0..3][0] + a[..=2][0] }" `shouldBe` accepted
 
   test "slice indexes are checked at run time" $
     signaturesAndBodiesOutcome "fn f(s: &[i32]) -> i32 { s[7] + s[1..9][0] }" `shouldBe` accepted
@@ -1000,7 +1162,7 @@ sliceTests = Test.do
   -- Waits for step 8 (references).
   -- test "a slice range must not run backwards" $
   --   signaturesAndBodiesOutcome "fn f(a: [i32; 5]) { let s = &a[3..1]; }"
-  --     `shouldBe` rejectedWith (ReversedRange 3 1 (spanAt 1 32))
+  --     `shouldBe` rejectedWith (BackwardsRange 3 RangeExclusive 1 (spanAt 1 32))
 
   -- Waits for steps 8, 9 and 11 (references, calls and qalloc).
   -- test "a qubit slice lends its qubits in place" $
@@ -1268,35 +1430,105 @@ loopTests = Test.do
   test "continue never produces a value" $
     signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { loop { if c { continue; } else { break 1; } } }" `shouldBe` accepted
 
-  -- Waits for step 7 (for).
-  -- test "a for loop cannot break with a value" $
-  --   signaturesAndBodiesOutcome "fn f() { for i in 0..3 { break 1; } }"
-  --     `shouldBe` rejectedWith (BreakValueInUnitLoop (spanAt 1 26))
+  test "a for loop cannot break with a value" $
+    signaturesAndBodiesOutcome "fn f() { for i in 0..3 { break 1; } }"
+      `shouldBe` rejectedWith (BreakValueInUnitLoop (spanAt 1 26))
 
 -- for loops (spec §32)
 forLoopTests : List TestResult
 forLoopTests = Test.do
-  test "a for loop over a range binds integers" $
-    signaturesAndBodiesOutcome "fn f() -> u32 { let mut s: u32 = 0; for i in 1..6 { s += i; } s }" `shouldBe` accepted
+  -- Waits for step 8 (assignment).
+  -- test "a for loop over a range binds integers" $
+  --   signaturesAndBodiesOutcome "fn f() -> u32 { let mut s: u32 = 0; for i in 1..6 { s += i; } s }" `shouldBe` accepted
 
-  test "a for loop over a reversed range binds integers" $
-    signaturesAndBodiesOutcome "fn f() -> u32 { let mut s: u32 = 0; for i in rev(1..6) { s += i; } s }"
-      `shouldBe` accepted
+  -- Waits for step 11 (rev).
+  -- test "a for loop over a reversed range binds integers" $
+  --   signaturesAndBodiesOutcome "fn f() -> u32 { let mut s: u32 = 0; for i in rev(1..6) { s += i; } s }"
+  --     `shouldBe` accepted
 
-  test "a for loop over an owned array binds its elements" $
-    signaturesAndBodiesOutcome "fn f() -> i32 { let a = [1, 2, 3]; let mut s = 0; for x in a { s += x; } s }"
-      `shouldBe` accepted
+  -- Waits for step 8 (assignment).
+  -- test "a for loop over an owned array binds its elements" $
+  --   signaturesAndBodiesOutcome "fn f() -> i32 { let a = [1, 2, 3]; let mut s = 0; for x in a { s += x; } s }"
+  --     `shouldBe` accepted
 
-  test "a for loop over a borrowed array binds element references" $
-    signaturesAndBodiesOutcome "fn f() -> i32 { let a = [1, 2, 3]; let mut s = 0; for x in &a { s += x; } s }"
-      `shouldBe` accepted
+  -- Waits for step 8 (references).
+  -- test "a for loop over a borrowed array binds element references" $
+  --   signaturesAndBodiesOutcome "fn f() -> i32 { let a = [1, 2, 3]; let mut s = 0; for x in &a { s += x; } s }"
+  --     `shouldBe` accepted
 
-  test "a for loop over borrowed qubits binds qubit references" $
-    signaturesAndBodiesOutcome "fn f() { let qs = qalloc(4); for q in &qs { H(q); } discard(qs); }" `shouldBe` accepted
+  -- Waits for step 11 (qalloc).
+  -- test "a for loop over borrowed qubits binds qubit references" $
+  --   signaturesAndBodiesOutcome "fn f() { let qs = qalloc(4); for q in &qs { H(q); } discard(qs); }" `shouldBe` accepted
 
-  test "a constant loop bound written in parentheses before a block" $
-    signaturesAndBodiesOutcome "const N: u32 = 3; fn f() -> u32 { let mut s: u32 = 0; for i in 0..(N) { s += i; } s }"
-      `shouldBe` accepted
+  -- Waits for step 8 (assignment).
+  -- test "a constant loop bound written in parentheses before a block" $
+  --   signaturesAndBodiesOutcome "const N: u32 = 3; fn f() -> u32 { let mut s: u32 = 0; for i in 0..(N) { s += i; } s }"
+  --     `shouldBe` accepted
+
+  test "a for binder over a range takes the range's element type" $
+    bimap show (\typeTables => (localBindingTypes "i" typeTables, localBindingTypes "j" typeTables))
+      (signaturesAndBodiesTables "fn f(n: u8) { for i in 0..n { } for j in 0.. { break; } }")
+      `shouldBe` Right ([u8], [i32])
+
+  test "a for binder over an owned array takes the element type" $
+    bimap show (\typeTables => (localBindingTypes "q" typeTables, localBindingStorageDescriptions "q" typeTables))
+      (signaturesAndBodiesTables "fn f(qs: [qbit; 2]) { for q in qs { } }")
+      `shouldBe` Right ([linearQbit], ["qubit storage without automatic cleanup"])
+
+  test "a use of the binder fixes the element type of an empty array" $
+    bimap show (localBindingTypes "x")
+      (signaturesAndBodiesTables "fn f() { for x in [] { let y: u8 = x; } }")
+      `shouldBe` Right [u8]
+
+  test "an empty array that nothing types is reported at the array" $
+    signaturesAndBodiesOutcome "fn f() { for x in [] { } }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 19))
+
+  test "a full range cannot be iterated" $
+    signaturesAndBodiesOutcome "fn f() { for i in .. { } }"
+      `shouldBe` rejectedWith (MissingRangeEndpoint "for" (spanAt 1 19))
+
+  test "a break inside a for loop leaves only the for loop" $
+    signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { loop { for i in 0..3 { break; } break 4; } }" `shouldBe` accepted
+
+  test "a for binder fixes the type of the range it iterates" $
+    signaturesAndBodiesOutcome "fn f() { for i in 0..300 { let x: u8 = i; } }"
+      `shouldBe` rejectedWith (IntegerLiteralOutOfRange 300 u8 (spanAt 1 22))
+
+  test "a range of floats cannot be iterated" $
+    signaturesAndBodiesOutcome "fn f() { for x in 0.5..2.5 { } }"
+      `shouldBe` rejectedWith (NotIterable (LeafRangeType (BoundedRange RangeExclusive) f64) (spanAt 1 19))
+
+  test "a range of bools cannot be iterated" $
+    signaturesAndBodiesOutcome "fn f(a: bool, b: bool) { for x in a..=b { } }"
+      `shouldBe` rejectedWith (NotIterable (LeafRangeType (BoundedRange RangeInclusive) bool) (spanAt 1 35))
+
+  test "an unsuffixed integer range that later becomes a bit range cannot be iterated" $
+    signaturesAndBodiesOutcome "fn f() { for i in 0..2 { let b: bit = i; } }"
+      `shouldBe` rejectedWith (NotIterable (LeafRangeType (BoundedRange RangeExclusive) bit) (spanAt 1 19))
+
+  test "an iterable whose type nothing fixes is reported where it was created" $
+    signaturesAndBodiesOutcome "fn f(k: usize) { let e = []; for x in e[k] { } }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 22))
+
+  test "an unsized iterable is rejected" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 4]) { for x in a[0..2] { } }"
+      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 30))
+
+  test "a for body must be unit" $
+    signaturesAndBodiesOutcome "fn f() { for i in 0..3 { 5 } }"
+      `shouldBe` rejectedWith (TypeMismatch unit i32 (spanAt 1 26))
+
+  test "a for loop has unit type" $
+    signaturesAndBodiesOutcome "fn f() { let x = for i in 0..3 { }; let y: i32 = x; }"
+      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 50))
+
+  test "a for loop does not diverge even when its body returns" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { for i in 0..3 { return 1; }; }"
+      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 15))
+
+  test "a for loop over a diverging iterable diverges" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { for i in return 1 { }; }" `shouldBe` accepted
 
   test "a range stored in a local can be iterated" $
     signaturesAndBodiesOutcome "fn f() { let r = 0..3; for i in r { } }" `shouldBe` accepted
@@ -1312,17 +1544,20 @@ forLoopTests = Test.do
   test "an open-ended range can drive a for loop" $
     signaturesAndBodiesOutcome "fn f() { let r = 0..; for i in r { if i == 3 { break; } } }" `shouldBe` accepted
 
-  test "a for loop over a slice reference binds element references" $
-    signaturesAndBodiesOutcome "fn f(xs: &[i32]) -> i32 { let mut s = 0; for x in xs { s += x; } s }"
-      `shouldBe` accepted
+  -- Waits for step 8 (references).
+  -- test "a for loop over a slice reference binds element references" $
+  --   signaturesAndBodiesOutcome "fn f(xs: &[i32]) -> i32 { let mut s = 0; for x in xs { s += x; } s }"
+  --     `shouldBe` accepted
 
-  test "a for loop over a mutable array reference binds mutable element references" $
-    signaturesAndBodiesOutcome "fn f() { let mut a = [1, 2]; for x in &mut a { let r: &mut i32 = x; } }"
-      `shouldBe` accepted
+  -- Waits for step 8 (references).
+  -- test "a for loop over a mutable array reference binds mutable element references" $
+  --   signaturesAndBodiesOutcome "fn f() { let mut a = [1, 2]; for x in &mut a { let r: &mut i32 = x; } }"
+  --     `shouldBe` accepted
 
-  test "a for loop over a shared array reference does not bind mutable references" $
-    signaturesAndBodiesOutcome "fn f() { let a = [1, 2]; for x in &a { let r: &mut i32 = x; } }"
-      `shouldBe` rejectedWith (TypeMismatch (refMut i32) (ref i32) (spanAt 1 58))
+  -- Waits for step 8 (references).
+  -- test "a for loop over a shared array reference does not bind mutable references" $
+  --   signaturesAndBodiesOutcome "fn f() { let a = [1, 2]; for x in &a { let r: &mut i32 = x; } }"
+  --     `shouldBe` rejectedWith (TypeMismatch (refMut i32) (ref i32) (spanAt 1 58))
 
   test "a unit constant-named for variable is an irrefutable pattern" $
     signaturesAndBodiesOutcome "const UNIT: () = (); fn f() { for UNIT in [(), ()] { } }" `shouldBe` accepted
@@ -1387,6 +1622,17 @@ rangeTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let x = 0..2; let y: i32 = x; }"
       `shouldBe` rejectedWith (TypeMismatch i32 (LeafRangeType (BoundedRange RangeExclusive) i32) (spanAt 1 37))
 
+  test "a range whose start is ! takes the end's type" $
+    bimap show (localBindingTypes "r") (signaturesAndBodiesTables "fn f() -> i32 { let r = (return 1)..5u8; }")
+      `shouldBe` Right [LeafRangeType (BoundedRange RangeExclusive) u8]
+
+  test "a range end of type ! fits the start's type" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let r = 0..(return 1); }" `shouldBe` accepted
+
+  test "a range whose start is ! still cannot hold a slice" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 5]) -> i32 { let r = (return 1)..a[1..2]; }"
+      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 48))
+
   -- Waits for step 11 (rev).
   -- test "rev reverses a range with both endpoints" $
   --   signaturesAndBodiesOutcome "fn f(n: u32) { let r = rev(0..n); }" `shouldBe` accepted
@@ -1437,6 +1683,10 @@ blockTests = Test.do
     signaturesAndBodiesOutcome "fn f() -> i32 { return true; }"
       `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 24))
 
+  test "a return without a value returns unit" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { return; }"
+      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 17))
+
   test "a body without a result value returns unit" $
     signaturesAndBodiesOutcome "fn f() -> i32 { }"
       `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 15))
@@ -1483,8 +1733,19 @@ blockTests = Test.do
       `shouldBe` rejectedWith (TypeMismatch unit bool (spanAt 1 17))
 
   test "a while loop does not diverge even when its body returns" $
-    signaturesAndBodiesOutcome "fn f() -> i32 { while true { return 1; } }"
-      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 17))
+    signaturesAndBodiesOutcome "fn f() -> i32 { while true { return 1; }; }"
+      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 15))
+
+  test "a diverging right operand of && does not make the path diverge" $
+    signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { let x = c && { return 1; true }; }"
+      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 22))
+
+  test "a diverging right operand of || does not make the path diverge" $
+    signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { let x = c || { return 1; true }; }"
+      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 22))
+
+  test "a diverging left operand of && makes the path diverge" $
+    signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { let x = { return 1; true } && c; }" `shouldBe` accepted
 
 -- Bindings and patterns
 patternTests : List TestResult
@@ -1507,7 +1768,9 @@ patternTests = Test.do
     signaturesAndBodiesOutcome "const UNIT: () = (); fn f() { let UNIT = (); }" `shouldBe` accepted
 
   test "a constant-name pattern does not introduce a local" $
-    signaturesAndBodiesOutcome "const UNIT: () = (); fn f() -> () { let UNIT = (); UNIT }" `shouldBe` accepted
+    bimap show (localBindingTypes "UNIT")
+      (signaturesAndBodiesTables "const UNIT: () = (); fn f() -> () { let UNIT = (); UNIT }")
+      `shouldBe` Right []
 
   test "a let naming a non-unit constant is a refutable pattern" $
     signaturesAndBodiesOutcome "const ZERO: i32 = 0; fn f() { let ZERO = 0; }"
@@ -1517,12 +1780,101 @@ patternTests = Test.do
     signaturesAndBodiesOutcome "const ONE: i32 = 1; fn f() { let (a, ONE) = (2, 1); }"
       `shouldBe` rejectedWith (RefutableBindingPattern (spanAt 1 38))
 
+  test "a constant name inside an array pattern is refutable" $
+    signaturesAndBodiesOutcome "const ONE: i32 = 1; fn f() { let [a, ONE] = [2, 1]; }"
+      `shouldBe` rejectedWith (RefutableBindingPattern (spanAt 1 38))
+
+  test "a constant pattern must have the type of the value it matches" $
+    signaturesAndBodiesOutcome "const UNIT: () = (); fn f() { let UNIT = 5; }"
+      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 35))
+
+  test "a diverging value matches a unit constant pattern" $
+    signaturesAndBodiesOutcome "const UNIT: () = (); fn f() -> i32 { let UNIT = return 1; }" `shouldBe` accepted
+
   test "a unit pattern must match a unit value" $
     signaturesAndBodiesOutcome "fn f() { let () = 5; }"
       `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 14))
 
+  test "a unit pattern may be nested in a tuple pattern" $
+    signaturesAndBodiesOutcome "fn f() { let ((), x) = ((), 5); }" `shouldBe` accepted
+
+  test "a nested unit pattern must match a unit component" $
+    signaturesAndBodiesOutcome "fn f() { let ((), x) = (5, 5); }"
+      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 15))
+
+  test "an empty array pattern leaves the element type open" $
+    signaturesAndBodiesOutcome "fn f() { let [] = []; }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 14))
+
+  test "an empty array pattern matches an annotated empty array" $
+    signaturesAndBodiesOutcome "fn f() { let []: [i32; 0] = []; }" `shouldBe` accepted
+
   test "nested tuple and array patterns split their components" $
     signaturesAndBodiesOutcome "fn f() -> i32 { let (a, [b, c]) = (1, [2, 3]); a + b + c }" `shouldBe` accepted
+
+  test "each binder of a nested pattern gets its component's type" $
+    bimap show (\typeTables => (localBindingTypes "a" typeTables, localBindingTypes "c" typeTables))
+      (signaturesAndBodiesTables "fn f() { let (a, [b, c]): (bool, [u8; 2]) = (true, [1, 2]); }")
+      `shouldBe` Right ([bool], [u8])
+
+  test "each pattern node records the type of the part it matches" $
+    bimap show (\typeTables => values typeTables.patternTypes)
+      (signaturesAndBodiesTables "fn f() { let (a, [_, c], ()) = (true, [1u8, 2], ()); }")
+      `shouldBe` Right [tuple [bool, array u8 2, unit], bool, array u8 2, u8, u8, unit]
+
+  test "a later use of a binder fixes the literal it was split from" $
+    bimap show (\typeTables => (localBindingTypes "a" typeTables, localBindingTypes "b" typeTables))
+      (signaturesAndBodiesTables "fn f() { let (a, b) = (1, 2); let c: u8 = a; }")
+      `shouldBe` Right ([u8], [i32])
+
+  test "a nested pattern must have its component's arity" $
+    signaturesAndBodiesOutcome "fn f() { let ((a, b), c) = ((1, 2, 3), 4); }"
+      `shouldBe` rejectedWith (WrongPatternArity 3 2 (spanAt 1 15))
+
+  test "a tuple pattern cannot split a value that is not a tuple" $
+    signaturesAndBodiesOutcome "fn f() { let (a, b) = 5; }"
+      `shouldBe` rejectedWith (PatternShapeMismatch "tuple" i32 (spanAt 1 14))
+
+  test "a tuple pattern cannot split an array" $
+    signaturesAndBodiesOutcome "fn f() { let (a, b) = [1.5, 2.5]; }"
+      `shouldBe` rejectedWith (PatternShapeMismatch "tuple" (array f64 2) (spanAt 1 14))
+
+  test "an array pattern cannot split a tuple" $
+    signaturesAndBodiesOutcome "fn f() { let [a, b] = (true, false); }"
+      `shouldBe` rejectedWith (PatternShapeMismatch "array" (tuple [bool, bool]) (spanAt 1 14))
+
+  test "a nested pattern must have its component's shape" $
+    signaturesAndBodiesOutcome "fn f() { let (a, [b, c]) = (1, 2); }"
+      `shouldBe` rejectedWith (PatternShapeMismatch "array" i32 (spanAt 1 18))
+
+  test "a value of the wrong shape with a still open part cannot be shown" $
+    signaturesAndBodiesOutcome "fn f() { let (a, b) = []; }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 14))
+
+  test "an array pattern splits an array of qubits" $
+    signaturesAndBodiesOutcome "fn f(qs: [qbit; 2]) -> (qbit, qbit) { let [q0, q1] = qs; (q0, q1) }" `shouldBe` accepted
+
+  test "a value of still open type takes the pattern's shape" $
+    signaturesAndBodiesOutcome "fn f(i: usize) -> u8 { let e = []; let [a, b] = e[i]; a }" `shouldBe` accepted
+
+  test "a value of still open type takes a tuple pattern's shape" $
+    signaturesAndBodiesOutcome "fn f(i: usize) -> (u8, bool) { let e = []; let (a, b) = e[i]; (a, b) }" `shouldBe` accepted
+
+  test "the shape a pattern gives an open value sticks to it" $
+    signaturesAndBodiesOutcome "fn f(i: usize) { let e = []; let [a, b] = e[i]; let x: [bool; 3] = e[i]; }"
+      `shouldBe` rejectedWith (TypeMismatch (array bool 3) (array bool 2) (spanAt 1 68))
+
+  test "pattern parts that nothing fixes are reported at the let pattern" $
+    signaturesAndBodiesOutcome "fn f(i: usize) { let e = []; let (a, b) = e[i]; }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 34))
+
+  test "a diverging value matches tuple, array and unit patterns" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let (a, [b, c], ()) = return 1; }" `shouldBe` accepted
+
+  test "the parts of a diverging value are diverging too" $
+    bimap show (\typeTables => (localBindingTypes "a" typeTables, localBindingTypes "b" typeTables))
+      (signaturesAndBodiesTables "fn f() -> i32 { let (a, b) = return 1; }")
+      `shouldBe` Right ([LeafNeverType], [LeafNeverType])
 
 -- Constant initializers
 constantInitializerTests : List TestResult
@@ -2059,9 +2411,17 @@ effectOrderTests = Test.do
 -- frontend fixture failures still propagate from signaturesAndBodiesOutcome.
 inferenceOccursCheckTests : List TestResult
 inferenceOccursCheckTests = Test.do
-  test "an inferred array element type cannot contain itself" $
-    rejected (signaturesAndBodiesOutcome "fn f() { let mut x = []; x = [x; 0]; }")
-      `shouldBe` True
+  -- Waits for step 8 (assignment).
+  -- test "an inferred array element type cannot contain itself" $
+  --   rejected (signaturesAndBodiesOutcome "fn f() { let mut x = []; x = [x; 0]; }")
+  --     `shouldBe` True
+
+  -- `e[i]` has e's open element type, and `e` has the type [that element; 0], so the
+  -- element type would contain itself. The occurs check reports it where the two
+  -- element types meet, at the second element, not at a let as writeback would.
+  test "an array element type cannot contain itself" $
+    signaturesAndBodiesOutcome "fn f(i: usize) { let e = []; let x = [e[i], e]; }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 45))
 
 -- Function components are invariant even where an ordinary call or return
 -- permits a coercion (spec §9, §51, §53).
@@ -2162,9 +2522,10 @@ invalidIterationOperandTests = Test.do
     signaturesAndBodiesOutcome "fn f() { for i in 5 { } }"
       `shouldBe` rejectedWith (NotIterable i32 (spanAt 1 19))
 
-  test "rev requires a range operand" $
-    rejected (signaturesAndBodiesOutcome "fn f() { let r = rev(5); }")
-      `shouldBe` True
+  -- Waits for step 11 (rev).
+  -- test "rev requires a range operand" $
+  --   rejected (signaturesAndBodiesOutcome "fn f() { let r = rev(5); }")
+  --     `shouldBe` True
 
 -- The fixed 64-bit target still gives usize its own type and inference rules.
 usizeTests : List TestResult
@@ -2275,15 +2636,17 @@ runBodyCheckTests =
     , rangeTests
     , sliceTests
     , storedRangeIndexTests
+    , patternTests
+    , forLoopTests
+    , invalidIterationOperandTests
+    , constantInitializerTests
+    , inferenceOccursCheckTests
     -- The groups below wait for steps 6 to 11; restore them as those steps land.
     -- , compoundAssignmentTests
     -- , referenceTests
     -- , memberTests
     -- , callTests
     -- , functionValueTests
-    -- , forLoopTests
-    -- , patternTests
-    -- , constantInitializerTests
     -- , qubitAllocationTests
     -- , gateTests
     -- , builtinTests
@@ -2294,9 +2657,7 @@ runBodyCheckTests =
     -- , coercionBoundaryTests
     -- , mathPreludeTests
     -- , effectOrderTests
-    -- , inferenceOccursCheckTests
     -- , callableComponentTests
     -- , aliasedAngleTests
-    -- , invalidIterationOperandTests
     -- , usizeTests
     ]

@@ -1,6 +1,7 @@
 module Compiler.Frontend.TypeChecker.Phases.BodyCheck
 
 import Compiler.Helper
+import Data.List
 import Data.List1
 import Data.Maybe
 import Data.SortedMap
@@ -620,15 +621,23 @@ typeBitwiseOperation bitwiseOperator operationSpan leftType rightType = do
     _ => reportInvalidBinaryOperands bitwiseOperator operationSpan leftType rightType
 
 ||| `a && b` and `a || b` need two `bool` operands and are `bool`; `bit` is not accepted.
+||| As in Rust, an operand of type `!` is accepted: it never produces a value, so it fits
+||| `bool`, as in `c || return false`.
 typeLogicalOperation : BinaryOperator -> (operationSpan : SourceSpan) -> (leftType : TcType) -> (rightType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
 typeLogicalOperation logicalOperator operationSpan leftType rightType = do
   checkOperandTypeCanBeInferred leftType
   checkOperandTypeCanBeInferred rightType
   resolvedLeftType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences leftType)
   resolvedRightType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences rightType)
-  case (resolvedLeftType, resolvedRightType) of
-    (TcPrimitiveType TypPrimBool, TcPrimitiveType TypPrimBool) => pure (TcPrimitiveType TypPrimBool)
-    _ => reportInvalidBinaryOperands logicalOperator operationSpan leftType rightType
+  let isBoolOrNever : TcType -> Bool
+      isBoolOrNever resolvedOperandType =
+        case resolvedOperandType of
+          TcPrimitiveType TypPrimBool => True
+          TcNeverType => True
+          _ => False
+  if isBoolOrNever resolvedLeftType && isBoolOrNever resolvedRightType
+    then pure (TcPrimitiveType TypPrimBool)
+    else reportInvalidBinaryOperands logicalOperator operationSpan leftType rightType
 
 ||| `==`, `!=`, `<`, `<=`, `>` and `>=` need operands of one type and are `bool`. Integers,
 ||| floats, angles, `bool` and `bit` compare with all six; `param`, owned qubits, unit,
@@ -715,7 +724,8 @@ reportInvalidCast castSpan sourceType targetLeafType = do
 ||| accepted for every type of the {integer} domain. Every other accepted cast from an open
 ||| literal variable is a deferred type rule check, since the variable may still become a
 ||| type that does not cast to `T`: an {integer} source may become `bit`, and a {float}
-||| source an angle.
+||| source an angle. As in Rust, a source of type `!` never produces a value, so it casts
+||| to every primitive type, as in `(return 1) as i32`.
 typeCast : (castSpan : SourceSpan) -> (sourceType : TcType) -> (targetType : LeafType) -> StateT TypeCheckerState (Either CheckFailure) TcType
 typeCast castSpan sourceType targetLeafType = do
   checkOperandTypeCanBeInferred sourceType
@@ -748,6 +758,8 @@ typeCast castSpan sourceType targetLeafType = do
               pure (leafTypeToTcType targetLeafType)
             else reportInvalidCast castSpan sourceType targetLeafType
         _ => unreachable __FILE__ {function = "typeCast"} {reason = "type variable " ++ show rootId ++ " is not an open literal root after the operand check"}
+    (TcNeverType, LeafPrimitiveType _) => pure (leafTypeToTcType targetLeafType)
+    (TcNeverType, LeafQuantumQualifiedType _ (LeafPrimitiveType TypPrimQbit)) => pure (leafTypeToTcType targetLeafType)
     _ => reportInvalidCast castSpan sourceType targetLeafType
 
 --------------------------------------------------------------------------------
@@ -786,7 +798,7 @@ checkLiteralSliceRangeBounds arrayLength (MkAstNode rangeInfo _ (ExprRange maybe
   case (literalStartValue, literalEndValue) of
     (Just startValue, Just endValue) =>
       when (startValue > sliceEndOf endValue) $
-        liftTypeError (ReversedRange (cast startValue) (cast endValue) rangeInfo.span)
+        liftTypeError (BackwardsRange (cast startValue) rangeOperator (cast endValue) rangeInfo.span)
     _ => pure ()
   case (maybeEnd, literalEndValue) of
     (Just end, Just endValue) =>
@@ -836,19 +848,19 @@ typeIndexing indexingSpan indexedType index indexType = do
         _ => pure ()
       pure elementType
 
-||| The first slice type in a resolved type that is not behind a reference. A local of
-||| such a type would hold an unsized value, as `let s = a[1..3];` would.
-ownedSliceTypeIn : (resolvedType : TcType) -> Maybe TcType
-ownedSliceTypeIn resolvedType =
+||| Held by value means the resolved type is not behind a reference
+firstSliceTypeHeldByValue : (resolvedType : TcType) -> Maybe TcType
+firstSliceTypeHeldByValue resolvedType =
   case resolvedType of
     TcSliceType _ => Just resolvedType
     TcTupleType componentTypes => choiceMap recur (forget componentTypes)
     TcArrayType elementType _ => recur elementType
+    TcRangeType _ elementType => recur elementType
     TcQuantumQualifiedType _ qualifiedType => recur qualifiedType
     _ => Nothing
   where
     recur : TcType -> Maybe TcType
-    recur componentType = ownedSliceTypeIn (assert_smaller resolvedType componentType)
+    recur componentType = firstSliceTypeHeldByValue (assert_smaller resolvedType componentType)
 
 reportUnsizedValue : (valueSpan : SourceSpan) -> (resolvedSliceType : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
 reportUnsizedValue valueSpan resolvedSliceType = do
@@ -856,6 +868,53 @@ reportUnsizedValue valueSpan resolvedSliceType = do
   case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables resolvedSliceType of
     Just sliceLeafType => liftTypeError (UnsizedValue sliceLeafType valueSpan)
     Nothing => liftTypeError (CannotInferType valueSpan)
+
+||| A range index yields an unsized slice, which must be used through a reference. A value
+||| stored in a local, a tuple, an array or a range, discarded by `;`, produced by a block
+||| (so also by an `if` branch) or carried by a `break` out of a `loop` is held by value, so
+||| it may not be or hold such a slice.
+checkValueTypeHoldsNoSliceByValue : (valueSpan : SourceSpan) -> (valueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+checkValueTypeHoldsNoSliceByValue valueSpan valueType = do
+  resolvedValueType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences valueType)
+  case firstSliceTypeHeldByValue resolvedValueType of
+    Just sliceType => reportUnsizedValue valueSpan sliceType
+    Nothing => pure ()
+
+--------------------------------------------------------------------------------
+-- Pass B: repeat expressions
+--------------------------------------------------------------------------------
+
+||| Whether a resolved type holds an owned qubit, one that is not behind a reference.
+resolvedTypeHoldsOwnedQbit : (resolvedType : TcType) -> Bool
+resolvedTypeHoldsOwnedQbit resolvedType =
+  case resolvedType of
+    TcPrimitiveType TypPrimQbit => True
+    TcTupleType componentTypes => any recur (forget componentTypes)
+    TcArrayType elementType _ => recur elementType
+    TcSliceType elementType => recur elementType
+    TcRangeType _ elementType => recur elementType
+    TcQuantumQualifiedType _ qualifiedType => recur qualifiedType
+    _ => False
+  where
+    recur : TcType -> Bool
+    recur componentType = resolvedTypeHoldsOwnedQbit (assert_smaller resolvedType componentType)
+
+||| `[e; n]` copies the value of `e` into each of its `n` elements. As in Rust, where `e`
+||| must then be `Copy`, a value that cannot be copied may fill at most one element. A
+||| qubit cannot be copied, so with more than one element the element type may not hold an
+||| owned qubit. An element type that still holds an open general variable may yet become
+||| a qubit, so it is recorded and checked at writeback, once it is final.
+checkRepeatedElementTypeIsCopyable : (elementSpan : SourceSpan) -> (repeatCount : Nat) -> (elementType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+checkRepeatedElementTypeIsCopyable elementSpan repeatCount elementType =
+  when (repeatCount > 1) $ do
+    resolvedElementType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences elementType)
+    checkerState <- get
+    -- The conversion fails exactly when the type still holds an open general variable.
+    case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables resolvedElementType of
+      Just elementLeafType =>
+        when (resolvedTypeHoldsOwnedQbit resolvedElementType) $
+          liftTypeError (RepeatedElementNotCopyable elementLeafType elementSpan)
+      Nothing => recordDeferredTypeRuleCheck (DeferredRepeatedElementCheck elementSpan repeatCount elementType)
 
 --------------------------------------------------------------------------------
 -- Pass B: conditionals
@@ -905,6 +964,64 @@ elseBranchValueSpan elseBranch =
     ElseChainedIf chainedIf => chainedIf.astInfo.span
 
 --------------------------------------------------------------------------------
+-- Pass B: for loops
+--------------------------------------------------------------------------------
+
+reportNotIterable : (iterableSpan : SourceSpan) -> (iterableType : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
+reportNotIterable iterableSpan iterableType = do
+  resolvedIterableType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences iterableType)
+  checkerState <- get
+  case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables resolvedIterableType of
+    Just iterableLeafType => liftTypeError (NotIterable iterableLeafType iterableSpan)
+    Nothing => liftTypeError (CannotInferType iterableSpan)
+
+||| As in Rust, only a range of integers can be iterated: a range of floats, angles, `bool`
+||| or `bit` is NotIterable. An {integer} element may still become `bit`, so it is recorded
+||| and checked at writeback, once its type is final.
+checkForRangeElementType : (iterableSpan : SourceSpan) -> (rangeType : TcType) -> (elementType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+checkForRangeElementType iterableSpan rangeType elementType = do
+  resolvedElementType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences elementType)
+  case resolvedElementType of
+    TcPrimitiveType elementPrimitive =>
+      unless (isJust (integerBitWidth elementPrimitive)) $ reportNotIterable iterableSpan rangeType
+    TcNeverType => pure ()
+    TcVariable rootId => do
+      (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
+      case rootState of
+        OpenTypeVariable AnyTypeDomain _ => reportCouldNotInferOperandType rootId
+        OpenTypeVariable IntegerLiteralDomain _ =>
+          recordDeferredTypeRuleCheck (DeferredForRangeCheck iterableSpan rangeType elementType)
+        OpenTypeVariable FloatLiteralDomain _ => reportNotIterable iterableSpan rangeType
+        _ => unreachable __FILE__ {function = "checkForRangeElementType"} {reason = "type variable " ++ show rootId ++ " is not an open root after resolution"}
+    _ => reportNotIterable iterableSpan rangeType
+
+||| The type a `for` binder takes from the value it iterates. A range with a start gives its
+||| integer elements, and an owned array its elements, which the loop takes over. A range
+||| without a start is MissingRangeEndpoint "for", and any other type is NotIterable at the
+||| iterable expression. A value of type `!` never exists, so the binder gets `!`.
+forLoopElementType : (iterableSpan : SourceSpan) -> (iterableType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
+forLoopElementType iterableSpan iterableType = do
+  resolvedIterableType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences iterableType)
+  case resolvedIterableType of
+    TcRangeType (BoundedRange _) elementType => do
+      checkForRangeElementType iterableSpan resolvedIterableType elementType
+      pure elementType
+    TcRangeType FromRange elementType => do
+      checkForRangeElementType iterableSpan resolvedIterableType elementType
+      pure elementType
+    TcRangeType (ToRange _) _ => liftTypeError (MissingRangeEndpoint "for" iterableSpan)
+    TcRangeType FullRange _ => liftTypeError (MissingRangeEndpoint "for" iterableSpan)
+    TcArrayType elementType _ => pure elementType
+    TcNeverType => pure TcNeverType
+    TcReferenceType _ _ => notImplemented __FILE__ {function = "forLoopElementType"} {feature = "for over references (step 8)"}
+    TcVariable rootId => do
+      (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
+      case rootState of
+        OpenTypeVariable AnyTypeDomain _ => reportCouldNotInferOperandType rootId
+        _ => reportNotIterable iterableSpan resolvedIterableType
+    _ => reportNotIterable iterableSpan resolvedIterableType
+
+--------------------------------------------------------------------------------
 -- Pass B: returns
 --------------------------------------------------------------------------------
 
@@ -920,6 +1037,38 @@ isUnitValueOfDesugaredReturn returnValue =
 -- Pass B: let bindings
 --------------------------------------------------------------------------------
 
+reportPatternShapeMismatch : (patternKind : String) -> SourceSpan -> (valueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
+reportPatternShapeMismatch patternKind sourceSpan valueType = do
+  resolvedValueType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences valueType)
+  checkerState <- get
+  case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables resolvedValueType of
+    Just valueLeafType => liftTypeError (PatternShapeMismatch patternKind valueLeafType sourceSpan)
+    Nothing => liftTypeError (CannotInferType sourceSpan)
+
+||| A name that resolved to a constant, written where a binder could stand (in a `let`
+||| pattern, as a `for` binder or as a parameter name), is a pattern that compares the
+||| value with the constant. As in Rust, the constant must have the value's type, and the
+||| pattern must match every value: only a unit constant does, so any other is
+||| RefutableBindingPattern. It introduces no local and never retypes the constant. A
+||| value of type `!` never exists, so it is not compared with the constant's type.
+checkConstantPattern : (patternSpan : SourceSpan) -> (constantSymbolId : SymbolId) -> (valueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+checkConstantPattern patternSpan constantSymbolId valueType = do
+  constantType <- inferNameType patternSpan constantSymbolId
+  resolvedValueType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences valueType)
+  case resolvedValueType of
+    TcNeverType => pure ()
+    _ => unify patternSpan valueType constantType
+  case constantType of
+    TcUnitType => pure ()
+    _ => liftTypeError (RefutableBindingPattern patternSpan)
+
+||| Gives a `let` pattern the type of the value it binds. A tuple or array pattern splits
+||| that type across its sub-patterns, which must match the value's element count, and a
+||| unit pattern matches only `()`. A value whose type is still open takes the pattern's
+||| shape, with fresh variables for the parts, and a value of any other shape is
+||| `PatternShapeMismatch`. As in Rust, a value of type `!` matches every pattern, since it
+||| never exists, and each sub-pattern then gets `!` too. A `for` binder, a bare name, gets
+||| its element type the same way.
 recordLetPatternType : Pattern ResolvedAstPhase -> TcType -> StateT TypeCheckerState (Either CheckFailure) ()
 recordLetPatternType (MkAstNode patternInfo patternMetadata patternNode) bindingType =
   case patternNode of
@@ -927,15 +1076,53 @@ recordLetPatternType (MkAstNode patternInfo patternMetadata patternNode) binding
     PatternName mutability (MkAstNode binderInfo binderMetadata binderName) => do
       recordPatternType patternInfo.nodeId bindingType
       recordBinderType binderName.nameNodeSymbolId bindingType
-    PatternPath valuePath => ?recordLetPatternTypePathHole
-    PatternLiteral literal => ?recordLetPatternTypeLiteralHole
+    PatternPath (MkAstNode _ _ constantPath) => do
+      recordPatternType patternInfo.nodeId bindingType
+      checkConstantPattern patternInfo.span constantPath.referencedSymbolId bindingType
+    PatternLiteral (MkAstNode _ _ LiteralUnit) => do
+      recordPatternType patternInfo.nodeId bindingType
+      resolvedBindingType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences bindingType)
+      case resolvedBindingType of
+        TcNeverType => pure ()
+        _ => unify patternInfo.span bindingType TcUnitType
+    PatternLiteral _ => liftTypeError (RefutableBindingPattern patternInfo.span)
     PatternParenthesized innerPattern => unreachable __FILE__ {function = "recordLetPatternType"} {reason = "parenthesized patterns should have been removed during the desugaring phase"}
-    PatternTuple elementPatterns => ?recordLetPatternTypeTupleHole
-    PatternArray elementPatterns => ?recordLetPatternTypeArrayHole
+    PatternTuple elementPatterns => do
+      recordPatternType patternInfo.nodeId bindingType
+      resolvedBindingType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences bindingType)
+      case resolvedBindingType of
+        TcTupleType componentTypes =>
+          if length componentTypes == length elementPatterns
+            then traverse_ recordElementPatternType (zip elementPatterns componentTypes)
+            else liftTypeError (WrongPatternArity (length componentTypes) (length elementPatterns) patternInfo.span)
+        TcNeverType => traverse_ (\elementPattern => recordElementPatternType (elementPattern, TcNeverType)) elementPatterns
+        _ => do
+          componentTypes <- traverse (\_ => liftInferenceOperationIntoTypeChecker (freshTypeVariable patternInfo.span AnyTypeDomain)) elementPatterns
+          valueTakesTheTupleShape <- unifyAndReturnWhetherTypesMatch patternInfo.span bindingType (TcTupleType componentTypes)
+          unless valueTakesTheTupleShape $ reportPatternShapeMismatch "tuple" patternInfo.span bindingType
+          traverse_ recordElementPatternType (zip elementPatterns componentTypes)
+    PatternArray elementPatterns => do
+      recordPatternType patternInfo.nodeId bindingType
+      resolvedBindingType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences bindingType)
+      case resolvedBindingType of
+        TcArrayType elementType arrayLength =>
+          if arrayLength == length elementPatterns
+            then traverse_ (\elementPattern => recordElementPatternType (elementPattern, elementType)) elementPatterns
+            else liftTypeError (WrongPatternArity arrayLength (length elementPatterns) patternInfo.span)
+        TcNeverType => traverse_ (\elementPattern => recordElementPatternType (elementPattern, TcNeverType)) elementPatterns
+        _ => do
+          elementType <- liftInferenceOperationIntoTypeChecker (freshTypeVariable patternInfo.span AnyTypeDomain)
+          valueTakesTheArrayShape <- unifyAndReturnWhetherTypesMatch patternInfo.span bindingType (TcArrayType elementType (length elementPatterns))
+          unless valueTakesTheArrayShape $ reportPatternShapeMismatch "array" patternInfo.span bindingType
+          traverse_ (\elementPattern => recordElementPatternType (elementPattern, elementType)) elementPatterns
     PatternStruct structPath fieldPatterns => notImplemented __FILE__ {function = "recordLetPatternType"} {feature = "struct patterns"}
     PatternEnumTuple variantPath argumentPatterns => notImplemented __FILE__ {function = "recordLetPatternType"} {feature = "enum tuple patterns"}
+  where
+    recordElementPatternType : (Pattern ResolvedAstPhase, TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+    recordElementPatternType (elementPattern, elementType) =
+      recordLetPatternType (assert_smaller patternNode elementPattern) elementType
 
-checkStageOneLetQualifier : (patternNodeId : NodeId) -> AstNode ResolvedAstPhase QuantumStorageQualifier -> StateT TypeCheckerState (Either CheckFailure) ()
+checkStageOneLetQualifier: (patternNodeId : NodeId) -> AstNode ResolvedAstPhase QuantumStorageQualifier -> StateT TypeCheckerState (Either CheckFailure) ()
 checkStageOneLetQualifier patternNodeId (MkAstNode qualifierInfo qualifierMetadata qualifier) =
   case qualifier of
     QualifierLinear => recordLinearQualifier qualifierInfo.span patternNodeId
@@ -1006,7 +1193,7 @@ mutual
           BuiltinWeaken => notImplemented __FILE__ {function = "inferExpression"} {feature = "weaken builtin function"}
       ExprSelf selfReceiver => notImplemented __FILE__ {function = "inferExpression"} {feature = "self"}
       ExprParenthesized inner => unreachable __FILE__ {function = "inferExpression"} {reason = "parenthesized expressions should have been removed during the desugaring phase"}
-      ExprTuple elements => TcTupleType <$> traverse inferNestedExpression elements
+      ExprTuple elements => TcTupleType <$> traverse inferSizedNestedExpression elements
       -- An empty array gets a general element variable, which an expected type or a
       -- later use may solve. Otherwise the elements' types are joined, so a mismatch
       -- is reported at the first element that does not fit the ones before it.
@@ -1016,19 +1203,20 @@ mutual
             elementType <- liftInferenceOperationIntoTypeChecker (freshTypeVariable expressionInfo.span AnyTypeDomain)
             pure (TcArrayType elementType 0)
           firstElement :: remainingElements => do
-            firstElementType <- inferNestedExpression firstElement
+            firstElementType <- inferSizedNestedExpression firstElement
             joinedElementType <-
               foldlM
                 (\joinedElementType, element => do
-                  elementType <- inferNestedExpression element
+                  elementType <- inferSizedNestedExpression element
                   joinTypes element.astInfo.span joinedElementType elementType)
                 firstElementType
                 remainingElements
             pure (TcArrayType joinedElementType (length elements))
       ExprRepeatedArray element count => do
-        elementType <- inferNestedExpression element
+        elementType <- inferSizedNestedExpression element
         repeatCount <- evalConstExprNat count
         recordExpressionType count.astInfo.nodeId (TcPrimitiveType TypPrimUsize)
+        checkRepeatedElementTypeIsCopyable element.astInfo.span repeatCount elementType
         pure (TcArrayType elementType repeatCount)
       ExprStructLiteral path fields => notImplemented __FILE__ {function = "inferExpression"} {feature = "struct literals"}
       ExprCall callee arguments => do
@@ -1083,9 +1271,15 @@ mutual
             operandType <- inferNestedExpression operand
             typeLogicalNot expressionInfo.span operandType
           (UnaryBorrow borrowKind, _) => ?inferExpressionBorrowHole
+      -- The right operand of `&&` and `||` may not run, so, as in Rust, the path after the
+      -- operator has diverged only when it had diverged after the left operand.
       ExprBinary (MkAstNode _ _ binaryOperator) left right => do
         leftType <- inferNestedExpression left
+        checkerStateAfterLeftOperand <- get
+        let pathDivergedAfterLeftOperand = checkerStateAfterLeftOperand.inferenceState.currentPathDiverges
         rightType <- inferNestedExpression right
+        when (binaryOperator `elem` [BinaryLogicalAnd, BinaryLogicalOr]) $
+          setCurrentPathDiverges pathDivergedAfterLeftOperand
         case binaryOperator of
           BinaryAdd => typeArithmeticOperation binaryOperator expressionInfo.span leftType rightType
           BinarySubtract => typeArithmeticOperation binaryOperator expressionInfo.span leftType rightType
@@ -1108,18 +1302,28 @@ mutual
       -- As in Rust, both endpoints have one type, the range's element type: the end is
       -- checked against the start's type. Endpoints may have any type; `for` and
       -- indexing constrain it where the range is used. The parser rejects `a..=` and
-      -- `..=` without an end, so an inclusive operator always has one.
+      -- `..=` without an end, so an inclusive operator always has one. A range holds its
+      -- endpoints by value, and checking the end may still make an open start's type a slice.
       ExprRange maybeStart (MkAstNode _ _ rangeOperator) maybeEnd =>
         case (maybeStart, maybeEnd) of
           (Just start, Just end) => do
-            startType <- inferNestedExpression start
-            checkNestedExpression startType end
-            pure (TcRangeType (BoundedRange rangeOperator) startType)
+            startType <- inferSizedNestedExpression start
+            resolvedStartType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences startType)
+            case resolvedStartType of
+              -- A start of type `!` never produces a value, so, as in Rust, the end alone
+              -- gives the element type: `(return 1)..5` has the type of `5`.
+              TcNeverType => do
+                endType <- inferSizedNestedExpression end
+                pure (TcRangeType (BoundedRange rangeOperator) endType)
+              _ => do
+                checkNestedExpression startType end
+                checkValueTypeHoldsNoSliceByValue end.astInfo.span startType
+                pure (TcRangeType (BoundedRange rangeOperator) startType)
           (Just start, Nothing) => do
-            startType <- inferNestedExpression start
+            startType <- inferSizedNestedExpression start
             pure (TcRangeType FromRange startType)
           (Nothing, Just end) => do
-            endType <- inferNestedExpression end
+            endType <- inferSizedNestedExpression end
             pure (TcRangeType (ToRange rangeOperator) endType)
           -- `..` has no endpoint to give it an element type. Its only use is as a slice
           -- index, so its element type is the index type `usize`.
@@ -1167,7 +1371,21 @@ mutual
         popEnclosingLoop
         setCurrentPathDiverges pathDivergedAfterCondition
         pure TcUnitType
-      ExprFor pattern iterator body => ?inferExpressionForHole
+      -- The iterated value is held by value. As with `while`, the body may run zero times,
+      -- so the loop diverges only when its iterable does. Its body must be `()` or `!`,
+      -- and a `break` inside it takes no value.
+      ExprFor forPattern iterable forBody => do
+        iterableType <- inferSizedNestedExpression iterable
+        checkerStateAfterIterable <- get
+        let pathDivergedAfterIterable = checkerStateAfterIterable.inferenceState.currentPathDiverges
+        elementType <- forLoopElementType iterable.astInfo.span iterableType
+        recordLetPatternType forPattern elementType
+        pushEnclosingLoop UnitLoop
+        bodyType <- inferBlockType forBody
+        isAssignableTo (blockTailSpanOrBlockSpan forBody) bodyType TcUnitType
+        popEnclosingLoop
+        setCurrentPathDiverges pathDivergedAfterIterable
+        pure TcUnitType
       -- A `break` never finishes, so it is `!`. Its value, `()` when it has none, joins the
       -- innermost loop's break values only when the break is reachable; an unreachable
       -- break is still checked. A `while` or `for` takes no break value.
@@ -1182,6 +1400,7 @@ mutual
           ValueLoop _ :: _ => do
             breakValueType <- maybe (pure TcUnitType) inferNestedExpression breakValue
             let breakValueSpan = maybe expressionInfo.span (\value => value.astInfo.span) breakValue
+            checkValueTypeHoldsNoSliceByValue breakValueSpan breakValueType
             checkerStateAfterBreakValue <- get
             unless checkerStateAfterBreakValue.inferenceState.currentPathDiverges $
               case checkerStateAfterBreakValue.inferenceState.enclosingLoops of
@@ -1220,6 +1439,13 @@ mutual
       checkNestedExpression : TcType -> ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) ()
       checkNestedExpression expectedType nestedExpression = checkExpression expectedType (assert_smaller expressionNode nestedExpression)
 
+      -- A tuple or array element, a repeated element and a range endpoint are held by value.
+      inferSizedNestedExpression : ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) TcType
+      inferSizedNestedExpression nestedExpression = do
+        nestedExpressionType <- inferNestedExpression nestedExpression
+        checkValueTypeHoldsNoSliceByValue nestedExpression.astInfo.span nestedExpressionType
+        pure nestedExpressionType
+
       -- Param("name") has the type param. The Param symbol has no value type, so its
       -- callee node is given the function type directly. Any argument other than a
       -- direct string literal is checked against the string literal type, which
@@ -1241,6 +1467,7 @@ mutual
   ||| As in Rust, a block with a tail has the tail's type, even when the tail is unreachable.
   ||| A block without a tail is `!` when its path has diverged, and `()` otherwise. A block
   ||| starts on a path that has not diverged, so an unreachable block still has its own type.
+  ||| The block produces its tail's value, so the tail may not be an unsized slice.
   inferBlockType : Block ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) TcType
   inferBlockType block@(MkAstNode _ _ (MkBlockNode _ blockStatements finalExpression)) = do
     checkerStateBeforeBlock <- get
@@ -1249,7 +1476,10 @@ mutual
     traverse_ (\statement => checkStatement (assert_smaller block statement)) blockStatements
     blockType <-
       case finalExpression of
-        Just tailExpression => inferExpression (assert_smaller block tailExpression)
+        Just tailExpression => do
+          tailType <- inferExpression (assert_smaller block tailExpression)
+          checkValueTypeHoldsNoSliceByValue tailExpression.astInfo.span tailType
+          pure tailType
         Nothing => do
           checkerStateAfterStatements <- get
           pure (if checkerStateAfterStatements.inferenceState.currentPathDiverges then TcNeverType else TcUnitType)
@@ -1363,6 +1593,7 @@ mutual
             checkExpression expectedElementType (assert_smaller resolvedExpression element)
             repeatCount <- evalConstExprNat count
             recordExpressionType count.astInfo.nodeId (TcPrimitiveType TypPrimUsize)
+            checkRepeatedElementTypeIsCopyable element.astInfo.span repeatCount expectedElementType
             let repeatedArrayType = TcArrayType expectedElementType repeatCount
             recordExpressionType expressionInfo.nodeId repeatedArrayType
             isAssignableTo expressionInfo.span repeatedArrayType expectedType
@@ -1393,10 +1624,8 @@ mutual
         -- used through a reference.
         (Nothing, Just initializer) => do
           initializerType <- inferExpression (assert_smaller letInitializer initializer.initializerValue)
-          resolvedInitializerType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences initializerType)
-          case ownedSliceTypeIn resolvedInitializerType of
-            Just sliceType => reportUnsizedValue initializer.initializerValue.astInfo.span sliceType
-            Nothing => pure initializerType
+          checkValueTypeHoldsNoSliceByValue initializer.initializerValue.astInfo.span initializerType
+          pure initializerType
         (Just expectedType, Nothing) => pure expectedType
         (Nothing, Nothing) => liftInferenceOperationIntoTypeChecker (freshTypeVariable letPattern.astInfo.span AnyTypeDomain)
     recordLetPatternType letPattern bindingType
@@ -1407,7 +1636,11 @@ mutual
     case statementNode of
       StatementLet letBinding => checkLetStatement letBinding
       StatementAssignment (MkAssignmentNode assignmentTarget assignmentOperator assignmentValue) => ?checkStatementAssignmentHole
-      StatementSemiExpression statementExpression => ignore (inferExpression statementExpression)
+      -- A value discarded by `;` is still held by value until it is dropped, so it may not be
+      -- an unsized slice: `a[1..3];` is rejected.
+      StatementSemiExpression statementExpression => do
+        statementType <- inferExpression statementExpression
+        checkValueTypeHoldsNoSliceByValue statementExpression.astInfo.span statementType
       -- A block-like expression without `;` before the end of its block must be `()` or `!`, as in Rust.
       StatementExpression statementExpression => checkExpression TcUnitType statementExpression
 
@@ -1486,6 +1719,10 @@ writeBackInferenceResults = do
       ignore (typeCast castSpan sourceType targetLeafType)
     checkDeferredTypeRuleCheck (DeferredConditionCheck constructName conditionSpan conditionNodeId conditionType) =
       checkConditionType constructName conditionSpan conditionNodeId conditionType
+    checkDeferredTypeRuleCheck (DeferredRepeatedElementCheck elementSpan repeatCount elementType) =
+      checkRepeatedElementTypeIsCopyable elementSpan repeatCount elementType
+    checkDeferredTypeRuleCheck (DeferredForRangeCheck iterableSpan rangeType elementType) =
+      checkForRangeElementType iterableSpan rangeType elementType
 
     -- The literal's variable has the {integer} domain, so its final type is an integer primitive or bit.
     rangeCheckRecordedIntegerLiteral : (SourceSpan, NodeId, Integer) -> StateT TypeCheckerState (Either CheckFailure) ()
@@ -1528,14 +1765,28 @@ checkFunctionBody
   let functionSymbolId = functionName.nodeValue.nameNodeSymbolId
   checkerState <- get
   case map (.symbolType) (lookup functionSymbolId checkerState.typeTables.symbols) of
-    Just (ResolvedType (LeafFunctionType _ _ _ functionResultType)) => do
+    Just (ResolvedType (LeafFunctionType _ _ parameterTypes functionResultType)) => do
       modify $ \currentState => { enclosingFunctionReturnType := Just functionResultType, inferenceState := emptyInferenceState } currentState
+      traverse_ checkConstantNamedParameter (zip functionParameters parameterTypes)
       checkBlock functionBody
       writeBackInferenceResults
       when (isNothing functionConstness) $
         modify $ \currentState => { checkedBodies := insert functionSymbolId currentState.checkedBodies } currentState
     Just TypeNotYetResolved => blocked functionSymbolId
     _ => unreachable __FILE__ {function = "checkFunctionBody"} {reason = "pass A records a function type for every function"}
+  where
+    -- Pass A records types only for real parameters. A parameter whose name resolved to
+    -- a constant is a constant pattern, checked against the parameter's written type.
+    checkConstantNamedParameter : (AstNode ResolvedAstPhase (FunctionParameterNode ResolvedAstPhase), LeafType) -> StateT TypeCheckerState (Either CheckFailure) ()
+    checkConstantNamedParameter (MkAstNode _ _ parameterNode, parameterType) =
+      case parameterNode of
+        NormalParameter _ _ (MkAstNode parameterNameInfo _ parameterName) _ => do
+          checkerState <- get
+          case map (.symbolKind) (lookup parameterName.nameNodeSymbolId checkerState.typeTables.symbols) of
+            Just SymbolConstant => checkConstantPattern parameterNameInfo.span parameterName.nameNodeSymbolId (leafTypeToTcType parameterType)
+            Just _ => pure ()
+            Nothing => unreachable __FILE__ {function = "checkFunctionBody"} {reason = "a parameter name's symbol is not in the symbol table"}
+        ReceiverParameter _ _ => notImplemented __FILE__ {function = "checkFunctionBody"} {feature = "receiver parameters"}
 
 ||| Checks a const item's initializer against its declared type from an empty inference
 ||| state, outside any function, then runs writeback. It records no value yet.

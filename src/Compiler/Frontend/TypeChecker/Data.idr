@@ -12,6 +12,7 @@ import Compiler.Frontend.QuantumAnnotations
 import Compiler.Frontend.Source
 import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.Syntax.Common
+import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Token
 
 %default total
@@ -213,9 +214,11 @@ data TypeError
   | UnsupportedFeature String SourceSpan                       -- excluded construct, ex: string literal outside Param or function attributes
   | IndexOutOfBounds Integer Nat SourceSpan                    -- index, length
   | UnsizedValue LeafType SourceSpan                           -- unsized type used by value, ex: let s = a[1..3];
+  | RepeatedElementNotCopyable LeafType SourceSpan             -- element type, ex: [q; 3] with q: qbit
   | MissingRangeEndpoint String SourceSpan                     -- construct needing the endpoint (rev or for), ex: rev(1..)
-  | ReversedRange Integer Integer SourceSpan                   -- start, end, ex: &a[3..1]
+  | BackwardsRange Integer RangeOperator Integer SourceSpan    -- start, operator, end, ex: &a[3..=1]
   | WrongPatternArity Nat Nat SourceSpan                       -- value's element count, pattern's element count
+  | PatternShapeMismatch String LeafType SourceSpan            -- pattern kind (tuple or array), value's type, ex: let (a, b) = 5;
   | RefutableBindingPattern SourceSpan                         -- ex: let ZERO = 0; where ZERO is a constant
   | QuantumUsageMismatch QuantumUsageQualifier QuantumUsageQualifier SourceSpan  -- required, actual, ex: let affine r = H(q); with q linear
   | BreakValueInUnitLoop SourceSpan                            -- break with a value inside while or for
@@ -302,12 +305,16 @@ showTypeError typeError =
       at sourceSpan $ "Index " ++ show index ++ " is out of bounds for length " ++ show valueLength ++ "."
     UnsizedValue unsizedType sourceSpan =>
       at sourceSpan $ "A value of unsized type '" ++ show unsizedType ++ "' must be used through a reference."
+    RepeatedElementNotCopyable elementType sourceSpan =>
+      at sourceSpan $ "A value of type '" ++ show elementType ++ "' cannot be copied into each element of a repeat expression."
     MissingRangeEndpoint constructName sourceSpan =>
       at sourceSpan $ "The range is missing an endpoint that '" ++ constructName ++ "' needs."
-    ReversedRange rangeStart rangeEnd sourceSpan =>
-      at sourceSpan $ "The range " ++ show rangeStart ++ ".." ++ show rangeEnd ++ " runs backwards."
+    BackwardsRange rangeStart rangeOperator rangeEnd sourceSpan =>
+      at sourceSpan $ "The range " ++ show rangeStart ++ show rangeOperator ++ show rangeEnd ++ " runs backwards."
     WrongPatternArity valueElementCount patternElementCount sourceSpan =>
       at sourceSpan $ "The value has " ++ show valueElementCount ++ " element(s), but the pattern has " ++ show patternElementCount ++ "."
+    PatternShapeMismatch patternKind valueType sourceSpan =>
+      at sourceSpan $ "Cannot match a value of type '" ++ show valueType ++ "' with a " ++ patternKind ++ " pattern."
     RefutableBindingPattern sourceSpan =>
       at sourceSpan "This pattern does not match every value; a binding needs an irrefutable pattern."
     QuantumUsageMismatch requiredUsage actualUsage sourceSpan =>

@@ -597,8 +597,10 @@ statementPositionExpr style expression@(MkAstNode _ _ expressionNode) =
 -- the `{` ends it, but a struct literal in it must be parenthesized. A nested
 -- expression the parser starts afresh, such as a `return` value, allows them
 -- again, and there an uppercase name (`readsAsStructLiteralName`) or a path
--- before `{` would start one. An open range or a bare `return`/`break` takes
--- the block as its operand: `{` is neither an `isOpenRangeTerminator` nor an
+-- before `{` would start one. Also as in Rust, an open range ends before the
+-- `{` where struct literals are not allowed (`for i in 0.. { }`), but takes the
+-- block as its bound where they are allowed again (`while return 0.. { }`). A
+-- bare `return`/`break` always takes the block as its operand: `{` is not an
 -- `isOptionalValueTerminator`. A head with such a shape outside brackets it
 -- prints itself is printed in parentheses.
 --------------------------------------------------------------------------------
@@ -625,7 +627,7 @@ ownHeadHazard endsHead structLiteralsAllowed expressionNode =
     ExprName valueName    => endsHead && structLiteralsAllowed && readsAsStructLiteralName (prettyName valueName.nodeValue)
     ExprPath _            => endsHead
     ExprStructLiteral _ _ => not structLiteralsAllowed
-    _                     => endsHead && (isRangeWithoutEnd expressionNode || isValuelessExit expressionNode)
+    _                     => endsHead && ((structLiteralsAllowed && isRangeWithoutEnd expressionNode) || isValuelessExit expressionNode)
 
 -- Whether a head has a hazard outside brackets it prints itself. `endsHead`
 -- holds for the part whose rendering ends the head. A head is followed by its
