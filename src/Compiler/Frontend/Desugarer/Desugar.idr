@@ -17,7 +17,7 @@ import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Syntax.Pattern
 import Compiler.Frontend.Syntax.Type
 
---- TODO deusgar bit conditions in typechecked one we know b is not a boolean
+-- TODO: desugar bit conditions during typechecking, once the condition's type is known.
 -- if b { fun(&q); } -> if b == 1 { fun(&q); }
 
 %default total
@@ -25,10 +25,12 @@ import Compiler.Frontend.Syntax.Type
 desugarAstNode : {a : Type} -> AstNode SurfaceAstPhase a -> AstNode CanonicalAstPhase a
 desugarAstNode (MkAstNode astInfo _ nodeValue) = canonicalAstNode astInfo WrittenCode nodeValue
 
-||| If the attribute is missing argument(s), the name of the function is set as attrribute argument.
-||| Unsupported attributes names are ignored, meaning no desugaring is performed for those.
+||| Adds the function name as the argument of `qasm_gate` or `qasm_def` when
+||| the argument list is absent. Written argument lists and unknown attributes
+||| are preserved without inserting defaults.
 desugarAttribute : String -> Nat -> SurfaceAttribute -> (CanonicalAttribute, Nat)
-desugarAttribute functionNameText nextDesugarIdOffset (MkAstNode attributeInfo _ (MkAttributeNode attributeName attributeArguments)) =
+desugarAttribute functionNameText nextDesugarIdOffset
+    (MkAstNode attributeInfo _ (MkAttributeNode attributeName attributeArguments)) =
   let (desugaredArguments, followingDesugarIdOffset) = desugarArguments attributeArguments
       desugaredAttribute = canonicalAstNode attributeInfo WrittenCode $
         MkAttributeNode
@@ -39,9 +41,14 @@ desugarAttribute functionNameText nextDesugarIdOffset (MkAstNode attributeInfo _
     defaultArgumentInfo : AstInfo
     defaultArgumentInfo = astInfoWithDesugarIdOffset attributeInfo nextDesugarIdOffset
     defaultArguments : Maybe (List (AttributeArgument CanonicalAstPhase))
-    defaultArguments = Just [canonicalAstNode defaultArgumentInfo DesugaredDefaultAttributeArgument (AttributeArgumentStringLit ("\"" ++ functionNameText ++ "\""))]
-    desugarArguments : Maybe (List(AttributeArgument SurfaceAstPhase)) -> (Maybe (List (AttributeArgument CanonicalAstPhase)), Nat)
-    desugarArguments (Just writtenArguments) = (Just ((map desugarAstNode) writtenArguments), nextDesugarIdOffset)
+    defaultArguments =
+      Just [canonicalAstNode defaultArgumentInfo DesugaredDefaultAttributeArgument
+        (AttributeArgumentStringLit ("\"" ++ functionNameText ++ "\""))]
+    desugarArguments :
+         Maybe (List (AttributeArgument SurfaceAstPhase))
+      -> (Maybe (List (AttributeArgument CanonicalAstPhase)), Nat)
+    desugarArguments (Just writtenArguments) =
+      (Just (map desugarAstNode writtenArguments), nextDesugarIdOffset)
     desugarArguments Nothing =
       case recognizeKnownAttribute attributeName.nodeValue.nameNodeText of
         Just KnownQasmGate => (defaultArguments, S nextDesugarIdOffset)
@@ -49,11 +56,11 @@ desugarAttribute functionNameText nextDesugarIdOffset (MkAstNode attributeInfo _
         Nothing            => (Nothing, nextDesugarIdOffset)
 
 desugarPath : SurfacePath -> CanonicalPath
-desugarPath (MkAstNode pathAstInfo metadata (MkPathNode firstSegment remainingSegments)) =
+desugarPath (MkAstNode pathAstInfo _ (MkPathNode firstSegment remainingSegments)) =
   canonicalAstNode pathAstInfo WrittenCode $
     MkPathNode (desugarAstNode firstSegment) (map desugarAstNode remainingSegments)
 
--- Perenthesized patterns will be removed
+-- Removes parenthesized patterns.
 desugarPattern : SurfacePattern -> CanonicalPattern
 desugarPattern (MkAstNode patternInfo _ patternNode) =
   canonicalAstNode patternInfo WrittenCode $
@@ -82,8 +89,7 @@ desugarPattern (MkAstNode patternInfo _ patternNode) =
           (map recur argumentPatterns)
   where
     recur : SurfacePattern -> CanonicalPattern
-    recur nestedPattern =
-      desugarPattern (assert_smaller patternNode nestedPattern)
+    recur nestedPattern = desugarPattern (assert_smaller patternNode nestedPattern)
 
     desugarStructPatternField : SurfaceStructPatternField -> CanonicalStructPatternField
     desugarStructPatternField (MkAstNode fieldInfo _ fieldNode) =
@@ -91,8 +97,6 @@ desugarPattern (MkAstNode patternInfo _ patternNode) =
         case fieldNode of
           -- { x } becomes { x: x }, and { mut x } becomes { x: mut x }.
           -- The field refers to a member, while the pattern introduces a local
-          -- binding: they must be separate name nodes before name resolution.
-          -- TODO: add tests one parser supports structs
           StructPatternFieldShorthand mutability (MkAstNode nameInfo _ fieldNameNode) =>
             StructPatternFieldExplicit
               (canonicalAstNode nameInfo WrittenCode fieldNameNode)
@@ -107,7 +111,6 @@ desugarPattern (MkAstNode patternInfo _ patternNode) =
               (recur fieldPattern)
 
 mutual
-  -- Perenthesized expressions will be removed
   desugarExpressionNode : AstInfo -> ExpressionNode SurfaceAstPhase -> ExpressionNode CanonicalAstPhase
   desugarExpressionNode expressionInfo expressionNode =
     case expressionNode of
@@ -119,17 +122,39 @@ mutual
       ExprParenthesized innerExpression => (desugarNestedExpression innerExpression).nodeValue
       ExprTuple elementExpressions => ExprTuple (map desugarNestedExpression elementExpressions)
       ExprArray elementExpressions => ExprArray (map desugarNestedExpression elementExpressions)
-      ExprRepeatedArray repeatedElement repeatCount => ExprRepeatedArray (desugarNestedExpression repeatedElement) (desugarNestedExpression repeatCount)
-      ExprStructLiteral structPath fieldInitializers => ExprStructLiteral (desugarPath structPath) (map desugarFieldInitializer fieldInitializers)
-      ExprCall callee arguments => ExprCall (desugarNestedExpression callee) (map desugarNestedExpression arguments)
-      ExprMethodCall receiver methodName arguments => ExprMethodCall (desugarNestedExpression receiver) (desugarAstNode methodName) (map desugarNestedExpression arguments)
-      ExprField accessedObject fieldName => ExprField (desugarNestedExpression accessedObject) (desugarAstNode fieldName)
-      ExprTupleIndex indexedTuple indexText => ExprTupleIndex (desugarNestedExpression indexedTuple) indexText
-      ExprIndex indexedObject index => ExprIndex (desugarNestedExpression indexedObject) (desugarNestedExpression index)
-      ExprUnary unaryOperator operand => ExprUnary (desugarAstNode unaryOperator) (desugarNestedExpression operand)
-      ExprBinary binaryOperator leftOperand rightOperand => ExprBinary (desugarAstNode binaryOperator) (desugarNestedExpression leftOperand) (desugarNestedExpression rightOperand)
-      ExprRange rangeStart rangeOperator rangeEnd => ExprRange (map desugarNestedExpression rangeStart) (desugarAstNode rangeOperator) (map desugarNestedExpression rangeEnd)
-      ExprCast castOperand castTargetType => ExprCast (desugarNestedExpression castOperand) (desugarType castTargetType)
+      ExprRepeatedArray repeatedElement repeatCount =>
+        ExprRepeatedArray
+          (desugarNestedExpression repeatedElement)
+          (desugarNestedExpression repeatCount)
+      ExprStructLiteral structPath fieldInitializers =>
+        ExprStructLiteral (desugarPath structPath) (map desugarFieldInitializer fieldInitializers)
+      ExprCall callee arguments =>
+        ExprCall (desugarNestedExpression callee) (map desugarNestedExpression arguments)
+      ExprMethodCall receiver methodName arguments =>
+        ExprMethodCall
+          (desugarNestedExpression receiver)
+          (desugarAstNode methodName)
+          (map desugarNestedExpression arguments)
+      ExprField accessedObject fieldName =>
+        ExprField (desugarNestedExpression accessedObject) (desugarAstNode fieldName)
+      ExprTupleIndex indexedTuple indexText =>
+        ExprTupleIndex (desugarNestedExpression indexedTuple) indexText
+      ExprIndex indexedObject index =>
+        ExprIndex (desugarNestedExpression indexedObject) (desugarNestedExpression index)
+      ExprUnary unaryOperator operand =>
+        ExprUnary (desugarAstNode unaryOperator) (desugarNestedExpression operand)
+      ExprBinary binaryOperator leftOperand rightOperand =>
+        ExprBinary
+          (desugarAstNode binaryOperator)
+          (desugarNestedExpression leftOperand)
+          (desugarNestedExpression rightOperand)
+      ExprRange rangeStart rangeOperator rangeEnd =>
+        ExprRange
+          (map desugarNestedExpression rangeStart)
+          (desugarAstNode rangeOperator)
+          (map desugarNestedExpression rangeEnd)
+      ExprCast castOperand castTargetType =>
+        ExprCast (desugarNestedExpression castOperand) (desugarTypeWithDefaultLinear castTargetType)
       ExprBlock block => ExprBlock (desugarBlockExpression block)
       ExprIf ifNode => ExprIf (desugarIfNode expressionInfo ifNode)
       ExprQIf ifNode => notImplemented __FILE__ {function = "desugarExpressionNode"} {feature = "ExprQIf"}
@@ -138,8 +163,13 @@ mutual
       ExprQMatch matchNode => notImplemented __FILE__ {function = "desugarExpressionNode"} {feature = "ExprQMatch"}
       ExprSMatch matchNode => notImplemented __FILE__ {function = "desugarExpressionNode"} {feature = "ExprSMatch"}
       ExprLoop loopBody => ExprLoop (desugarBlockExpression loopBody)
-      ExprWhile loopCondition loopBody => ExprWhile (desugarNestedExpression loopCondition) (desugarBlockExpression loopBody)
-      ExprFor binderPattern iterable loopBody => ExprFor (desugarPattern binderPattern) (desugarNestedExpression iterable) (desugarBlockExpression loopBody)
+      ExprWhile loopCondition loopBody =>
+        ExprWhile (desugarNestedExpression loopCondition) (desugarBlockExpression loopBody)
+      ExprFor binderPattern iterable loopBody =>
+        ExprFor
+          (desugarPattern binderPattern)
+          (desugarNestedExpression iterable)
+          (desugarBlockExpression loopBody)
       ExprBreak breakValue => ExprBreak (map desugarNestedExpression breakValue)
       ExprContinue => ExprContinue
       ExprReturn Nothing =>
@@ -157,15 +187,13 @@ mutual
       ExprAdjoint adjoint => ExprAdjoint (desugarAdjointExpressionNode adjoint)
     where
       desugarNestedExpression : SurfaceExpr -> CanonicalExpr
-      desugarNestedExpression nestedExpression =
-        desugarExpression (assert_smaller expressionNode nestedExpression)
+      desugarNestedExpression nestedExpression = desugarExpression (assert_smaller expressionNode nestedExpression)
 
-      desugarFieldInitializer : AstNode SurfaceAstPhase (FieldInitializerNode SurfaceAstPhase) ->
-        AstNode CanonicalAstPhase (FieldInitializerNode CanonicalAstPhase)
+      desugarFieldInitializer : SurfaceAstNode (FieldInitializerNode SurfaceAstPhase) -> CanonicalAstNode (FieldInitializerNode CanonicalAstPhase)
       desugarFieldInitializer (MkAstNode fieldInfo _ fieldNode) =
         canonicalAstNode fieldInfo WrittenCode $
           case fieldNode of
-            -- TODO: add tests one parser supports structs
+            -- TODO: add tests once the parser supports structs.
             -- Point { x } becomes Point { x: x }. Keep the original name for
             -- the field and create a separate name for the local value lookup.
             FieldInitShorthand (MkAstNode nameInfo _ fieldNameNode) =>
@@ -174,21 +202,20 @@ mutual
                 (canonicalAstNode (astInfoWithDesugarIdOffset nameInfo 2) DesugaredFieldShorthand $
                   ExprName $
                     canonicalAstNode (astInfoWithDesugarIdOffset nameInfo 1) DesugaredFieldShorthand fieldNameNode)
-            FieldInitExplicit fieldName fieldValue =>
-              FieldInitExplicit (desugarAstNode fieldName) (desugarNestedExpression fieldValue)
+            FieldInitExplicit fieldName fieldValue => FieldInitExplicit (desugarAstNode fieldName) (desugarNestedExpression fieldValue)
 
       desugarBlockExpression : SurfaceBlock -> CanonicalBlock
-      desugarBlockExpression 
-        (MkAstNode blockAstInfo _ (MkBlockNode blockInnerDocs blockStatements finalExpression)) =
+      desugarBlockExpression (MkAstNode blockAstInfo _ (MkBlockNode blockInnerDocs blockStatements finalExpression)) =
         canonicalAstNode blockAstInfo WrittenCode $
-          MkBlockNode 
-            (map desugarAstNode blockInnerDocs) 
-            (map (\statement => desugarStatement (assert_smaller expressionNode statement)) blockStatements) 
+          MkBlockNode
+            (map desugarAstNode blockInnerDocs)
+            (map (\statement => desugarStatement (assert_smaller expressionNode statement)) blockStatements)
             (map desugarNestedExpression finalExpression)
+
       mutual
-        -- in case the else statement branch is missing, desugaring adds a default "else { () }" block
+        -- Adds a default `else { () }` block when the else branch is absent.
         desugarIfNode : AstInfo -> ClassicalIfNode SurfaceAstPhase -> ClassicalIfNode CanonicalAstPhase
-        desugarIfNode ifExpressionInfo ifNode@(MkClassicalIfNode ifCondition ifThenBlock Nothing) =
+        desugarIfNode ifExpressionInfo (MkClassicalIfNode ifCondition ifThenBlock Nothing) =
           MkClassicalIfNode
             (desugarNestedExpression ifCondition)
             (desugarBlockExpression ifThenBlock)
@@ -200,7 +227,7 @@ mutual
             unitBlockNode : BlockNode CanonicalAstPhase
             unitBlockNode =
               MkBlockNode [] [] $
-                Just (canonicalAstNode 
+                Just (canonicalAstNode
                   desugaredUnitExpressionAstInfo
                   DesugaredExpression
                   (ExprLiteral $ canonicalAstNode desugaredDefaultUnitValueAstInfo DesugaredUnitValue LiteralUnit)
@@ -220,41 +247,47 @@ mutual
 
       -- Desugar control invocation by adding on() invocation to ctrl() if missing,
       -- in order to obtain the default control syntax: ctrl(&q0, &q1).on(bs"11")
-      desugarOnBasis : Nat -> AstInfo -> Maybe (AstNode SurfaceAstPhase String) -> Maybe (AstNode CanonicalAstPhase String)
+      desugarOnBasis : Nat -> AstInfo -> Maybe (SurfaceAstNode String) -> CanonicalAstNode String
       desugarOnBasis controlCount controlExpressionAstInfo Nothing =
-        Just $ canonicalAstNode onBasisAstInfo DesugaredCtrlDefaultOnInvocation onBasisString
+        canonicalAstNode onBasisAstInfo DesugaredCtrlDefaultOnInvocation onBasisString
         where
           onBasisAstInfo = astInfoWithDesugarIdOffset controlExpressionAstInfo 1
           onBasisString = "bs\"" ++ pack (replicate controlCount '1') ++ "\""
-      desugarOnBasis _ _ (Just writtenOnBasis) = Just $ desugarAstNode writtenOnBasis
+      desugarOnBasis _ _ (Just writtenOnBasis) = desugarAstNode writtenOnBasis
 
       desugarControlExpressionNode : AstInfo -> ControlExpressionNode SurfaceAstPhase -> ControlExpressionNode CanonicalAstPhase
       desugarControlExpressionNode expressionAstInfo (ControlledCallable controlQbits onBasisRaw controlledCallable) =
         ControlledCallable
           (map desugarNestedExpression controlQbits)
-          (desugarOnBasis (length controlQbits) expressionAstInfo onBasisRaw)
+          (Just (desugarOnBasis (length controlQbits) expressionAstInfo onBasisRaw))
           (desugarNestedExpression controlledCallable)
       desugarControlExpressionNode expressionAstInfo (ControlledBlock controlQbits onBasisRaw controlledBlock) =
         ControlledBlock
           (map desugarNestedExpression controlQbits)
-          (desugarOnBasis (length controlQbits) expressionAstInfo onBasisRaw)
+          (Just (desugarOnBasis (length controlQbits) expressionAstInfo onBasisRaw))
           (desugarBlockExpression controlledBlock)
 
       desugarAdjointExpressionNode : AdjointExpressionNode SurfaceAstPhase -> AdjointExpressionNode CanonicalAstPhase
-      desugarAdjointExpressionNode (AdjointOfCallable adjointedCallable) = AdjointOfCallable (desugarNestedExpression adjointedCallable)
-      desugarAdjointExpressionNode (AdjointBlock adjointedBlock) = AdjointBlock (desugarBlockExpression adjointedBlock)
+      desugarAdjointExpressionNode (AdjointOfCallable adjointedCallable) =
+        AdjointOfCallable (desugarNestedExpression adjointedCallable)
+      desugarAdjointExpressionNode (AdjointBlock adjointedBlock) =
+        AdjointBlock (desugarBlockExpression adjointedBlock)
 
   desugarExpression : SurfaceExpr -> CanonicalExpr
-  desugarExpression (MkAstNode expressionInfo metadata expressionNode) =
+  desugarExpression (MkAstNode expressionInfo _ expressionNode) =
     canonicalAstNode expressionInfo WrittenCode (desugarExpressionNode expressionInfo expressionNode)
 
-  desugarType : Ty SurfaceAstPhase (Expr SurfaceAstPhase) -> Ty CanonicalAstPhase (Expr CanonicalAstPhase)
-  desugarType writtenType = addDefaultLinearToUnqualifiedQbits (desugarWrittenType writtenType)
+  ||| Desugars a type and adds default `linear` qualifiers to its unqualified
+  ||| owned positions.
+  desugarTypeWithDefaultLinear : SurfaceTy -> CanonicalTy
+  desugarTypeWithDefaultLinear writtenType =
+    addDefaultLinearToUnqualifiedQbits (desugarWrittenType writtenType)
 
-  -- Perenthesized types will be removed. The parameters and result of a
-  -- function type own their values, so they get the default `linear`; the
-  -- rest of the type's owned positions are left to the caller.
-  desugarWrittenType : Ty SurfaceAstPhase (Expr SurfaceAstPhase) -> Ty CanonicalAstPhase (Expr CanonicalAstPhase)
+  ||| Removes parentheses and desugars expressions within a type, leaving its
+  ||| owned positions for the caller to qualify. Function-type parameters and
+  ||| results have separate owned positions and receive default `linear`
+  ||| qualifiers here, including when the function type is nested in a reference.
+  desugarWrittenType : SurfaceTy -> CanonicalTy
   desugarWrittenType (MkAstNode typeAstInfo _ typeNode) =
     canonicalAstNode typeAstInfo WrittenCode $
       case typeNode of
@@ -269,14 +302,14 @@ mutual
         TyTuple elementTypes =>
           TyTuple (map desugarNestedType elementTypes)
         TyArray elementType sizeExpression =>
-          TyArray 
-            (desugarNestedType elementType) 
+          TyArray
+            (desugarNestedType elementType)
             (desugarExpression sizeExpression)
         TySlice elementType =>
           TySlice (desugarNestedType elementType)
         TyReference borrowKind referencedType =>
-          TyReference 
-            (desugarAstNode borrowKind) 
+          TyReference
+            (desugarAstNode borrowKind)
             (desugarNestedType referencedType)
         TyQualified quantumUsageQualifier qualifiedType =>
           TyQualified (desugarAstNode quantumUsageQualifier) (desugarNestedType qualifiedType)
@@ -289,36 +322,40 @@ mutual
         desugarNestedType : SurfaceTy -> CanonicalTy
         desugarNestedType nestedType =
           desugarWrittenType (assert_smaller typeNode nestedType)
+
         desugarTypeAddingDefaultLinear : SurfaceTy -> CanonicalTy
         desugarTypeAddingDefaultLinear nestedType =
-          desugarType (assert_smaller typeNode nestedType)
-        desugarFunctionTypeParameter : SurfaceAstNode (FunctionTypeParameterNode SurfaceAstPhase (SurfaceAstNode (ExpressionNode SurfaceAstPhase))) ->
-          CanonicalAstNode (FunctionTypeParameterNode CanonicalAstPhase (CanonicalAstNode (ExpressionNode CanonicalAstPhase)))
+          desugarTypeWithDefaultLinear (assert_smaller typeNode nestedType)
+
+        desugarFunctionTypeParameter :
+             SurfaceAstNode (FunctionTypeParameterNode SurfaceAstPhase SurfaceExpr)
+          -> CanonicalAstNode (FunctionTypeParameterNode CanonicalAstPhase CanonicalExpr)
         desugarFunctionTypeParameter (MkAstNode parameterAstInfo _ (MkFunctionTypeParameterNode parameterName parameterType)) =
           canonicalAstNode parameterAstInfo WrittenCode $
             MkFunctionTypeParameterNode (desugarAstNode parameterName) (desugarTypeAddingDefaultLinear parameterType)
 
-  desugarFunctionParameter: AstNode SurfaceAstPhase (FunctionParameterNode SurfaceAstPhase) -> AstNode CanonicalAstPhase (FunctionParameterNode CanonicalAstPhase)
-  desugarFunctionParameter (MkAstNode parameterInfo metadata (NormalParameter parameterDocs parameterMutability parameterName parameterType)) =
+  desugarFunctionParameter : SurfaceFunctionParameter -> CanonicalFunctionParameter
+  desugarFunctionParameter
+      (MkAstNode parameterInfo _ (NormalParameter parameterDocs parameterMutability parameterName parameterType)) =
     canonicalAstNode parameterInfo WrittenCode $
       NormalParameter
         (map desugarAstNode parameterDocs)
         (map desugarAstNode parameterMutability)
         (desugarAstNode parameterName)
-        (desugarType parameterType)
-  desugarFunctionParameter (MkAstNode parameterInfo metadata (ReceiverParameter receiverDocs receiverBorrow)) =
+        (desugarTypeWithDefaultLinear parameterType)
+  desugarFunctionParameter (MkAstNode parameterInfo _ (ReceiverParameter receiverDocs receiverBorrow)) =
     canonicalAstNode parameterInfo WrittenCode $
       ReceiverParameter
         (map desugarAstNode receiverDocs)
         (map desugarAstNode receiverBorrow)
 
   desugarSignedPauliTerm : SurfaceSignedPauliTerm -> SignedPauliTerm CanonicalAstPhase
-  desugarSignedPauliTerm (MkAstNode termInfo metadata (MkSignedPauliTermNode sign pauliString)) =
+  desugarSignedPauliTerm (MkAstNode termInfo _ (MkSignedPauliTermNode sign pauliString)) =
     canonicalAstNode termInfo WrittenCode $
       MkSignedPauliTermNode sign (desugarAstNode pauliString)
 
   desugarContractPredicate : SurfaceContractPredicate -> CanonicalContractPredicate
-  desugarContractPredicate (MkAstNode predicateInfo metadata predicateNode) =
+  desugarContractPredicate (MkAstNode predicateInfo _ predicateNode) =
     canonicalAstNode predicateInfo WrittenCode $
       case predicateNode of
         ContractClean qbitArgument =>
@@ -340,8 +377,8 @@ mutual
             (desugarExpression qbitArgument)
             (map desugarSignedPauliTerm stabilizerTerms)
 
-  desugarContractClause : ContractClause SurfaceAstPhase (Expr SurfaceAstPhase) -> ContractClause CanonicalAstPhase (Expr CanonicalAstPhase) 
-  desugarContractClause (MkAstNode contractAstInfo metadata contractClauseNode) =
+  desugarContractClause : SurfaceContractClause -> CanonicalContractClause
+  desugarContractClause (MkAstNode contractAstInfo _ contractClauseNode) =
     canonicalAstNode contractAstInfo WrittenCode $
       case contractClauseNode of
         RequiresClause predicate => RequiresClause (desugarContractPredicate predicate)
@@ -351,8 +388,8 @@ mutual
   desugarLetInitializer (MkLetInitializerNode initializerMarker initializerValue) =
     MkLetInitializerNode (desugarAstNode initializerMarker) (desugarExpression initializerValue)
 
-  desugarAssignmentTarget : SurfaceAstNode (AssignmentTargetNode SurfaceAstPhase) -> CanonicalAstNode (AssignmentTargetNode CanonicalAstPhase)
-  desugarAssignmentTarget (MkAstNode assignmentTargetAstInfo metadata assignmentTargetNode) =
+  desugarAssignmentTarget : SurfaceAssignmentTarget -> CanonicalAssignmentTarget
+  desugarAssignmentTarget (MkAstNode assignmentTargetAstInfo _ assignmentTargetNode) =
     canonicalAstNode assignmentTargetAstInfo WrittenCode $
       case assignmentTargetNode of
         AssignTargetName targetName =>
@@ -379,8 +416,8 @@ mutual
   ||| Compound assignment lowering must wait until types and places are known:
   ||| copying a target into the RHS would duplicate evaluation and any scopes
   ||| introduced by its subexpressions, while reusing their node IDs.
-  desugarStatement : Statement SurfaceAstPhase -> Statement CanonicalAstPhase
-  desugarStatement (MkAstNode statementAstInfo metadata statementNode) =
+  desugarStatement : SurfaceStatement -> CanonicalStatement
+  desugarStatement (MkAstNode statementAstInfo _ statementNode) =
     canonicalAstNode statementAstInfo WrittenCode $
       case statementNode of
         StatementLet (MkLetBindingNode writtenQualifiers letPattern writtenTypeAnnotation letInitializer) =>
@@ -408,17 +445,17 @@ mutual
 ||| A final expression is desugared to a return statement. If there is no
 ||| final expression, an explicit `return ();` statement is generated, unless
 ||| the body already ends in a `return` statement such as "return x;".
-||| Also "return 2" is desugared to "return 2;"
-||| Also "(return 2)" is desugared to "return 2;"
-desugarFunctionBody : Block SurfaceAstPhase -> Block CanonicalAstPhase
-desugarFunctionBody (MkAstNode functionBodyAstInfo metadata (MkBlockNode blockInnerDocs blockStatements finalExpression)) =
+||| A final `return 2` or `(return 2)` becomes `return 2;` without another return wrapper.
+desugarFunctionBody : SurfaceBlock -> CanonicalBlock
+desugarFunctionBody
+    (MkAstNode functionBodyAstInfo _ (MkBlockNode blockInnerDocs blockStatements finalExpression)) =
   canonicalAstNode functionBodyAstInfo WrittenCode $
     MkBlockNode
       (map desugarAstNode blockInnerDocs)
       (desugaredStatements ++ desugarFinalExpression finalExpression)
       Nothing
     where
-      desugaredStatements : List (AstNode CanonicalAstPhase (StatementNode CanonicalAstPhase))
+      desugaredStatements : List CanonicalStatement
       desugaredStatements = map desugarStatement blockStatements
 
       -- Only a written `return` is recognized here; a statement that leaves the
@@ -430,7 +467,7 @@ desugarFunctionBody (MkAstNode functionBodyAstInfo metadata (MkBlockNode blockIn
           Just (MkAstNode _ _ (StatementSemiExpression (MkAstNode _ _ (ExprReturn _)))) => True
           _ => False
 
-      desugarFinalExpression : Maybe (AstNode SurfaceAstPhase (ExpressionNode SurfaceAstPhase)) -> List (AstNode CanonicalAstPhase (StatementNode CanonicalAstPhase))
+      desugarFinalExpression : Maybe SurfaceExpr -> List CanonicalStatement
       desugarFinalExpression Nothing =
         if endsInReturn
           then []
@@ -452,12 +489,15 @@ desugarFunctionBody (MkAstNode functionBodyAstInfo metadata (MkBlockNode blockIn
             desugaredFinalExpression = desugarExpression finalExpression
         in case desugaredFinalExpression.nodeValue of
           ExprReturn _ =>
-            [canonicalAstNode statementSemiExpressionInfo DesugaredReturnStatement (StatementSemiExpression desugaredFinalExpression)]
+            [canonicalAstNode statementSemiExpressionInfo DesugaredReturnStatement
+              (StatementSemiExpression desugaredFinalExpression)]
           _ =>
             let expressionReturnInfo = { span := finalExpressionInfo.span } (astInfoWithDesugarIdOffset functionBodyAstInfo 2)
             in
               [canonicalAstNode statementSemiExpressionInfo DesugaredReturnStatement
-                (StatementSemiExpression $ canonicalAstNode expressionReturnInfo DesugaredReturnStatement (ExprReturn (Just desugaredFinalExpression)))]
+                (StatementSemiExpression $
+                  canonicalAstNode expressionReturnInfo DesugaredReturnStatement $
+                    ExprReturn (Just desugaredFinalExpression))]
 
 desugarItem : SurfaceItem -> CanonicalItem
 desugarItem (MkAstNode itemInfo _ itemNode) =
@@ -480,16 +520,16 @@ desugarItem (MkAstNode itemInfo _ itemNode) =
             constName
             constType
             constValue) =
-              MkConstDeclarationNode
-                (map desugarAstNode constDocs)
-                (map desugarAstNode constVisibility)
-                (desugarAstNode constName)
-                (desugarType constType)
-                (desugarExpression constValue)
-      -- if function effect is missing, desugaring adds the default function effect:
-      -- "classical" for a const function (const functions are classical), "general" otherwise
-      -- if return type is missing, the default "unit" return type is added to function declaration
-      -- if function does not return anything, desugaring chnages function body to return the "unit" data
+        MkConstDeclarationNode
+          (map desugarAstNode constDocs)
+          (map desugarAstNode constVisibility)
+          (desugarAstNode constName)
+          (desugarTypeWithDefaultLinear constType)
+          (desugarExpression constValue)
+
+      -- A missing effect defaults to `classical` for a const function and
+      -- `general` otherwise. A missing return type defaults to unit.
+      -- The body is normalized to explicit return statements by desugarFunctionBody.
       desugarFunctionDeclaration : FunctionDeclarationNode SurfaceAstPhase -> FunctionDeclarationNode CanonicalAstPhase
       desugarFunctionDeclaration
           (MkFunctionDeclarationNode
@@ -503,35 +543,59 @@ desugarItem (MkAstNode itemInfo _ itemNode) =
             returnType
             supportClause
             contractClauses
-            functionBody
-          ) = let
-                functionNameText = functionName.nodeValue.nameNodeText
-                (desugaredAttributes, offsetAfterAttributes) = mapThreadingDesugarIdOffset (desugarAttribute functionNameText) 1 functionAttributes
-                (desugaredFunctionEffect, offsetAfterEffect) = desugarFunctionEffect functionEffect offsetAfterAttributes
-                desugaredReturnType = desugarReturnType returnType offsetAfterEffect
-              in 
-                MkFunctionDeclarationNode
-                (map desugarAstNode functionDocs)
-                desugaredAttributes
-                (map desugarAstNode functionVisibility)
-                (map desugarAstNode functionConstness)
-                desugaredFunctionEffect
-                (desugarAstNode functionName)
-                (map desugarFunctionParameter functionParameters)
-                desugaredReturnType
-                (map desugarAstNode supportClause)
-                (map desugarContractClause contractClauses)
-                (desugarFunctionBody functionBody)
-              where
-                desugarFunctionEffect : Maybe (AstNode SurfaceAstPhase FunctionEffect) -> Nat -> (Maybe (AstNode CanonicalAstPhase FunctionEffect), Nat)
-                desugarFunctionEffect Nothing desugarIdOffset =
-                  let defaultFunctionEffect = maybe EffectGeneral (const EffectClassical) functionConstness
-                  in (Just $ canonicalAstNode (astInfoWithDesugarIdOffset itemInfo desugarIdOffset) DesugaredDefaultFunctionEffect defaultFunctionEffect, desugarIdOffset + 1)
-                desugarFunctionEffect (Just functionEffectNode) desugarIdOffset = (Just $ desugarAstNode functionEffectNode, desugarIdOffset)
-                desugarReturnType : Maybe (Ty SurfaceAstPhase (Expr SurfaceAstPhase)) -> Nat -> Maybe (Ty CanonicalAstPhase (Expr CanonicalAstPhase))
-                desugarReturnType Nothing desugarIdOffset = Just $ canonicalAstNode (astInfoWithDesugarIdOffset itemInfo desugarIdOffset) DesugaredDefaultFunctionReturnType TyUnit
-                desugarReturnType (Just writtenReturnType) _ = Just $ desugarType writtenReturnType
+            functionBody) =
+        let functionNameText = functionName.nodeValue.nameNodeText
+            (desugaredAttributes, offsetAfterAttributes) =
+              mapThreadingDesugarIdOffset (desugarAttribute functionNameText) 1 functionAttributes
+            (desugaredFunctionEffect, offsetAfterEffect) =
+              desugarFunctionEffect functionEffect offsetAfterAttributes
+            desugaredReturnType = desugarReturnType returnType offsetAfterEffect
+        in MkFunctionDeclarationNode
+             (map desugarAstNode functionDocs)
+             desugaredAttributes
+             (map desugarAstNode functionVisibility)
+             (map desugarAstNode functionConstness)
+             (Just desugaredFunctionEffect)
+             (desugarAstNode functionName)
+             (map desugarFunctionParameter functionParameters)
+             (Just desugaredReturnType)
+             (map desugarAstNode supportClause)
+             (map desugarContractClause contractClauses)
+             (desugarFunctionBody functionBody)
+        where
+          desugarFunctionEffect :
+               Maybe (SurfaceAstNode FunctionEffect)
+            -> Nat
+            -> (CanonicalAstNode FunctionEffect, Nat)
+          desugarFunctionEffect Nothing desugarIdOffset =
+            let defaultFunctionEffect = maybe EffectGeneral (const EffectClassical) functionConstness
+            in ( canonicalAstNode
+                   (astInfoWithDesugarIdOffset itemInfo desugarIdOffset)
+                   DesugaredDefaultFunctionEffect
+                   defaultFunctionEffect
+               , desugarIdOffset + 1
+               )
+          desugarFunctionEffect (Just functionEffectNode) desugarIdOffset =
+            (desugarAstNode functionEffectNode, desugarIdOffset)
 
+          desugarReturnType : Maybe SurfaceTy -> Nat -> CanonicalTy
+          desugarReturnType Nothing desugarIdOffset =
+            canonicalAstNode
+              (astInfoWithDesugarIdOffset itemInfo desugarIdOffset)
+              DesugaredDefaultFunctionReturnType
+              TyUnit
+          desugarReturnType (Just writtenReturnType) _ = desugarTypeWithDefaultLinear writtenReturnType
+
+||| Converts parsed surface syntax into canonical syntax. Expects unique parser
+||| node IDs and input accepted by post-parse validation, using constructs
+||| implemented by this pass; unsupported constructs still reach `notImplemented`.
+||| Removes parentheses, expands field shorthand, and inserts defaults for known
+||| attribute arguments, control bases, missing else branches and return values.
+||| Function declarations receive an effect, a return type and explicit returns.
+||| Quantum usage qualifiers are moved into type annotations where applicable,
+||| and unqualified owned qbits receive default `linear` qualifiers.
+||| Retained written nodes keep their source information; generated nodes carry
+||| desugar IDs and provenance. Assignment operators are preserved for lowering.
 export
 desugarSurfaceSyntax : SurfaceSourceFile -> CanonicalSourceFile
 desugarSurfaceSyntax

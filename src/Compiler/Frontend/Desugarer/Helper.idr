@@ -8,7 +8,6 @@ import Compiler.Frontend.Source
 import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.Syntax.Common
 import Compiler.Frontend.Syntax.Name
-import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Syntax.Type
 import Compiler.Frontend.Token
 
@@ -38,7 +37,6 @@ astInfoWithDesugarIdOffset astInfo desugarIdOffset =
   MkAstInfo (MkNodeId astInfo.nodeId.surfaceId (astInfo.nodeId.desugarId + desugarIdOffset)) astInfo.span
 
 ||| A quantum usage qualifier to insert into a type, and where it came from.
-public export
 record QuantumUsageInsertion where
   constructor MkQuantumUsageInsertion
   quantumUsage : QuantumUsageQualifier
@@ -106,17 +104,3 @@ moveLetQuantumUsageIntoType letQualifiers (Just typeAnnotation) =
     quantumUsageInsertionFromKeyword (MkAstNode keywordInfo _ storageQualifier) =
       map (\quantumUsage => MkQuantumUsageInsertion quantumUsage DesugaredMovedQbitQualifier (Just keywordInfo.span))
           (storageQuantumUsage storageQualifier)
-
-export
-assignmentOperatorToBinary : AssignmentOperator -> Maybe BinaryOperator
-assignmentOperatorToBinary AssignValue = Nothing
-assignmentOperatorToBinary AssignAdd = Just BinaryAdd
-assignmentOperatorToBinary AssignSubtract = Just BinarySubtract
-assignmentOperatorToBinary AssignMultiply = Just BinaryMultiply
-assignmentOperatorToBinary AssignDivide = Just BinaryDivide
-assignmentOperatorToBinary AssignRemainder = Just BinaryRemainder
-assignmentOperatorToBinary AssignBitAnd = Just BinaryBitAnd
-assignmentOperatorToBinary AssignBitOr = Just BinaryBitOr
-assignmentOperatorToBinary AssignBitXor = Just BinaryBitXor
-assignmentOperatorToBinary AssignShiftLeft = Just BinaryShiftLeft
-assignmentOperatorToBinary AssignShiftRight = Just BinaryShiftRight
