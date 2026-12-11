@@ -45,7 +45,7 @@ import Compiler.Frontend.Syntax.Type
 --   * an integer base or nested tuple index before `.<digits>`;
 --   * an expression ending in an open range `a..` before a keyword (`then`,
 --     `selse`, `=>`): a range ends without an upper bound only before a
---     delimiter (see "Right edge").
+--     delimiter (see `showBeforeKeywordDoc`).
 -- A qif branch that parentheses cannot protect is printed as a block instead
 -- (see "Quantum if branches").
 --
@@ -133,7 +133,9 @@ locatedModifier = modifier . map nodeValue
 -- the same character: `& &x` must not lex as `&&x`, and `- -x` would read
 -- like a decrement.
 prefixOperator : Char -> Lazy SourceText -> SourceText
-prefixOperator operatorCharacter operandText = text (singleton operatorCharacter) <+> (if sourceStartsWith operatorCharacter operandText then " " else "") <+> operandText
+prefixOperator operatorCharacter operandText =
+  text (singleton operatorCharacter) <+>
+    (if sourceStartsWith operatorCharacter operandText then " " else "") <+> operandText
 
 showBorrowPrefixed : BorrowKind -> Lazy SourceText -> SourceText
 showBorrowPrefixed SharedBorrow operandText = prefixOperator '&' operandText
@@ -308,7 +310,8 @@ showQuantumMatchPatternDoc (MkAstNode _ _ patternNode) =
 --------------------------------------------------------------------------------
 -- Precedence
 --------------------------------------------------------------------------------
--- Higher binds tighter; the binary levels match the parser's table.
+-- Higher binds tighter; binary levels come from Syntax.Operator, shared with
+-- the parser. The other levels place the remaining expression forms around them.
 -- An expression is parenthesized when its own precedence is below what its
 -- position requires, and in strict style whenever it is operator class.
 -- Forms ending in an open expression (return, break, sif, and qif with an
@@ -317,46 +320,14 @@ showQuantumMatchPatternDoc (MkAstNode _ _ patternNode) =
 -- could continue them does follow: `a + return b`, but `(return b) * c`.
 --------------------------------------------------------------------------------
 
-precAtomic, precPostfix, precUnary, precCast, precMul, precAdd, precShift : Nat
+precAtomic, precPostfix, precUnary, precCast, precCompare, precRange, precLowest : Nat
 precAtomic  = 110
 precPostfix = 100
 precUnary   = 90
 precCast    = 85
-precMul     = 80
-precAdd     = 75
-precShift   = 70
-
-precBitAnd, precBitXor, precBitOr, precCompare, precLogicalAnd, precLogicalOr, precRange, precLowest : Nat
-precBitAnd     = 65
-precBitXor     = 60
-precBitOr      = 55
-precCompare    = 50
-precLogicalAnd = 45
-precLogicalOr  = 40
-precRange      = 30
-precLowest     = 0
-
-binaryOperatorPrecedence : BinaryOperator -> Nat
-binaryOperatorPrecedence binaryOperator =
-  case binaryOperator of
-    BinaryMultiply     => precMul
-    BinaryDivide       => precMul
-    BinaryRemainder    => precMul
-    BinaryAdd          => precAdd
-    BinarySubtract     => precAdd
-    BinaryShiftLeft    => precShift
-    BinaryShiftRight   => precShift
-    BinaryBitAnd       => precBitAnd
-    BinaryBitXor       => precBitXor
-    BinaryBitOr        => precBitOr
-    BinaryEqual        => precCompare
-    BinaryNotEqual     => precCompare
-    BinaryGreater      => precCompare
-    BinaryGreaterEqual => precCompare
-    BinaryLess         => precCompare
-    BinaryLessEqual    => precCompare
-    BinaryLogicalAnd   => precLogicalAnd
-    BinaryLogicalOr    => precLogicalOr
+precCompare = binaryOperatorPrecedence BinaryEqual
+precRange   = 30
+precLowest  = 0
 
 -- The right operand always needs a tighter level, which makes binary operators
 -- left-associative. Comparisons are non-associative, so their left operand
@@ -445,17 +416,18 @@ isOperatorClassExpr expressionNode =
     _                => False
 
 --------------------------------------------------------------------------------
--- Edges: the child a rendering begins or ends with
+-- Leading and trailing children: the child a rendering begins or ends with
 --------------------------------------------------------------------------------
--- What precedes a rendering can join its first child, and what follows it its
--- last. The checks below walk these edges, one child deeper per step, which
--- `assert_smaller` records for the totality checker.
+-- What precedes a rendering can join its leading child, and what follows it
+-- its trailing child. The checks below walk chains of these children, one
+-- level deeper per step, which `assert_smaller` records for the totality
+-- checker.
 --------------------------------------------------------------------------------
 
 -- The child an expression's rendering begins with, when the rest of the
 -- rendering follows it, and the precedence that child is printed at.
-leftEdge : ExpressionNode phase -> Maybe (Nat, Expr phase)
-leftEdge expressionNode =
+leadingExpressionChild : ExpressionNode phase -> Maybe (Nat, Expr phase)
+leadingExpressionChild expressionNode =
   case expressionNode of
     ExprCall callee _                                             => Just (callCalleePrecedence callee.nodeValue, callee)
     ExprMethodCall receiver _ _                                   => Just (precPostfix, receiver)
@@ -468,8 +440,8 @@ leftEdge expressionNode =
     _                                                             => Nothing
 
 -- `value` with `child` in place of the child its rendering begins with.
-withLeftEdge : ExpressionNode phase -> Expr phase -> ExpressionNode phase
-withLeftEdge expressionNode child =
+replaceLeadingExpressionChild : ExpressionNode phase -> Expr phase -> ExpressionNode phase
+replaceLeadingExpressionChild expressionNode child =
   case expressionNode of
     ExprCall _ arguments                          => ExprCall child arguments
     ExprMethodCall _ methodName arguments         => ExprMethodCall child methodName arguments
@@ -483,8 +455,8 @@ withLeftEdge expressionNode child =
 
 -- The child an expression's rendering ends with, and the precedence that
 -- child is printed at.
-rightEdge : ExpressionNode phase -> Maybe (Nat, Expr phase)
-rightEdge expressionNode =
+trailingExpressionChild : ExpressionNode phase -> Maybe (Nat, Expr phase)
+trailingExpressionChild expressionNode =
   case expressionNode of
     ExprUnary _ operand                                      => Just (precUnary, operand)
     ExprBinary (MkAstNode _ _ binaryOperator) _ rightOperand => Just (binaryRightPrecedence binaryOperator, rightOperand)
@@ -504,12 +476,13 @@ isValuelessExit (ExprReturn Nothing) = True
 isValuelessExit (ExprBreak Nothing)  = True
 isValuelessExit _                    = False
 
--- Whether the right edge ends in a valueless exit at any depth. It decides on
--- parentheses itself, so unlike `endsWith` it cannot ask which are printed.
+-- Whether the chain of trailing children ends in a valueless exit at any
+-- depth. It decides on parentheses itself, so unlike
+-- `renderedExpressionEndsWith` it cannot ask which are printed.
 endsInValuelessExit : ExpressionNode phase -> Bool
 endsInValuelessExit expressionNode =
   isValuelessExit expressionNode ||
-  case rightEdge expressionNode of
+  case trailingExpressionChild expressionNode of
     Nothing         => False
     Just (_, child) => endsInValuelessExit (assert_smaller expressionNode child.nodeValue)
 
@@ -542,24 +515,31 @@ isFollowed Delimited = False
 absorbsFollowing : ExpressionNode phase -> Bool
 absorbsFollowing expressionNode = exprOwnPrecedence expressionNode == precLowest
 
--- Whether an expression is parenthesized in a position requiring `outerReq`
--- where `follows` holds. Strict style's optional parentheses are left out
--- where they cannot parse.
+-- Whether an expression is parenthesized in a position requiring
+-- `requiredPrecedence` where `follows` holds. Strict style's optional
+-- parentheses are left out where they cannot parse.
 needsParens : PrettyStyle -> Nat -> Follows -> ExpressionNode phase -> Bool
-needsParens style outerReq follows expressionNode =
-  (exprOwnPrecedence expressionNode < outerReq && (isFollowed follows || not (absorbsFollowing expressionNode))) ||
-  (isPrettyStrict style && isOperatorClassExpr expressionNode && not (endsInValuelessExit expressionNode))
+needsParens style requiredPrecedence follows expressionNode =
+  let needsPrecedenceParentheses =
+        exprOwnPrecedence expressionNode < requiredPrecedence &&
+        (isFollowed follows || not (absorbsFollowing expressionNode))
+      needsStrictStyleParentheses : Lazy Bool =
+        isPrettyStrict style && isOperatorClassExpr expressionNode &&
+        not (endsInValuelessExit expressionNode)
+  in needsPrecedenceParentheses || needsStrictStyleParentheses
 
 -- Whether the rendering of an expression, printed in a position requiring
--- `outerReq` where `follows` holds, ends with a node for which `isLast` holds.
--- The right edge inherits `follows`; a parenthesized node ends the walk.
-endsWith : (ExpressionNode phase -> Bool) -> PrettyStyle -> Nat -> Follows -> Expr phase -> Bool
-endsWith isLast style outerReq follows expression@(MkAstNode _ _ expressionNode) =
-  not (needsParens style outerReq follows expressionNode) &&
+-- `requiredPrecedence` where `follows` holds, ends with a node for which
+-- `isLast` holds. The trailing child inherits `follows`; a parenthesized node
+-- ends the walk.
+renderedExpressionEndsWith : (ExpressionNode phase -> Bool) -> PrettyStyle -> Nat -> Follows -> Expr phase -> Bool
+renderedExpressionEndsWith isLast style requiredPrecedence follows expression@(MkAstNode _ _ expressionNode) =
+  not (needsParens style requiredPrecedence follows expressionNode) &&
   (isLast expressionNode ||
-   case rightEdge expressionNode of
-     Nothing                   => False
-     Just (requirement, child) => endsWith isLast style requirement follows (assert_smaller expression child))
+    case trailingExpressionChild expressionNode of
+      Nothing => False
+      Just (childPrecedence, child) =>
+        renderedExpressionEndsWith isLast style childPrecedence follows (assert_smaller expression child))
 
 --------------------------------------------------------------------------------
 -- Statement position
@@ -569,19 +549,21 @@ endsWith isLast style outerReq follows expression@(MkAstNode _ _ expressionNode)
 -- (`isBlockLikeExpression`): `{ 1 } + 2;` is a block statement followed by
 -- `+2`. A block-like expression that starts a longer expression there is
 -- wrapped in an ExprParenthesized node before printing, at the first position
--- on the left edge whose rendering would begin with it.
+-- in the chain of leading children whose rendering would begin with it.
 --------------------------------------------------------------------------------
 
--- Walks the left edge of an expression printed in a position requiring
--- `outerReq`; a node printed in parentheses already starts with `(`. Below the
--- root every node is followed; at the root the flag never changes the result.
+-- Walks the chain of leading children of an expression printed in a position
+-- requiring `requiredPrecedence`; a node printed in parentheses already starts
+-- with `(`. Below the root every node is followed; at the root the flag never
+-- changes the result.
 parenthesizeLeadingBlock : PrettyStyle -> Nat -> Expr phase -> Expr phase
-parenthesizeLeadingBlock style outerReq expression@(MkAstNode expressionInfo metadata expressionNode) =
-  if needsParens style outerReq Followed expressionNode then expression else
-  case leftEdge expressionNode of
+parenthesizeLeadingBlock style requiredPrecedence expression@(MkAstNode expressionInfo metadata expressionNode) =
+  if needsParens style requiredPrecedence Followed expressionNode then expression else
+  case leadingExpressionChild expressionNode of
     Just (requirement, child) =>
       MkAstNode expressionInfo metadata
-        (withLeftEdge expressionNode (parenthesizeLeadingBlock style requirement (assert_smaller expression child)))
+        (replaceLeadingExpressionChild expressionNode
+          (parenthesizeLeadingBlock style requirement (assert_smaller expression child)))
     Nothing =>
       if isBlockLikeExpression expressionNode then MkAstNode expressionInfo metadata (ExprParenthesized expression) else expression
 
@@ -605,9 +587,9 @@ statementPositionExpr style expression@(MkAstNode _ _ expressionNode) =
 -- prints itself is printed in parentheses.
 --------------------------------------------------------------------------------
 
--- Whether the child on an expression's right edge is parsed as a new
--- expression, which allows struct literals again: a `return` or `break`
--- value, or a `sif` or `qif` branch.
+-- Whether an expression's trailing child is parsed as a new expression,
+-- which allows struct literals again: a `return` or `break` value, or a
+-- `sif` or `qif` branch.
 startsNewExpression : ExpressionNode phase -> Bool
 startsNewExpression expressionNode =
   case expressionNode of
@@ -635,16 +617,20 @@ ownHeadHazard endsHead structLiteralsAllowed expressionNode =
 headHazard :
      PhasePretty phase
   => PrettyStyle -> Nat -> (endsHead : Bool) -> (structLiteralsAllowed : Bool) -> Expr phase -> Bool
-headHazard style outerReq endsHead structLiteralsAllowed expression@(MkAstNode _ _ expressionNode) =
-  not (needsParens style outerReq Followed expressionNode) &&
-  (ownHeadHazard endsHead structLiteralsAllowed expressionNode ||
-   inEdge False structLiteralsAllowed (leftEdge expressionNode) ||
-   inEdge endsHead (structLiteralsAllowed || startsNewExpression expressionNode) (rightEdge expressionNode))
+headHazard style requiredPrecedence endsHead structLiteralsAllowed expression@(MkAstNode _ _ expressionNode) =
+  if needsParens style requiredPrecedence Followed expressionNode then False else
+    let expressionHasHeadHazard = ownHeadHazard endsHead structLiteralsAllowed expressionNode
+        leadingChildHasHeadHazard : Lazy Bool =
+          inChild False structLiteralsAllowed (leadingExpressionChild expressionNode)
+        trailingChildHasHeadHazard : Lazy Bool =
+          inChild endsHead (structLiteralsAllowed || startsNewExpression expressionNode)
+            (trailingExpressionChild expressionNode)
+    in expressionHasHeadHazard || leadingChildHasHeadHazard || trailingChildHasHeadHazard
   where
-    inEdge : Bool -> Bool -> Maybe (Nat, Expr phase) -> Bool
-    inEdge _ _ Nothing = False
-    inEdge childEndsHead childAllows (Just (requirement, child)) =
-      headHazard style requirement childEndsHead childAllows (assert_smaller expression child)
+    inChild : Bool -> Bool -> Maybe (Nat, Expr phase) -> Bool
+    inChild _ _ Nothing = False
+    inChild childEndsHead childAllowsStructLiterals (Just (childPrecedence, child)) =
+      headHazard style childPrecedence childEndsHead childAllowsStructLiterals (assert_smaller expression child)
 
 -- Whether a head must be printed in parentheses: it ends where the head does,
 -- and does not allow struct literals.
@@ -678,7 +664,9 @@ continuesExpression firstCharacter = firstCharacter `elem` ['(', '[', '{', '-', 
 thenBranchAtRisk : PrettyStyle -> (hasElse : Bool) -> Expr phase -> Maybe Char -> Bool
 thenBranchAtRisk style hasElse branchExpression firstCharacter =
   maybe False continuesExpression firstCharacter ||
-  (hasElse && endsWith (\expressionNode => isQIfWithoutElse expressionNode || isRangeWithoutEnd expressionNode) style precLowest Delimited branchExpression)
+  (hasElse && renderedExpressionEndsWith
+    (\expressionNode => isQIfWithoutElse expressionNode || isRangeWithoutEnd expressionNode)
+    style precLowest Delimited branchExpression)
 
 --------------------------------------------------------------------------------
 -- The recursive core: types, expressions, blocks and statements
@@ -687,8 +675,9 @@ thenBranchAtRisk style hasElse branchExpression firstCharacter =
 -- types and expressions embed blocks, blocks embed expressions and types.
 --------------------------------------------------------------------------------
 
-||| Renders an expression in a position requiring precedence `outerReq` where
-||| `follows` holds, parenthesizing it when it binds more loosely.
+||| Renders an expression in a position requiring precedence
+||| `requiredPrecedence` where `follows` holds, parenthesizing it when it binds
+||| more loosely.
 showExprAtDoc : PhasePretty phase => PrettyStyle -> Nat -> Follows -> Expr phase -> SourceText
 
 showBlockDoc : PhasePretty phase => PrettyStyle -> Block phase -> SourceText
@@ -719,7 +708,7 @@ showStatementPositionExprDoc style expression = showExprDoc style (statementPosi
 -- continue it, except as the upper bound of an open range.
 showBeforeKeywordDoc : PhasePretty phase => PrettyStyle -> Expr phase -> SourceText
 showBeforeKeywordDoc style expression =
-  showGuardedExprDoc style Delimited (endsWith isRangeWithoutEnd style precLowest Delimited expression) expression
+  showGuardedExprDoc style Delimited (renderedExpressionEndsWith isRangeWithoutEnd style precLowest Delimited expression) expression
 
 ------------------------------------------------------------------------------
 -- Types (recursive group)
@@ -820,7 +809,7 @@ showQuantumElseBranchDoc style follows = showQuantumBranchDoc style follows (\_,
 showQuantumConditionDoc : PhasePretty phase => PrettyStyle -> Expr phase -> SourceText
 showQuantumConditionDoc style qifCondition =
   showGuardedExprDoc style Followed
-    (headNeedsParens style qifCondition || endsWith isQIfWithoutElse style precLowest Followed qifCondition)
+    (headNeedsParens style qifCondition || renderedExpressionEndsWith isQIfWithoutElse style precLowest Followed qifCondition)
     qifCondition
 
 showClassicalMatchArmNodeDoc : PhasePretty phase => PrettyStyle -> ClassicalMatchArmNode phase -> SourceText
@@ -864,8 +853,8 @@ showAdjointExprDoc style (AdjointBlock adjointedBlock)          = "adjoint " <+>
 ------------------------------------------------------------------------------
 
 -- `follows`: whether something that could continue this rendering follows it,
--- inside any parentheses of its own. Its right edge inherits it; its other
--- children are followed by the rest of the rendering, or are delimited.
+-- inside any parentheses of its own. Its trailing child inherits it; its
+-- other children are followed by the rest of the rendering, or are delimited.
 showExpressionNodeBodyDoc : PhasePretty phase => PrettyStyle -> Follows -> ExpressionNode phase -> SourceText
 showExpressionNodeBodyDoc style follows expressionNode =
   case expressionNode of
@@ -946,14 +935,14 @@ showExpressionNodeBodyDoc style follows expressionNode =
 -- it. The `assert_total` breaks the cycle expression -> sub-expression; every
 -- recursive call is on a subterm.
 wrapExprDoc : PhasePretty phase => PrettyStyle -> Nat -> Follows -> ExpressionNode phase -> SourceText
-wrapExprDoc style outerReq follows expressionNode =
-  let parenthesized = needsParens style outerReq follows expressionNode
+wrapExprDoc style requiredPrecedence follows expressionNode =
+  let parenthesized = needsParens style requiredPrecedence follows expressionNode
       -- Inside parentheses, the closing `)` ends the expression.
       followsInside = if parenthesized then Delimited else follows
       renderedExpression : Lazy SourceText = assert_total $ showExpressionNodeBodyDoc style followsInside expressionNode
   in if parenthesized then parens renderedExpression else renderedExpression
 
-showExprAtDoc style outerReq follows (MkAstNode _ _ expressionNode) = wrapExprDoc style outerReq follows expressionNode
+showExprAtDoc style requiredPrecedence follows (MkAstNode _ _ expressionNode) = wrapExprDoc style requiredPrecedence follows expressionNode
 
 -- Unconstrained rendering of a raw ExpressionNode, for the Show instance.
 showExpressionNodeDoc : PhasePretty phase => PrettyStyle -> ExpressionNode phase -> SourceText

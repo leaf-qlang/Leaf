@@ -208,7 +208,7 @@ flagText flagName present = if present then flagName else ""
 --------------------------------------------------------------------------------
 -- Every renderer turns the AST piece it is given into a Forest of DebugTrees,
 -- in source order; `showAstDebug` lays the final tree out as text. A node is a
--- tree of its children; `group`, `many` and `optional` collect siblings.
+-- tree of its children; `concat`, `concatMap` and `optional` collect siblings.
 --------------------------------------------------------------------------------
 
 record DebugTree where
@@ -222,19 +222,13 @@ record DebugTree where
 Forest : Type
 Forest = List DebugTree
 
-group : List Forest -> Forest
-group = concat
-
-many : (a -> Forest) -> List a -> Forest
-many = concatMap
-
 optional : (a -> Forest) -> Maybe a -> Forest
 optional renderItem = maybe [] renderItem
 
 -- Empty payload entries are dropped.
 nodeWith : PhaseDebug phase => String -> List String -> Maybe String -> AstNode phase a -> List Forest -> Forest
 nodeWith label payload snippet (MkAstNode astInfo metadata _) children =
-  [MkDebugTree heading (provenanceText (nodeProvenance {phase} metadata)) astInfo.span snippet (group children)]
+  [MkDebugTree heading (provenanceText (nodeProvenance {phase} metadata)) astInfo.span snippet (concat children)]
   where
     heading : String
     heading = "#" ++ nodeIdText astInfo.nodeId ++ " " ++ unwords (label :: filter (/= "") payload)
@@ -323,7 +317,7 @@ debugPath : PhaseDebug phase => Path phase -> Forest
 debugPath astNode@(MkAstNode _ _ pathPayload) =
   let (segments, targetSymbol) = pathParts {phase} pathPayload
       pathText = if null segments then escapePayloadText (prettyPath {phase} pathPayload) else ""
-  in node "Path" [pathText, symbolText targetSymbol] astNode [many debugPathSegment segments]
+  in node "Path" [pathText, symbolText targetSymbol] astNode [concatMap debugPathSegment segments]
 
 debugLiteral : PhaseDebug phase => Literal phase -> Forest
 debugLiteral astNode@(MkAstNode _ _ literalNode) =
@@ -356,7 +350,7 @@ debugAttributeArgument astNode@(MkAstNode _ _ (AttributeArgumentStringLit rawSpe
 debugAttribute : PhaseDebug phase => Attribute phase -> Forest
 debugAttribute astNode@(MkAstNode _ _ (MkAttributeNode attributeName attributeArguments)) =
   node "MkAttributeNode" [flagText "args" (isJust attributeArguments)] astNode
-    [debugPlainName attributeName, many debugAttributeArgument (fromMaybe [] attributeArguments)]
+    [debugPlainName attributeName, concatMap debugAttributeArgument (fromMaybe [] attributeArguments)]
 
 debugVisibility : PhaseDebug phase => Maybe (AstNode phase VisibilityQualifier) -> Forest
 debugVisibility = optional (leaf "VisibilityQualifier")
@@ -385,10 +379,10 @@ mutual
       PatternPath patternPath                      => node "PatternPath" [] astNode [debugPath patternPath]
       PatternLiteral literalNode                   => node "PatternLiteral" [] astNode [debugLiteral literalNode]
       PatternParenthesized innerPattern            => node "PatternParenthesized" [] astNode [debugPattern innerPattern]
-      PatternTuple elementPatterns                 => node "PatternTuple" [] astNode [many debugPattern (forget elementPatterns)]
-      PatternArray elementPatterns                 => node "PatternArray" [] astNode [many debugPattern elementPatterns]
-      PatternStruct patternPath fieldPatterns      => node "PatternStruct" [] astNode [debugPath patternPath, many debugPatternField fieldPatterns]
-      PatternEnumTuple patternPath elementPatterns => node "PatternEnumTuple" [] astNode [debugPath patternPath, many debugPattern elementPatterns]
+      PatternTuple elementPatterns                 => node "PatternTuple" [] astNode [concatMap debugPattern (forget elementPatterns)]
+      PatternArray elementPatterns                 => node "PatternArray" [] astNode [concatMap debugPattern elementPatterns]
+      PatternStruct patternPath fieldPatterns      => node "PatternStruct" [] astNode [debugPath patternPath, concatMap debugPatternField fieldPatterns]
+      PatternEnumTuple patternPath elementPatterns => node "PatternEnumTuple" [] astNode [debugPath patternPath, concatMap debugPattern elementPatterns]
 
   debugPatternField : PhaseDebug phase => StructPatternField phase -> Forest
   debugPatternField astNode@(MkAstNode _ _ fieldNode) =
@@ -405,7 +399,7 @@ debugQuantumPattern astNode@(MkAstNode _ _ patternNode) =
     QuantumPatternIntegerRaw rawSpelling               => node "QuantumPatternIntegerRaw" [escapePayloadText rawSpelling] astNode []
     QuantumPatternWildcard                             => node "QuantumPatternWildcard" [] astNode []
     QuantumPatternQenumVariant variantPath binderNames =>
-      node "QuantumPatternQenumVariant" [] astNode [debugPath variantPath, many debugName binderNames]
+      node "QuantumPatternQenumVariant" [] astNode [debugPath variantPath, concatMap debugName binderNames]
 
 --------------------------------------------------------------------------------
 -- The recursive core: expressions, types, blocks and statements
@@ -436,15 +430,15 @@ mutual
       ExprBuiltin builtin     => ("ExprBuiltin", [show builtin], [])
       ExprSelf selfReceiver   => ("ExprSelf", [symbolText (selfSymbol {phase} selfReceiver)], [])
       ExprParenthesized innerExpression => ("ExprParenthesized", [], [debugExpr innerExpression])
-      ExprTuple elementExpressions      => ("ExprTuple", [], [many debugExpr (forget elementExpressions)])
-      ExprArray elementExpressions      => ("ExprArray", [], [many debugExpr elementExpressions])
+      ExprTuple elementExpressions      => ("ExprTuple", [], [concatMap debugExpr (forget elementExpressions)])
+      ExprArray elementExpressions      => ("ExprArray", [], [concatMap debugExpr elementExpressions])
       ExprRepeatedArray repeatedElement repeatCount =>
         ("ExprRepeatedArray", [], [debugExpr repeatedElement, debugExpr repeatCount])
       ExprStructLiteral valuePath fieldInitializers =>
-        ("ExprStructLiteral", [], [debugPath valuePath, many debugFieldInitializer fieldInitializers])
-      ExprCall callee arguments => ("ExprCall", [], [debugExpr callee, many debugExpr arguments])
+        ("ExprStructLiteral", [], [debugPath valuePath, concatMap debugFieldInitializer fieldInitializers])
+      ExprCall callee arguments => ("ExprCall", [], [debugExpr callee, concatMap debugExpr arguments])
       ExprMethodCall receiver methodName arguments =>
-        ("ExprMethodCall", [], [debugExpr receiver, debugMember methodName, many debugExpr arguments])
+        ("ExprMethodCall", [], [debugExpr receiver, debugMember methodName, concatMap debugExpr arguments])
       ExprField accessedObject fieldName                 => ("ExprField", [], [debugExpr accessedObject, debugMember fieldName])
       ExprTupleIndex accessedObject index                => ("ExprTupleIndex", [escapePayloadText index], [debugExpr accessedObject])
       ExprIndex accessedObject index                     => ("ExprIndex", [], [debugExpr accessedObject, debugExpr index])
@@ -460,11 +454,11 @@ mutual
       ExprSIf (MkStateIfNode sifCondition thenExpr elseExpr) =>
         ("ExprSIf", [], [debugExpr sifCondition, debugExpr thenExpr, debugExpr elseExpr])
       ExprMatch (MkClassicalMatchNode scrutinee matchArms) =>
-        ("ExprMatch", [], [debugExpr scrutinee, many debugMatchArm matchArms])
+        ("ExprMatch", [], [debugExpr scrutinee, concatMap debugMatchArm matchArms])
       ExprQMatch (MkQuantumMatchNode scrutinee matchArms) =>
-        ("ExprQMatch", [], [debugExpr scrutinee, many debugQuantumArm matchArms])
+        ("ExprQMatch", [], [debugExpr scrutinee, concatMap debugQuantumArm matchArms])
       ExprSMatch (MkStateMatchNode scrutinee matchArms) =>
-        ("ExprSMatch", [], [debugExpr scrutinee, many debugQuantumArm matchArms])
+        ("ExprSMatch", [], [debugExpr scrutinee, concatMap debugQuantumArm matchArms])
       ExprLoop loopBody                       => ("ExprLoop", [], [debugBlock loopBody])
       ExprWhile loopCondition loopBody        => ("ExprWhile", [], [debugExpr loopCondition, debugBlock loopBody])
       ExprFor binderPattern iterable loopBody => ("ExprFor", [], [debugPattern binderPattern, debugExpr iterable, debugBlock loopBody])
@@ -472,9 +466,9 @@ mutual
       ExprContinue                            => ("ExprContinue", [], [])
       ExprReturn returnValue                  => ("ExprReturn", [], [optional debugExpr returnValue])
       ExprCtrl (ControlledCallable controlQbits onBasis callable) =>
-        ("ExprCtrl", ["callable"], [many debugExpr (forget controlQbits), optional debugBasis onBasis, debugExpr callable])
+        ("ExprCtrl", ["callable"], [concatMap debugExpr (forget controlQbits), optional debugBasis onBasis, debugExpr callable])
       ExprCtrl (ControlledBlock controlQbits onBasis controlledBlock) =>
-        ("ExprCtrl", ["block"], [many debugExpr (forget controlQbits), optional debugBasis onBasis, debugBlock controlledBlock])
+        ("ExprCtrl", ["block"], [concatMap debugExpr (forget controlQbits), optional debugBasis onBasis, debugBlock controlledBlock])
       ExprAdjoint (AdjointOfCallable callable)  => ("ExprAdjoint", ["callable"], [debugExpr callable])
       ExprAdjoint (AdjointBlock adjointedBlock) => ("ExprAdjoint", ["block"], [debugBlock adjointedBlock])
 
@@ -490,7 +484,7 @@ mutual
   -- Children only: the owning node already names the construct.
   debugIf : PhaseDebug phase => ClassicalIfNode phase -> Forest
   debugIf (MkClassicalIfNode ifCondition thenBlock elseBranch) =
-    group [debugExpr ifCondition, debugBlock thenBlock, optional debugElse elseBranch]
+    concat [debugExpr ifCondition, debugBlock thenBlock, optional debugElse elseBranch]
 
   debugElse : PhaseDebug phase => ClassicalElseNode phase -> Forest
   debugElse (ElseBlock elseBlock) = debugBlock elseBlock
@@ -516,7 +510,7 @@ mutual
       TyPath typePath                 => node "TyPath" [] astNode [debugPath typePath]
       TyUnit                          => node "TyUnit" [] astNode []
       TyParenthesized nestedType      => node "TyParenthesized" [] astNode [debugTy nestedType]
-      TyTuple elementTypes            => node "TyTuple" [] astNode [many debugTy (forget elementTypes)]
+      TyTuple elementTypes            => node "TyTuple" [] astNode [concatMap debugTy (forget elementTypes)]
       TyArray elementType arrayLength => node "TyArray" [] astNode [debugTy elementType, debugExpr arrayLength]
       TySlice elementType             => node "TySlice" [] astNode [debugTy elementType]
       TyReference borrowKind nestedType =>
@@ -525,7 +519,7 @@ mutual
         node "TyQualified" [] astNode [leaf "QuantumUsageQualifier" quantumUsageQualifier, debugTy nestedType]
       TyFunction functionEffect functionParameters returnType =>
         node "TyFunction" [] astNode
-          [optional (leaf "FunctionEffect") functionEffect, many debugTypeParameter functionParameters, optional debugTy returnType]
+          [optional (leaf "FunctionEffect") functionEffect, concatMap debugTypeParameter functionParameters, optional debugTy returnType]
 
   debugTypeParameter : PhaseDebug phase => AstNode phase (FunctionTypeParameterNode phase (Expr phase)) -> Forest
   debugTypeParameter astNode@(MkAstNode _ _ (MkFunctionTypeParameterNode parameterName parameterType)) =
@@ -533,14 +527,14 @@ mutual
 
   debugBlock : PhaseDebug phase => Block phase -> Forest
   debugBlock astNode@(MkAstNode _ _ (MkBlockNode innerDocs blockStatements finalExpression)) =
-    node "MkBlockNode" [] astNode [many debugDoc innerDocs, many debugStatement blockStatements, optional debugFinalExpr finalExpression]
+    node "MkBlockNode" [] astNode [concatMap debugDoc innerDocs, concatMap debugStatement blockStatements, optional debugFinalExpr finalExpression]
 
   debugStatement : PhaseDebug phase => Statement phase -> Forest
   debugStatement astNode@(MkAstNode _ _ statementNode) =
     case statementNode of
       StatementLet (MkLetBindingNode letQualifiers letPattern typeAnnotation letInitializer) =>
         withSource "StatementLet"
-          [ many (leaf "QuantumStorageQualifier") letQualifiers, debugPattern letPattern
+          [ concatMap (leaf "QuantumStorageQualifier") letQualifiers, debugPattern letPattern
           , optional debugTy typeAnnotation, optional debugInitializer letInitializer ]
       StatementAssignment (MkAssignmentNode assignmentTarget assignmentOperator assignedValue) =>
         withSource "StatementAssignment"
@@ -554,7 +548,7 @@ mutual
   -- Children only: the marker and value belong to the let statement.
   debugInitializer : PhaseDebug phase => LetInitializerNode phase -> Forest
   debugInitializer (MkLetInitializerNode initializerMarker initializerValue) =
-    group [leaf "InitializerMarker" initializerMarker, debugExpr initializerValue]
+    concat [leaf "InitializerMarker" initializerMarker, debugExpr initializerValue]
 
   debugAssignmentTarget : PhaseDebug phase => AssignmentTarget phase -> Forest
   debugAssignmentTarget astNode@(MkAstNode _ _ targetNode) =
@@ -577,8 +571,8 @@ debugPredicate astNode@(MkAstNode _ _ predicateNode) =
     ContractBasis qbitArgument pauliString          => node "ContractBasis" [] astNode [debugExpr qbitArgument, debugPauli pauliString]
     ContractSeparable qbitArgument                  => node "ContractSeparable" [] astNode [debugExpr qbitArgument]
     ContractIsolated qbitArgument                   => node "ContractIsolated" [] astNode [debugExpr qbitArgument]
-    ContractProduct firstQbitSet otherQbitSets      => node "ContractProduct" [] astNode [many debugExpr (firstQbitSet :: forget otherQbitSets)]
-    ContractStabilized qbitArgument stabilizerTerms => node "ContractStabilized" [] astNode [debugExpr qbitArgument, many debugSignedPauli (forget stabilizerTerms)]
+    ContractProduct firstQbitSet otherQbitSets      => node "ContractProduct" [] astNode [concatMap debugExpr (firstQbitSet :: forget otherQbitSets)]
+    ContractStabilized qbitArgument stabilizerTerms => node "ContractStabilized" [] astNode [debugExpr qbitArgument, concatMap debugSignedPauli (forget stabilizerTerms)]
 
 debugContract : PhaseDebug phase => ContractClause phase (Expr phase) -> Forest
 debugContract astNode@(MkAstNode _ _ (RequiresClause predicate)) = node "RequiresClause" [] astNode [debugPredicate predicate]
@@ -589,19 +583,19 @@ debugParameter astNode@(MkAstNode _ _ parameterNode) =
   case parameterNode of
     NormalParameter parameterDocs mutability parameterName parameterType =>
       node "NormalParameter" [] astNode
-        [many debugDoc parameterDocs, optional (leaf "Mutability") mutability, debugName parameterName, debugTy parameterType]
+        [concatMap debugDoc parameterDocs, optional (leaf "Mutability") mutability, debugName parameterName, debugTy parameterType]
     ReceiverParameter parameterDocs receiverBorrow =>
-      node "ReceiverParameter" [] astNode [many debugDoc parameterDocs, optional (leaf "BorrowKind") receiverBorrow]
+      node "ReceiverParameter" [] astNode [concatMap debugDoc parameterDocs, optional (leaf "BorrowKind") receiverBorrow]
 
 -- Children only: the owning item or impl member names the declaration.
 debugFunction : PhaseDebug phase => FunctionDeclarationNode phase -> Forest
 debugFunction
     (MkFunctionDeclarationNode functionDocs functionAttributes visibility constness functionEffect functionName functionParameters returnType supportKinds contractClauses functionBody) =
-  group
-    [ many debugDoc functionDocs, many debugAttribute functionAttributes, debugVisibility visibility
+  concat
+    [ concatMap debugDoc functionDocs, concatMap debugAttribute functionAttributes, debugVisibility visibility
     , optional (leaf "FunctionConstness") constness, optional (leaf "FunctionEffect") functionEffect
-    , debugName functionName, many debugParameter functionParameters, optional debugTy returnType
-    , many (leaf "SupportKind") supportKinds, many debugContract contractClauses, debugBlock functionBody ]
+    , debugName functionName, concatMap debugParameter functionParameters, optional debugTy returnType
+    , concatMap (leaf "SupportKind") supportKinds, concatMap debugContract contractClauses, debugBlock functionBody ]
 
 -- Outer docs and attributes are listed as children, so snippets start at the
 -- declaration's head instead of repeating them.
@@ -624,25 +618,25 @@ declarationHead :
   => List (DocComment phase) -> List (Attribute phase) -> Maybe (AstNode phase VisibilityQualifier)
   -> Name phase -> List Forest
 declarationHead declarationDocs declarationAttributes visibility declaredName =
-  [many debugDoc declarationDocs, many debugAttribute declarationAttributes, debugVisibility visibility, debugName declaredName]
+  [concatMap debugDoc declarationDocs, concatMap debugAttribute declarationAttributes, debugVisibility visibility, debugName declaredName]
 
 debugStructField : PhaseDebug phase => AstNode phase (StructFieldNode phase) -> Forest
 debugStructField astNode@(MkAstNode _ _ (MkStructFieldNode declarationDocs declaredName declaredType)) =
-  node "MkStructFieldNode" [] astNode [many debugDoc declarationDocs, debugName declaredName, debugTy declaredType]
+  node "MkStructFieldNode" [] astNode [concatMap debugDoc declarationDocs, debugName declaredName, debugTy declaredType]
 
 debugEnumVariant : PhaseDebug phase => AstNode phase (EnumVariantNode phase) -> Forest
 debugEnumVariant astNode@(MkAstNode _ _ (MkEnumVariantNode declarationDocs declaredName variantBody)) =
   case variantBody of
     VariantUnit                 => variant "unit" []
-    VariantTuple payloadTypes   => variant "tuple" [many debugTy (forget payloadTypes)]
-    VariantStruct payloadFields => variant "struct" [many debugStructField payloadFields]
+    VariantTuple payloadTypes   => variant "tuple" [concatMap debugTy (forget payloadTypes)]
+    VariantStruct payloadFields => variant "struct" [concatMap debugStructField payloadFields]
   where
     variant : String -> List Forest -> Forest
-    variant variantForm payload = node "MkEnumVariantNode" [variantForm] astNode ([many debugDoc declarationDocs, debugName declaredName] ++ payload)
+    variant variantForm payload = node "MkEnumVariantNode" [variantForm] astNode ([concatMap debugDoc declarationDocs, debugName declaredName] ++ payload)
 
 debugQEnumVariant : PhaseDebug phase => AstNode phase (QEnumVariantNode phase) -> Forest
 debugQEnumVariant astNode@(MkAstNode _ _ (MkQEnumVariantNode declarationDocs declaredName payloadTypes)) =
-  node "MkQEnumVariantNode" [] astNode [many debugDoc declarationDocs, debugName declaredName, many debugTy (forget payloadTypes)]
+  node "MkQEnumVariantNode" [] astNode [concatMap debugDoc declarationDocs, debugName declaredName, concatMap debugTy (forget payloadTypes)]
 
 itemWithoutPreamble : ItemNode phase -> ItemNode phase
 itemWithoutPreamble itemNode =
@@ -664,20 +658,20 @@ debugItem astNode@(MkAstNode astInfo metadata itemNode) =
       withSource "ItemModule" ["external"] (declarationHead declarationDocs [] visibility declaredName)
     ItemModule (MkModuleDeclarationNode declarationDocs visibility declaredName (ModuleInline innerDocs moduleItems)) =>
       withSource "ItemModule" ["inline"]
-        (declarationHead declarationDocs [] visibility declaredName ++ [many debugDoc innerDocs, many debugItem moduleItems])
+        (declarationHead declarationDocs [] visibility declaredName ++ [concatMap debugDoc innerDocs, concatMap debugItem moduleItems])
     ItemUse (MkUseDeclarationNode declarationDocs visibility importPath importAlias) =>
       withSource "ItemUse" []
-        [many debugDoc declarationDocs, debugVisibility visibility, debugPath importPath, optional debugPlainName importAlias]
+        [concatMap debugDoc declarationDocs, debugVisibility visibility, debugPath importPath, optional debugPlainName importAlias]
     ItemConst (MkConstDeclarationNode declarationDocs visibility declaredName declaredType constValue) =>
       withSource "ItemConst" [] (declarationHead declarationDocs [] visibility declaredName ++ [debugTy declaredType, debugExpr constValue])
     ItemStruct (MkStructDeclarationNode declarationDocs declarationAttributes visibility declaredName structFields) =>
-      withSource "ItemStruct" [] (declarationHead declarationDocs declarationAttributes visibility declaredName ++ [many debugStructField structFields])
+      withSource "ItemStruct" [] (declarationHead declarationDocs declarationAttributes visibility declaredName ++ [concatMap debugStructField structFields])
     ItemEnum (MkEnumDeclarationNode declarationDocs declarationAttributes visibility declaredName variants) =>
-      withSource "ItemEnum" [] (declarationHead declarationDocs declarationAttributes visibility declaredName ++ [many debugEnumVariant variants])
+      withSource "ItemEnum" [] (declarationHead declarationDocs declarationAttributes visibility declaredName ++ [concatMap debugEnumVariant variants])
     ItemQEnum (MkQEnumDeclarationNode declarationDocs declarationAttributes visibility declaredName variants) =>
-      withSource "ItemQEnum" [] (declarationHead declarationDocs declarationAttributes visibility declaredName ++ [many debugQEnumVariant variants])
+      withSource "ItemQEnum" [] (declarationHead declarationDocs declarationAttributes visibility declaredName ++ [concatMap debugQEnumVariant variants])
     ItemImpl (MkImplDeclarationNode declarationDocs implTarget implFunctions) =>
-      withSource "ItemImpl" [] [many debugDoc declarationDocs, debugPath implTarget, many debugImplFunction implFunctions]
+      withSource "ItemImpl" [] [concatMap debugDoc declarationDocs, debugPath implTarget, concatMap debugImplFunction implFunctions]
   where
     withSource : String -> List String -> List Forest -> Forest
     withSource label payload =
@@ -696,4 +690,4 @@ showAstDebug : PhaseDebug phase => SourceFile phase -> String
 showAstDebug astNode@(MkAstNode astInfo _ (MkSourceFileNode fileDocs sourceFileItems)) =
   "phase=" ++ phaseLabel {phase} ++ " file=" ++ escapePayloadText astInfo.span.file ++ "\n" ++
   renderSource (layoutForest astInfo.span.file 0
-    (node "MkSourceFileNode" [] astNode [many debugDoc fileDocs, many debugItem sourceFileItems]))
+    (node "MkSourceFileNode" [] astNode [concatMap debugDoc fileDocs, concatMap debugItem sourceFileItems]))

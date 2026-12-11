@@ -175,25 +175,28 @@ unaryOperator _        = Nothing
 
 public export
 binaryOperator : Symbol -> Maybe (BinaryOperator, Nat)
-binaryOperator SymStar   = Just (BinaryMultiply, 80)
-binaryOperator SymSlash  = Just (BinaryDivide, 80)
-binaryOperator SymPercent = Just (BinaryRemainder, 80)
-binaryOperator SymPlus   = Just (BinaryAdd, 75)
-binaryOperator SymMinus  = Just (BinarySubtract, 75)
-binaryOperator SymShl    = Just (BinaryShiftLeft, 70)
-binaryOperator SymShr    = Just (BinaryShiftRight, 70)
-binaryOperator SymAmp    = Just (BinaryBitAnd, 65)
-binaryOperator SymCaret  = Just (BinaryBitXor, 60)
-binaryOperator SymPipe   = Just (BinaryBitOr, 55)
-binaryOperator SymLt     = Just (BinaryLess, 50)
-binaryOperator SymLe     = Just (BinaryLessEqual, 50)
-binaryOperator SymGt     = Just (BinaryGreater, 50)
-binaryOperator SymGe     = Just (BinaryGreaterEqual, 50)
-binaryOperator SymEqEq   = Just (BinaryEqual, 50)
-binaryOperator SymNotEq  = Just (BinaryNotEqual, 50)
-binaryOperator SymAndAnd = Just (BinaryLogicalAnd, 45)
-binaryOperator SymOrOr   = Just (BinaryLogicalOr, 40)
-binaryOperator _         = Nothing
+binaryOperator symbol = do
+  operatorValue <- case symbol of
+    SymStar    => Just BinaryMultiply
+    SymSlash   => Just BinaryDivide
+    SymPercent => Just BinaryRemainder
+    SymPlus    => Just BinaryAdd
+    SymMinus   => Just BinarySubtract
+    SymShl     => Just BinaryShiftLeft
+    SymShr     => Just BinaryShiftRight
+    SymAmp     => Just BinaryBitAnd
+    SymCaret   => Just BinaryBitXor
+    SymPipe    => Just BinaryBitOr
+    SymLt      => Just BinaryLess
+    SymLe      => Just BinaryLessEqual
+    SymGt      => Just BinaryGreater
+    SymGe      => Just BinaryGreaterEqual
+    SymEqEq    => Just BinaryEqual
+    SymNotEq   => Just BinaryNotEqual
+    SymAndAnd  => Just BinaryLogicalAnd
+    SymOrOr    => Just BinaryLogicalOr
+    _          => Nothing
+  pure (operatorValue, binaryOperatorPrecedence operatorValue)
 
 public export
 rangeOperator : Symbol -> Maybe RangeOperator

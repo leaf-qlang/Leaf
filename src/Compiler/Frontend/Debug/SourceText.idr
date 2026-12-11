@@ -71,7 +71,11 @@ export
 sourceStartsWith : Char -> SourceText -> Bool
 sourceStartsWith expectedCharacter document = sourceFirstChar document == Just expectedCharacter
 
--- Returns at most `limit` escaped characters, including an ellipsis if needed.
+||| Renders a bounded prefix without evaluating the rest of the document.
+||| `escape` must return a nonempty character list for every input character.
+||| `limit` counts characters after escaping, including the ellipsis when the
+||| output is truncated. Escape sequences are kept whole, so the result may
+||| be shorter than the limit. A zero limit returns "" without reading the document.
 export
 renderSourcePreview : (escape : Char -> List Char) -> (limit : Nat) -> SourceText -> String
 renderSourcePreview escape Z _ = ""

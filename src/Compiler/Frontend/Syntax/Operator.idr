@@ -20,9 +20,9 @@ import Language.Reflection
 -- Each enum comes with a `show...Leaf` function giving the exact source
 -- spelling, following the Token.idr convention, so diagnostics can quote the
 -- operator as written. There are no `fromString` inverses: operators are
--- recognized by the parser from `Symbol` tokens (via its precedence table),
--- never from strings. Precedence and associativity are likewise parser
--- concerns and deliberately absent from this module.
+-- recognized by the parser from `Symbol` tokens, never from strings. Binary
+-- precedence is shared here so parsing and pretty-printing use the same
+-- binding strengths.
 --------------------------------------------------------------------------------
 
 --------------------------------------------------------------------------------
@@ -138,6 +138,32 @@ showBinaryOperatorLeaf binaryOperator =
 public export
 implementation Show BinaryOperator where
   show = showBinaryOperatorLeaf
+
+||| Binary operator precedence. Higher values bind more tightly.
+||| Casts, unary operators and postfix expressions bind more tightly
+||| than these operators; ranges bind less tightly.
+public export
+binaryOperatorPrecedence : BinaryOperator -> Nat
+binaryOperatorPrecedence binaryOperator =
+  case binaryOperator of
+    BinaryMultiply     => 80
+    BinaryDivide       => 80
+    BinaryRemainder    => 80
+    BinaryAdd          => 75
+    BinarySubtract     => 75
+    BinaryShiftLeft    => 70
+    BinaryShiftRight   => 70
+    BinaryBitAnd       => 65
+    BinaryBitXor       => 60
+    BinaryBitOr        => 55
+    BinaryEqual        => 50
+    BinaryNotEqual     => 50
+    BinaryGreater      => 50
+    BinaryGreaterEqual => 50
+    BinaryLess         => 50
+    BinaryLessEqual    => 50
+    BinaryLogicalAnd   => 45
+    BinaryLogicalOr    => 40
 
 --------------------------------------------------------------------------------
 -- Assignment operators
