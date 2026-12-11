@@ -223,6 +223,8 @@ data TypeError
   | QuantumUsageMismatch QuantumUsageQualifier QuantumUsageQualifier SourceSpan  -- required, actual, ex: let affine r = H(q); with q linear
   | BreakValueInUnitLoop SourceSpan                            -- break with a value inside while or for
   | AssignmentThroughSharedReference SourceSpan                -- ex: r[0] = 0; where r: &[i32]
+  | AssignmentThroughQbitReference SourceSpan                  -- ex: p.1 = 5; where p: &(qbit, i32), or qs[0] = q; where qs: &[qbit]
+  | DereferenceOfQbitReference SourceSpan                      -- ex: *q where q: &qbit, or *p where p: &(qbit, i32)
   -- Effects and attributes
   | InvalidAttributeEffect String FunctionEffect SourceSpan    -- attribute, function effect, ex: #[qasm_gate] general fn
   | JumpOutOfQuantumBlock String SourceSpan                    -- jump keyword leaving a ctrl or adjoint block
@@ -323,6 +325,10 @@ showTypeError typeError =
       at sourceSpan "A 'while' or 'for' loop cannot break with a value."
     AssignmentThroughSharedReference sourceSpan =>
       at sourceSpan "Cannot assign through a shared reference."
+    AssignmentThroughQbitReference sourceSpan =>
+      at sourceSpan "Nothing behind a qbit reference can be assigned; apply quantum operations through the reference, or take the value owned and return it instead."
+    DereferenceOfQbitReference sourceSpan =>
+      at sourceSpan "A qbit reference cannot be dereferenced; apply the operation to the reference directly, as in H(q)."
     InvalidAttributeEffect attributeName functionEffect sourceSpan =>
       at sourceSpan $ "The attribute '" ++ attributeName ++ "' is not allowed on a function with effect '" ++ show functionEffect ++ "'."
     JumpOutOfQuantumBlock jumpKeyword sourceSpan =>
