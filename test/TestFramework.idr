@@ -38,8 +38,8 @@ test testName (MkDiagnostic actualValue expectedValue) =
 ||| A test of multi-line text, such as a printed tree. A failure prints the
 ||| expected and the actual text line by line, instead of as one escaped string.
 export
-testText : String -> Diagnostic String -> List TestResult
-testText testName (MkDiagnostic actualText expectedText) =
+testMultilineText : String -> Diagnostic String -> List TestResult
+testMultilineText testName (MkDiagnostic actualText expectedText) =
   [
     MkTestResult testName (if actualText == expectedText then Nothing else Just mismatchReport)
   ]

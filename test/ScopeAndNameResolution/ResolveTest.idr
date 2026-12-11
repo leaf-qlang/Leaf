@@ -391,7 +391,7 @@ blockConstructProgram blockConstruct =
 
 scopeStructureTests : List TestResult
 scopeStructureTests = Test.do
-  testText "a mutable local is declared, read, assigned and read again" $
+  testMultilineText "a mutable local is declared, read, assigned and read again" $
     scopeTreeOf "fn f() { let mut x@x = 1; let y@y = x@x; x@x = y@y; x@x; }" `shouldBe` """
       [module]
         function f
@@ -405,7 +405,7 @@ scopeStructureTests = Test.do
             read x@x
       """
 
-  testText "a local declared without an initializer is assigned and then read" $
+  testMultilineText "a local declared without an initializer is assigned and then read" $
     scopeTreeOf "fn f() { let mut x@x: i32; x@x = 1; x@x; }" `shouldBe` """
       [module]
         function f
@@ -416,7 +416,7 @@ scopeStructureTests = Test.do
             read x@x
       """
 
-  testText "each function has its own parameter scope, which records the parameters' mutability" $
+  testMultilineText "each function has its own parameter scope, which records the parameters' mutability" $
     scopeTreeOf "fn f(mut x@fx: i32, y@fy: i32) { let z = x@fx; y@fy; } fn g(x@gx: i32) { x@gx; }" `shouldBe` """
       [module]
         function f
@@ -434,7 +434,7 @@ scopeStructureTests = Test.do
             read x@gx
       """
 
-  testText "destructuring declares each binder with its own mutability, and wildcards declare nothing" $
+  testMultilineText "destructuring declares each binder with its own mutability, and wildcards declare nothing" $
     scopeTreeOf "fn f() { let (mut a@a, (_, b@b)) = (1, (2, 3)); let [mut c@c, _, d@d] = [4, 5, 6]; a@a; b@b; c@c; d@d; }" `shouldBe` """
       [module]
         function f
@@ -450,7 +450,7 @@ scopeStructureTests = Test.do
             read d@d
       """
 
-  testText "nested for loops shadow the parameter, and each loop's binder is visible only in its body" $
+  testMultilineText "nested for loops shadow the parameter, and each loop's binder is visible only in its body" $
     scopeTreeOf """
       fn f(i@param: i32) {
           for i@outer in [i@param] {
@@ -480,7 +480,7 @@ scopeStructureTests = Test.do
                     read i@inner
       """
 
-  testText "if, else-if and else branches have sibling block scopes, and their conditions are read outside them" $
+  testMultilineText "if, else-if and else branches have sibling block scopes, and their conditions are read outside them" $
     scopeTreeOf """
       fn f(flag@flag: bool) {
           if flag@flag { let x@first = 1; x@first; }
@@ -508,7 +508,7 @@ scopeStructureTests = Test.do
               read x@third
       """
 
-  testText "a plain block has a scope of its own" $
+  testMultilineText "a plain block has a scope of its own" $
     scopeTreeOf (blockConstructProgram "") `shouldBe` """
       [module]
         function f
@@ -521,7 +521,7 @@ scopeStructureTests = Test.do
               read inner@inner
       """
 
-  testText "a loop body has a scope of its own" $
+  testMultilineText "a loop body has a scope of its own" $
     scopeTreeOf (blockConstructProgram "loop") `shouldBe` """
       [module]
         function f
@@ -534,7 +534,7 @@ scopeStructureTests = Test.do
               read inner@inner
       """
 
-  testText "a while body has a scope of its own" $
+  testMultilineText "a while body has a scope of its own" $
     scopeTreeOf (blockConstructProgram "while true") `shouldBe` """
       [module]
         function f
@@ -547,7 +547,7 @@ scopeStructureTests = Test.do
               read inner@inner
       """
 
-  testText "a controlled block has a scope of its own" $
+  testMultilineText "a controlled block has a scope of its own" $
     scopeTreeOf (blockConstructProgram "ctrl(&q@q)") `shouldBe` """
       [module]
         function f
@@ -561,7 +561,7 @@ scopeStructureTests = Test.do
               read inner@inner
       """
 
-  testText "an adjoint block has a scope of its own" $
+  testMultilineText "an adjoint block has a scope of its own" $
     scopeTreeOf (blockConstructProgram "adjoint") `shouldBe` """
       [module]
         function f
@@ -574,7 +574,7 @@ scopeStructureTests = Test.do
               read inner@inner
       """
 
-  testText "a controlled block reads its controls before its own scope begins" $
+  testMultilineText "a controlled block reads its controls before its own scope begins" $
     scopeTreeOf "fn f(q@q: qbit, r@r: qbit) { ctrl(&q@q, &r@r) { let q@inner = 1; q@inner; r@r; } q@q; r@r; }" `shouldBe` """
       [module]
         function f
@@ -592,7 +592,7 @@ scopeStructureTests = Test.do
               read r@r
       """
 
-  testText "functions and constants are declared in the module scope, and public ones are marked pub" $
+  testMultilineText "functions and constants are declared in the module scope, and public ones are marked pub" $
     scopeTreeOf "pub const n@n: i32 = 1; pub fn f() { n@n; } fn g() {}" `shouldBe` """
       [module]
         pub constant n@n
@@ -605,7 +605,7 @@ scopeStructureTests = Test.do
           [block]
       """
 
-  testText "a compound assignment assigns its target and reads its value, each once" $
+  testMultilineText "a compound assignment assigns its target and reads its value, each once" $
     scopeTreeOf "fn f(mut x@x: i32, y@y: i32) { x@x += y@y; }" `shouldBe` """
       [module]
         function f
@@ -617,7 +617,7 @@ scopeStructureTests = Test.do
             read y@y
       """
 
-  testText "a block in a compound assignment's index has one scope, and its local does not escape it" $
+  testMultilineText "a block in a compound assignment's index has one scope, and its local does not escape it" $
     scopeTreeOf "fn f(mut a@a: [i32; 2], i@parameter: i32) { a@a[{ let i@local = 0; i@local }] += 1; i@parameter; }" `shouldBe` """
       [module]
         function f
@@ -633,7 +633,7 @@ scopeStructureTests = Test.do
       """
 
   -- Assigning through a reference reads the reference; it does not assign it.
-  testText "a dereference assignment reads both references" $
+  testMultilineText "a dereference assignment reads both references" $
     scopeTreeOf "fn f(r@r: &mut i32, s@s: &i32) { *r@r = *s@s; }" `shouldBe` """
       [module]
         function f
@@ -645,7 +645,7 @@ scopeStructureTests = Test.do
             read s@s
       """
 
-  testText "a block in a compound dereference target has one scope, and its local does not escape it" $
+  testMultilineText "a block in a compound dereference target has one scope, and its local does not escape it" $
     scopeTreeOf "fn f(mut a@a: i32, r@parameter: &mut i32) { *{ let r@local = &mut a@a; r@local } += 1; r@parameter; }" `shouldBe` """
       [module]
         function f
@@ -660,7 +660,7 @@ scopeStructureTests = Test.do
               read r@local
       """
 
-  testText "a block in a compound assignment's index has one scope even without names" $
+  testMultilineText "a block in a compound assignment's index has one scope even without names" $
     scopeTreeOf "fn f(mut a@a: [i32; 2]) { a@a[{ 0 }] += 1; }" `shouldBe` """
       [module]
         function f
@@ -671,7 +671,7 @@ scopeStructureTests = Test.do
             [block]
       """
 
-  testText "nested compound assignments in indices have one scope per block" $
+  testMultilineText "nested compound assignments in indices have one scope per block" $
     scopeTreeOf "fn f(mut a@a: [i32; 2]) { a@a[{ let i@i = 0; let mut b@b = [0]; b@b[{ i@i }] += 1; i@i }] += 1; }" `shouldBe` """
       [module]
         function f
@@ -688,7 +688,7 @@ scopeStructureTests = Test.do
                 read i@i
       """
 
-  testText "array lengths in a signature are read in the function scope, and those in the body in its block" $
+  testMultilineText "array lengths in a signature are read in the function scope, and those in the body in its block" $
     scopeTreeOf "const n@n: i32 = 2; fn f(value: &([i32; n@n], &[i32])) -> [i32; n@n] { let values: [i32; n@n] = [0; n@n]; }" `shouldBe` """
       [module]
         constant n@n
@@ -703,7 +703,7 @@ scopeStructureTests = Test.do
             read n@n
       """
 
-  testText "nested tuple and array patterns declare only their named binders" $
+  testMultilineText "nested tuple and array patterns declare only their named binders" $
     scopeTreeOf "fn f() { let (a@a, [_, b@b]) = (1, [2, 3]); }" `shouldBe` """
       [module]
         function f
@@ -713,7 +713,7 @@ scopeStructureTests = Test.do
             local b@b
       """
 
-  testText "a local shadowed in the same scope stays declared, and the reads before the shadowing stay with it" $
+  testMultilineText "a local shadowed in the same scope stays declared, and the reads before the shadowing stay with it" $
     scopeTreeOf "const n: i32 = 1; fn f(x@x: i32) { let y@first = x@x; let y@second = y@first; y@second; }" `shouldBe` """
       [module]
         constant n
@@ -728,7 +728,7 @@ scopeStructureTests = Test.do
             read y@second
       """
 
-  testText "a constant's initializer is read in the module scope and may name a later constant" $
+  testMultilineText "a constant's initializer is read in the module scope and may name a later constant" $
     scopeTreeOf "const first@first: i32 = later@later; const later@later: i32 = 2; fn f() { first@first; later@later; }" `shouldBe` """
       [module]
         constant first@first
@@ -741,7 +741,7 @@ scopeStructureTests = Test.do
             read later@later
       """
 
-  testText "a constant pattern matches the constant and declares no local" $
+  testMultilineText "a constant pattern matches the constant and declares no local" $
     scopeTreeOf "const U@const: () = (); fn f() { let U@const = (); U@const; }" `shouldBe` """
       [module]
         constant U@const
@@ -940,7 +940,7 @@ diagnosticDetailTests = Test.do
 
 forPatternTests : List TestResult
 forPatternTests = Test.do
-  testText "a for pattern may repeat a constant pattern, and declares no local" $
+  testMultilineText "a for pattern may repeat a constant pattern, and declares no local" $
     scopeTreeOfAfterMovingLetPatternIntoFor "const U@const: () = (); fn f() { let (U@const, U@const) = ((), ()); for unused in [((), ())] { U@const; } }" `shouldBe` """
       [module]
         constant U@const
