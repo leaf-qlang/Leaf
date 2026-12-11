@@ -667,9 +667,9 @@ headNeedsParens style = headHazard style precLowest True False
 --------------------------------------------------------------------------------
 
 -- First characters of the tokens that can continue an expression: `(`, `[`,
--- a block's `{`, `-`, `&`, and the `.` of `..`.
+-- a block's `{`, `-`, `&`, `*`, and the `.` of `..`.
 continuesExpression : Char -> Bool
-continuesExpression firstCharacter = firstCharacter `elem` ['(', '[', '{', '-', '&', '.']
+continuesExpression firstCharacter = firstCharacter `elem` ['(', '[', '{', '-', '&', '*', '.']
 
 -- Whether a then-branch, given its rendering's first character, would join
 -- the condition or, when `qelse` follows, take it or read it as the bound of
@@ -903,6 +903,7 @@ showExpressionNodeBodyDoc style follows expressionNode =
         UnaryNegate            => prefixOperator '-' operandText
         UnaryLogicalNot        => "!" <+> operandText
         UnaryBorrow borrowKind => showBorrowPrefixed borrowKind operandText
+        UnaryDereference       => "*" <+> operandText
     ExprBinary (MkAstNode _ _ binaryOperator) leftOperand rightOperand =>
       showExprAtDoc style (binaryLeftPrecedence binaryOperator) Followed leftOperand <+> " " <+> text (show binaryOperator) <+> " " <+>
         showExprAtDoc style (binaryRightPrecedence binaryOperator) follows rightOperand
@@ -970,6 +971,7 @@ showAssignmentTargetNodeDoc style targetNode =
     AssignTargetField targetObject fieldName => targetObjectDoc precPostfix targetObject <+> "." <+> showMemberNameDoc fieldName
     AssignTargetTupleIndex targetObject@(MkAstNode _ _ tupleBaseNode) index =>
       targetObjectDoc (tupleIndexBasePrecedence tupleBaseNode) targetObject <+> "." <+> text index
+    AssignTargetDereference targetReference  => "*" <+> showExprAtDoc style precUnary Followed targetReference
   where
     -- The object before `[`, `.` or `.<digits>`, which starts the statement.
     targetObjectDoc : Nat -> Expr phase -> SourceText

@@ -108,6 +108,17 @@ runExpressionParseTests = runTests $ Test.do
   test "index and field expressions are assignment targets" $
     printsUnchangedStrict "fn assign() { a[i] = 1; p.x = 2; }"
 
+  test "a dereference is an assignment target, also with a compound operator" $
+    printsUnchangedStrict "fn assign() { *r = 5; *r += 1; }"
+
+  test "a dereference target groups its operand like a dereference expression" $
+    parseAndPrettyPrintStrict "fn assign() {**r = 5; *a[i] = 1; *(a + b) = 2;}" `shouldBe`
+      Right "fn assign() { *(*r) = 5; *a[i] = 1; *((a + b)) = 2; }"
+
+  test "a parenthesized dereference is the object of index and tuple-index targets" $
+    parseAndPrettyPrintStrict "fn assign() {(*r).0 = 1; (*r)[i] = 2;}" `shouldBe`
+      Right "fn assign() { ((*r)).0 = 1; ((*r))[i] = 2; }"
+
   test "a call is not an assignment target" $
     parseErrorDetails "fn f() {f() = 1;}" `shouldBe`
       parseErrorAt (1, 13) (1, 14) "Expression is not a valid assignment target."
@@ -238,6 +249,22 @@ runExpressionParseTests = runTests $ Test.do
   test "unary operators nest and bind looser than postfix operators" $
     parseAndPrettyPrintStrict "fn unary() {!!flag; -f(x); &values[i]}" `shouldBe`
       Right "fn unary() { (!(!flag)); (-f(x)); (&values[i]) }"
+
+  test "a dereference nests with the other prefix operators" $
+    parseAndPrettyPrintStrict "fn deref() {*r; **r; -*r; &*r; &mut *r; *&x}" `shouldBe`
+      Right "fn deref() { (*r); (*(*r)); (-(*r)); (&(*r)); (&mut (*r)); (*(&x)) }"
+
+  test "a dereference binds looser than postfix operators" $
+    parseAndPrettyPrintStrict "fn deref() {*r.0; *a[i]; *f(x); (*r).0}" `shouldBe`
+      Right "fn deref() { (*r.0); (*a[i]); (*f(x)); ((*r)).0 }"
+
+  test "a prefix star after a binary star is a dereference" $
+    parseAndPrettyPrintStrict "fn deref() {a * *b; a**b}" `shouldBe`
+      Right "fn deref() { (a * (*b)); (a * (*b)) }"
+
+  test "a dereference parses on any expression" $
+    parseAndPrettyPrintStrict "fn deref() {*5; *(a + b); *true}" `shouldBe`
+      Right "fn deref() { (*5); (*((a + b))); (*true) }"
 
   test "multiplicative operators bind tighter than additive ones, left to right" $
     parseAndPrettyPrintStrict "fn arithmetic() {1 + 2 * 3; 8 / 2 % 3 - 1}" `shouldBe`

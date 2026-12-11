@@ -138,10 +138,15 @@ runASTPrettyPrinterTests = runTests $ Test.do
          "qif 0 { return qif 1 2 } qelse 3"
 
   -- The condition is the longest expression, so these branches would join it:
-  -- `qif 0 -2` is `0 - 2` and `qif 0 (1)` the call `0(1)`.
+  -- `qif 0 -2` is `0 - 2`, `qif q *r` is `q * r` and `qif 0 (1)` the call `0(1)`.
   test "a negated quantum then-branch is printed as a block" $
     inBothStyles (\style => showExpr style (qif (integer "0") (negated (integer "2")) Nothing))
       `shouldBe` ["qif 0 { -2 }", "qif 0 { (-2) }"]
+
+  test "a dereferenced quantum then-branch is printed as a block" $
+    let dereferenced = surface (ExprUnary (surface UnaryDereference) (nameExpr "r"))
+    in inBothStyles (\style => showExpr style (qif (nameExpr "q") dereferenced Nothing))
+      `shouldBe` ["qif q { *r }", "qif q { (*r) }"]
 
   test "parenthesized and tuple quantum then-branches are printed as blocks" $
     let grouped = surface (ExprParenthesized (integer "1"))
@@ -237,6 +242,18 @@ runASTPrettyPrinterTests = runTests $ Test.do
 
   test "repeated prefix operators are spaced apart" $
     printsAsWritten "fn f() { - -x; a - - -b; & &x; !!x; }"
+
+  test "a dereference needs no space after another prefix operator" $
+    printsAsWritten "fn f() { **x; -*x; *-x; &*x; &mut *x; *&x; !*x; a * *b; }"
+
+  test "dereferences round trip in expressions and assignment targets" $
+    roundTrips ("fn f() { *r.0; (*r).0; *a[i]; (*a)[i]; *f(x); (*f)(x); *r as i32; " ++
+                "*r = 5; **r += 1; (*r).0 = 1; (*r)[i] = 2; *(a + b) = 3; *{ r } = 4; " ++
+                "{ a } *r; if c { } *r = 5; }")
+
+  test "lax style keeps only the parentheses a dereference needs" $
+    canonicalContains ["(*r).0 = 1;", "(*a)[i] = 2;", "*r.0;", "*a[i];", "**r = 3;"]
+      "fn f() { (*r).0 = 1; (*a)[i] = 2; (*r.0); (*a[i]); *(*r) = 3; }"
 
   test "quantum blocks used as postfix bases remain expressions" $
     roundTrips ("fn f() { (adjoint { g })(); (adjoint { q })[0]; (ctrl(c) { q }).x; " ++

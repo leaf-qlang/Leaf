@@ -56,6 +56,7 @@ data UnaryOperator
   = UnaryNegate             -- -x
   | UnaryLogicalNot         -- !x: logical not on bool, flip on bit, bitwise not on integers
   | UnaryBorrow BorrowKind  -- &x / &mut x
+  | UnaryDereference        -- *x: the value behind the reference x
 
 %runElab derive "UnaryOperator" [Eq]
 
@@ -66,6 +67,7 @@ showUnaryOperatorLeaf unaryOperator =
     UnaryNegate     => "-"
     UnaryLogicalNot => "!"
     UnaryBorrow borrowKind => showBorrowKindLeaf borrowKind
+    UnaryDereference => "*"
 
 public export
 implementation Show UnaryOperator where

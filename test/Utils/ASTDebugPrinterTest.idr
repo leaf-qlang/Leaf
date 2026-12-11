@@ -339,6 +339,10 @@ runASTDebugPrinterTests = runTests $ Test.do
                    "AssignmentOperator +=", "ExprBinary", "LiteralIntegerRaw 5", "MemberName x"]
       "fn f() { x = 1 + 2; a[0] += 3; p.x = 4; t.0 = 5; }" `shouldBe` Right []
 
+  test "a dereference target and a dereference operator are traversed" $
+    missingFromParsed ["AssignTargetDereference", "Name r", "ExprUnary", "UnaryOperator *", "Name s"]
+      "fn f() { *r = *s; }" `shouldBe` Right []
+
   test "statements carry their strict source" $
     missingFromParsed ["StatementAssignment @1:10-20 `x = (1 + 2);`"] "fn f() { x = 1 + 2; }" `shouldBe` Right []
 

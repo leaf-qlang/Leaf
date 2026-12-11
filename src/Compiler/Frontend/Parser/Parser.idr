@@ -1150,10 +1150,10 @@ mutual
                finalNodeId)
               finalTokens
 
-  ||| Parses prefix negation, logical not, shared borrow, mutable borrow, or a postfix expression.
-  ||| `&mut` is matched here directly since it is the only two-token prefix;
+  ||| Parses prefix negation, logical not, shared borrow, mutable borrow, dereference, or a
+  ||| postfix expression. `&mut` is matched here directly since it is the only two-token prefix;
   ||| every single-token prefix operator is dispatched through `unaryOperator`.
-  ||| Tested by: `fn unary() {-x; !x; &x; &mut x}`.
+  ||| Tested by: `fn unary() {-x; !x; &x; &mut x; *x}`.
   parseUnaryExpression :
        {0 root : List (Bounded Token)}
     -> ExpressionRule True root
@@ -2359,7 +2359,7 @@ parseLetStatement _ _ ((B token bounds) :: _) _ _ =
   Fail0 (B (Expected ["let"] (describeToken token)) bounds)
 
 ||| Converts a valid target expression plus an assignment operator and value into a statement.
-||| Only names, field access, and indexing can become assignment targets. The target
+||| Only names, field access, indexing and dereference can become assignment targets. The target
 ||| is normalized into a dedicated assignment-target AST node before the right-hand
 ||| expression is parsed. This parser also consumes the required trailing semicolon,
 ||| so callers resume directly at the next block item.

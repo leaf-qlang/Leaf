@@ -170,6 +170,7 @@ unaryOperator : Symbol -> Maybe UnaryOperator
 unaryOperator SymMinus = Just UnaryNegate
 unaryOperator SymBang  = Just UnaryLogicalNot
 unaryOperator SymAmp   = Just (UnaryBorrow SharedBorrow)
+unaryOperator SymStar  = Just UnaryDereference
 unaryOperator _        = Nothing
 
 public export
@@ -296,6 +297,7 @@ assignmentTargetFromExpression (MkAstNode _ _ expressionNode) =
     ExprIndex targetObject index => Just (AssignTargetIndex targetObject index)
     ExprField targetObject fieldName => Just (AssignTargetField targetObject fieldName)
     ExprTupleIndex targetObject tupleIndexRawText => Just (AssignTargetTupleIndex targetObject tupleIndexRawText)
+    ExprUnary (MkAstNode _ _ UnaryDereference) targetReference => Just (AssignTargetDereference targetReference)
     _ => Nothing
 
 public export

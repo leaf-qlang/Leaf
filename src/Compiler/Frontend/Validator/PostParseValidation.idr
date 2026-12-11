@@ -707,6 +707,7 @@ mutual
         validateExpression context targetObject ++ validateExpression context index
       AssignTargetField targetObject _            => validateExpression context targetObject
       AssignTargetTupleIndex targetObject _       => validateExpression context targetObject
+      AssignTargetDereference targetReference     => validateExpression context targetReference
 
   ------------------------------------------------------------------
   -- Expressions

@@ -1271,6 +1271,7 @@ mutual
             operandType <- inferNestedExpression operand
             typeLogicalNot expressionInfo.span operandType
           (UnaryBorrow borrowKind, _) => ?inferExpressionBorrowHole
+          (UnaryDereference, _) => ?inferExpressionDereferenceHole
       -- The right operand of `&&` and `||` may not run, so, as in Rust, the path after the
       -- operator has diverged only when it had diverged after the left operand.
       ExprBinary (MkAstNode _ _ binaryOperator) left right => do
@@ -1709,6 +1710,7 @@ writeBackInferenceResults = do
         UnaryNegate => ignore (typeNegation operationSpan operandType)
         UnaryLogicalNot => ignore (typeLogicalNot operationSpan operandType)
         UnaryBorrow _ => unreachable __FILE__ {function = "writeBackInferenceResults"} {reason = "a borrow is never a deferred type rule check"}
+        UnaryDereference => ?checkDeferredDereferenceCheckHole
     checkDeferredTypeRuleCheck (DeferredBinaryOperatorCheck operationSpan binaryOperator leftType rightType) =
       if binaryOperator `elem` [BinaryAdd, BinarySubtract, BinaryMultiply, BinaryDivide, BinaryRemainder]
         then ignore (typeArithmeticOperation binaryOperator operationSpan leftType rightType)

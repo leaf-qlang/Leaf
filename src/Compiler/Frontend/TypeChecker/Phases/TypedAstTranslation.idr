@@ -287,6 +287,8 @@ mutual
           AssignTargetTupleIndex
             (translateExpression targetObject)
             tupleIndexRawText
+        AssignTargetDereference targetReference =>
+          AssignTargetDereference (translateExpression targetReference)
 
   translateStatement : Statement ResolvedAstPhase -> Statement TypedAstPhase
   translateStatement (MkAstNode statementAstInfo (MkProvenanceMetadata provenance) statementNode) =

@@ -221,7 +221,8 @@ mutual
           walkExpression targetInfo.nodeId targetObject <+> walkExpression targetInfo.nodeId indexExpression
         AssignTargetField targetObject fieldName =>
           walkExpression targetInfo.nodeId targetObject <+> scopedNode targetInfo.nodeId "member name" fieldName.astInfo
-        AssignTargetTupleIndex targetObject _ => walkExpression targetInfo.nodeId targetObject)
+        AssignTargetTupleIndex targetObject _ => walkExpression targetInfo.nodeId targetObject
+        AssignTargetDereference targetReference => walkExpression targetInfo.nodeId targetReference)
 
   covering
   walkType : (parentNodeId : NodeId) -> ResolvedTy -> ResolvedAstContents

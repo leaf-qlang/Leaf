@@ -273,6 +273,11 @@ runPostParseValidationTests = runTests $ Test.do
     validationMessages "fn f() {continue;}" `shouldBe`
       Right [messageAt (1, 9) "`continue` found outside of a loop"]
 
+  -- One message shows that the block is validated, and validated once.
+  test "a break in a block inside a dereference target is rejected once" $
+    validationMessages "fn f() { *{ break; r } = 1; }" `shouldBe`
+      Right [messageAt (1, 13) "`break` found outside of a loop"]
+
   test "return in a constant initializer is rejected after parsing" $
     validationMessages "const N: i64 = return 4;" `shouldBe`
       Right [messageAt (1, 16) "`return` found outside of a function body"]

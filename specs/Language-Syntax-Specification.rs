@@ -274,9 +274,18 @@ t.0 = 3;
 let x = 10;
 let r: &i32 = &x;
 
+// the Rust-style dereference operator '*' reads the value behind a reference:
+let y: i32 = *r;
+
 // mutable reference
 let mut x = 10;
 let r: &mut i32 = &mut x;
+
+// '*' also writes through a mutable reference:
+*r = 5;
+*r += 1;
+
+// '*' is never applied to a reference to quantum data
 
 // const variables
 const FIVE: i32 = 5;
@@ -560,6 +569,26 @@ let r: &mut qbit = &mut q;                                     // INVALID, write
 let v: &mut [qbit] = &mut qs[..];                              // INVALID, write: let v: &[qbit] = &qs[..];
 let a: &mut [qbit; 2] = &mut qs;                               // INVALID, write: let a: &[qbit; 2] = &qs;
 H(&mut q);                                                     // INVALID, write: H(&q);
+
+// '*' is rejected whenever the type behind the reference holds a qubit
+let r: &qbit = &q;
+H(r);                                                          // valid, the gate updates the referenced qubit in place
+H(*r);                                                         // INVALID, write: H(r);
+let q2 = *r;                                                   // INVALID, a qubit cannot be copied or moved out of a borrow
+*r = qalloc();                                                 // INVALID, to reset the qubit write: reset(r);
+let p: &(qbit, i32) = &pair;
+let copy = *p;                                                 // INVALID, the borrowed tuple holds a qubit
+
+// through a reference to a value that holds a qubit, such as p: &(qbit, i32) or v: &[qbit],
+// no part of the value can be assigned and classical parts such as p.1 can only be read
+let p: &(qbit, i32) = &pair;
+let n = p.1;                                                   // valid
+p.1 = 5;                                                       // INVALID, take the tuple by value and return it instead
+p.1 += 1;                                                      // INVALID
+let c = &mut p.1;                                              // INVALID, the mutable borrow would allow an assignment
+p.0 = qalloc();                                                // INVALID, the replaced qubit could never be consumed
+let v: &[qbit] = &qs[..];
+v[0] = qalloc();                                               // INVALID, to reset the qubit write: reset(&v[0]);
 
 // scratch belongs to a let binding and never appears in a type, so it is never written behind a reference either
 let r: &scratch qbit = &q;                                     // INVALID
@@ -1450,6 +1479,14 @@ fn my_function(person: &mut Person) {
     // some code
 }
 
+// '*' reads and writes the value behind a reference parameter:
+fn increment(counter: &mut i32) {
+    *counter += 1;
+}
+
+let mut n = 0;
+increment(&mut n);
+
 //////////////////////////////////////////////////////////
 // (52) mutable variable declared in a local block scope:
 //////////////////////////////////////////////////////////
@@ -1644,6 +1681,27 @@ struct Pair {
 }
 let mypair = Pair { q0, q1 };
 let Pair { q0: q3, q1: q4 } = mypair;
+
+// as for tuples (see (12)), no field of a struct that holds qubits can be assigned through a reference:
+// its classical fields can only be read, and its qubits are updated only by operations
+struct Register {
+    qs: [qbit; 2],
+    count: i32,
+}
+
+fn update(register: &Register) {
+    H(&register.qs[0]);          // valid, the qubits are updated in place through the reference
+    let n = register.count;      // valid, reading a classical field
+    register.count = n + 1;      // INVALID
+    register.qs[1] = qalloc();   // INVALID
+}
+
+// &mut Register is INVALID too, since 'mut' is never written on a reference to quantum data,
+// so to change a classical field take the struct by value and return it:
+fn update(mut register: Register) -> Register {
+    register.count += 1;
+    register
+}
 
 // like in Rust structs can have methods:
 struct Person {

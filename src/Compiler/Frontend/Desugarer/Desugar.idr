@@ -369,6 +369,8 @@ mutual
           AssignTargetTupleIndex
             (desugarExpression targetObject)
             tupleIndexRawText
+        AssignTargetDereference targetReference =>
+          AssignTargetDereference (desugarExpression targetReference)
 
   ||| A `let`'s `linear`/`affine` is moved into the owned positions of its
   ||| annotation, keeping the keyword's span, and the default `linear` is

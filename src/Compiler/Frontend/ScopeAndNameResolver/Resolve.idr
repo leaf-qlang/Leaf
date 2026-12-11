@@ -608,6 +608,9 @@ mutual
         pure $ AssignTargetTupleIndex
           resolvedTargetObject
           tupleIndexRawText
+      AssignTargetDereference targetReference => do
+        resolvedTargetReference <- resolveExpression targetReference
+        pure $ AssignTargetDereference resolvedTargetReference
     pure (resolveNode assignmentTargetAstInfo metadata resolvedAssignmentTarget)
 
   resolveStatement : Statement CanonicalAstPhase -> StateT ScopeTables (Either ResolutionError) (Statement ResolvedAstPhase)

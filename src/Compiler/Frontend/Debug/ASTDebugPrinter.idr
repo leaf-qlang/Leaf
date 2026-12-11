@@ -564,6 +564,7 @@ mutual
       AssignTargetField targetObject fieldName => node "AssignTargetField" [] astNode [debugExpr targetObject, debugMember fieldName]
       AssignTargetTupleIndex targetObject index =>
         node "AssignTargetTupleIndex" [escapePayloadText index] astNode [debugExpr targetObject]
+      AssignTargetDereference targetReference  => node "AssignTargetDereference" [] astNode [debugExpr targetReference]
 
 --------------------------------------------------------------------------------
 -- Contracts and functions

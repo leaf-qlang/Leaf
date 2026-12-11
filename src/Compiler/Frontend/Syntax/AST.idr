@@ -423,9 +423,9 @@ mutual
     assignmentValue    : Expr phase
 
   -- The assignable-place grammar, kept apart from general expressions:
-  --   x = 5;   x[0] = 10;   p.x = v;   t.0 = 3;
+  --   x = 5;   x[0] = 10;   p.x = v;   t.0 = 3;   *r = 5;
   -- Base positions are expressions (qs[i].0 = ... nests), but the OUTER
-  -- shape is one of exactly these four; `f() = 5;` is unrepresentable.
+  -- shape is one of exactly these five; `f() = 5;` is unrepresentable.
   public export
   data AssignmentTargetNode : (phase : AstPhase) -> Type where
 
@@ -447,6 +447,11 @@ mutual
     AssignTargetTupleIndex :
          (targetObject      : Expr phase)
       -> (tupleIndexRawText : String)
+      -> AssignmentTargetNode phase
+
+    -- *r = 5;  writes the value behind the reference r.
+    AssignTargetDereference :
+         (targetReference : Expr phase)
       -> AssignmentTargetNode phase
 
   ------------------------------------------------------------------------------

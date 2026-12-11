@@ -632,6 +632,34 @@ scopeStructureTests = Test.do
               read i@local
       """
 
+  -- Assigning through a reference reads the reference; it does not assign it.
+  testText "a dereference assignment reads both references" $
+    scopeTreeOf "fn f(r@r: &mut i32, s@s: &i32) { *r@r = *s@s; }" `shouldBe` """
+      [module]
+        function f
+        [function f]
+          parameter r@r
+          parameter s@s
+          [block]
+            read r@r
+            read s@s
+      """
+
+  testText "a block in a compound dereference target has one scope, and its local does not escape it" $
+    scopeTreeOf "fn f(mut a@a: i32, r@parameter: &mut i32) { *{ let r@local = &mut a@a; r@local } += 1; r@parameter; }" `shouldBe` """
+      [module]
+        function f
+        [function f]
+          parameter mut a@a
+          parameter r@parameter
+          [block]
+            read r@parameter
+            [block]
+              local r@local
+              read a@a
+              read r@local
+      """
+
   testText "a block in a compound assignment's index has one scope even without names" $
     scopeTreeOf "fn f(mut a@a: [i32; 2]) { a@a[{ 0 }] += 1; }" `shouldBe` """
       [module]
@@ -768,6 +796,10 @@ resolutionErrorTests = Test.do
 
   test "an unresolved assignment target is reported" $
     resolutionErrorOf "fn f() { y@use = 1; }"
+      `shouldBe` Right (UnresolvedNameAt "use")
+
+  test "an unresolved reference in a dereference target is reported" $
+    resolutionErrorOf "fn f() { *missing@use = 1; }"
       `shouldBe` Right (UnresolvedNameAt "use")
 
   test "the parameter names of a function type declare nothing" $
