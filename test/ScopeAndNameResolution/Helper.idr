@@ -22,6 +22,10 @@ import Data.SortedMap
 
 %default total
 
+export
+resolutionFixtureFileName : String
+resolutionFixtureFileName = "resolution-test.lf"
+
 public export
 data FixtureError
   = LexingFailure String
@@ -44,7 +48,7 @@ canonicalSource sourceText = do
   tokens <- case lexFile sourceText of
     Left lexerError => Left (LexingFailure (renderLexerError lexerError))
     Right tokens => Right tokens
-  surfaceSourceFile <- case parseFile "resolution-test.lf" tokens of
+  surfaceSourceFile <- case parseFile resolutionFixtureFileName tokens of
     Left parseError => Left (ParsingFailure (showParseError parseError))
     Right surfaceSourceFile => Right surfaceSourceFile
   case validateSourceFile surfaceSourceFile of
@@ -75,12 +79,12 @@ resolvedSource sourceText = case resolveSource sourceText of
   Right resolvedModule => Just resolvedModule
 
 export
-checkSource : String -> (ResolvedModule -> Maybe a) -> Either String a
-checkSource sourceText inspect = case resolveSource sourceText of
-  Left fixtureError => Left (show fixtureError)
-  Right resolvedModule => case inspect resolvedModule of
-    Nothing => Left ("Unexpected resolved AST or missing table entry for: " ++ sourceText)
-    Just inspectedValue => Right inspectedValue
+checkSource : String -> (ResolvedModule -> Either String a) -> Either String a
+checkSource sourceText inspect = mapFst show (resolveSource sourceText) >>= inspect
+
+export
+problemUnless : Bool -> String -> List String
+problemUnless condition problem = if condition then [] else [problem]
 
 export
 expectUnresolvedName : String -> Either String String
@@ -115,3 +119,12 @@ valueReferences resolvedModule = filter isValue (allReferences resolvedModule)
     isValue reference = case reference.role of
       ValueReference => True
       _ => False
+
+||| Finds the registered prelude binding, without considering source shadowing.
+export
+preludeBindingNamed : String -> ResolvedModule -> Maybe ScopeBinding
+preludeBindingNamed nameText resolvedModule = do
+  rootScope <- lookup resolvedModule.rootScopeId resolvedModule.scopeTables.scopes
+  preludeScopeId <- rootScope.parent
+  preludeScope <- lookup preludeScopeId resolvedModule.scopeTables.scopes
+  lookup nameText preludeScope.valueBindings

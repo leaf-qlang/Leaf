@@ -1,6 +1,7 @@
 module ScopeAndNameResolution.ResolveTest
 
 import Compiler.Frontend.ScopeAndNameResolver.Data
+import Compiler.Frontend.ASTData
 import Compiler.Frontend.Source
 import Compiler.Frontend.Syntax.Operator
 import ScopeAndNameResolution.Helper
@@ -15,8 +16,8 @@ import TestFramework
 -- labels the name `x`. Names with the same label must resolve to the same
 -- symbol, and names with different labels to different symbols; `@none`
 -- marks a name that must not resolve and `@prelude` one that resolves to a
--- prelude function. Every program that resolves is also checked against the
--- consistency rules C1-C6 described in ResolveTestHelper.
+-- prelude function registered under that name. Every program that resolves
+-- is also checked against the consistency rules C1-C6 in ResolveTestHelper.
 
 --------------------------------------------------------------------------------
 -- Labels
@@ -36,6 +37,22 @@ labelledSourceTests = Test.do
   test "positions in messages count the labels written before them on the same line" $
     map (\labelledSource => writtenPositionText labelledSource (MkSourcePos 1 16)) (parseLabelledSource "fn f(x@param: i32) { x@use; }")
       `shouldBe` Right "1:22"
+
+  -- In both fixtures a label comes before the reported column on the same
+  -- line; it must not shift the position in the other file.
+  test "an error in another file keeps its position and does not match a label at the same coordinates" $
+    map (\labelledSource => labelResolutionError labelledSource
+          (UnresolvedName "missing" (MkSourceSpan "other.rs" (MkSourcePos 1 10) (MkSourcePos 1 17))))
+        (parseLabelledSource "fn f@function() { missing@use; }")
+      `shouldBe` Right (UnresolvedNameAt "missing at other.rs:1:10")
+
+  test "an earlier declaration in another file is described with that file's name" $
+    map (\labelledSource => labelResolutionError labelledSource
+          (DuplicateDeclaration "f" [MkSymbolId 1]
+            (MkSourceSpan resolutionFixtureFileName (MkSourcePos 2 4) (MkSourcePos 2 5))
+            (MkSourceSpan "other.rs" (MkSourcePos 1 10) (MkSourcePos 1 11))))
+        (parseLabelledSource "fn f@earlier() {}\nfn f@duplicate() {}")
+      `shouldBe` Right (DuplicateDeclarationAt "duplicate" "f at other.rs:1:10")
 
   testEach "a malformed label is rejected" (\labelledProgram => either id (const "accepted") (parseLabelledSource labelledProgram))
     [ ("fn f() { @x; }",      "line 1: label @x does not follow a name")
@@ -139,20 +156,46 @@ nameResolutionTests = Test.do
   -- The parameter names inside a function type declare nothing, so the body
   -- sees only the function's own parameters.
   test "a parameter of function type is called by its name, which shadows a module function" $
-    resolutionProblems ("fn oracle@function(q: qbit) -> qbit { q } " ++
-                        "general fn f(qs@qs: [qbit; 4], oracle@parameter: unitary fn(qs: [qbit; 4], target: qbit) -> ([qbit; 4], qbit)) -> [qbit; 4] { " ++
-                        "let scratch ancilla@ancilla = qalloc(); let (qs@newQs, ancilla@newAncilla) = oracle@parameter(qs@qs, ancilla@ancilla); qs@newQs }")
-      `shouldBe` []
+    resolutionProblems """
+      fn oracle@function(q: qbit) -> qbit { q }
+      general fn f(
+          qs@qs: [qbit; 4],
+          oracle@parameter: unitary fn(qs: [qbit; 4], target: qbit) -> ([qbit; 4], qbit)
+      ) -> [qbit; 4] {
+          let scratch ancilla@ancilla = qalloc();
+          let (qs@newQs, ancilla@newAncilla) = oracle@parameter(qs@qs, ancilla@ancilla);
+          qs@newQs
+      }
+      """ `shouldBe` []
+
+  test "function-type parameter names do not shadow module constants in signature array lengths" $
+    resolutionProblems """
+      const N@constant: usize = 2;
+      fn f(g: fn(N@none: usize, a@none: [i32; N@constant]) -> [i32; N@constant]) {}
+      """ `shouldBe` []
 
   test "attributes and effect qualifiers leave a function's name and parameters resolvable" $
-    resolutionProblems ("#[qasm_gate] unitary fn rotate@rotate(theta@theta: angle32, q@q: &qbit) { RZ@prelude(theta@theta, q@q); } " ++
-                        "#[qasm_def(\"measure_once\")] general fn measure@measure(q@measured: qbit) -> bit { measr(q@measured) } " ++
-                        "fn f(theta@angle: angle32, q@fq: qbit) -> bit { rotate@rotate(theta@angle, &q@fq); measure@measure(q@fq) }")
-      `shouldBe` []
+    resolutionProblems """
+      #[qasm_gate]
+      unitary fn rotate@rotate(theta@theta: angle32, q@q: &qbit) {
+          RZ@prelude(theta@theta, q@q);
+      }
+      #[qasm_def("measure_once")]
+      general fn measure@measure(q@measured: qbit) -> bit { measr(q@measured) }
+      fn f(theta@angle: angle32, q@fq: qbit) -> bit {
+          rotate@rotate(theta@angle, &q@fq);
+          measure@measure(q@fq)
+      }
+      """ `shouldBe` []
 
   test "a recursive function passes a re-slice of its slice parameter to itself" $
-    resolutionProblems "unitary fn layer@layer(qs@qs: &[qbit]) { if len(qs@qs) == 0 { return; } H@prelude(&qs@qs[0]); layer@layer(&qs@qs[1..]); }"
-      `shouldBe` []
+    resolutionProblems """
+      unitary fn layer@layer(qs@qs: &[qbit]) {
+          if len(qs@qs) == 0 { return; }
+          H@prelude(&qs@qs[0]);
+          layer@layer(&qs@qs[1..]);
+      }
+      """ `shouldBe` []
 
   -- Let qualifiers and auto-uncomputation
 
@@ -162,10 +205,15 @@ nameResolutionTests = Test.do
       `shouldBe` []
 
   test "scratch, linear and affine qualifiers declare their binders as plain locals" $
-    resolutionProblems ("fn f(q@q: qbit, r@r: qbit) { let scratch s@s = qalloc(); let linear scratch t@t: qbit = qalloc(); " ++
-                        "let scratch u@u: affine qbit = qalloc(); let affine (q@weakQ, r@weakR) = weaken(q@q, r@r); " ++
-                        "s@s; t@t; u@u; q@weakQ; r@weakR; }")
-      `shouldBe` []
+    resolutionProblems """
+      fn f(q@q: qbit, r@r: qbit) {
+          let scratch s@s = qalloc();
+          let linear scratch t@t: qbit = qalloc();
+          let scratch u@u: affine qbit = qalloc();
+          let affine (q@weakQ, r@weakR) = weaken(q@q, r@r);
+          s@s; t@t; u@u; q@weakQ; r@weakR;
+      }
+      """ `shouldBe` []
 
   -- Loops and branches
 
@@ -197,19 +245,40 @@ nameResolutionTests = Test.do
 
   -- The new locals take the qubits back only after the controlled call has read the parameters.
   test "a controlled prelude gate applied on a basis reads its controls and target before the new locals shadow them" $
-    resolutionProblems ("fn f(q@q: qbit, r@r: qbit, t@t: qbit) { let (q@newQ, r@newR, t@newT) = ctrl(q@q, r@r).on(bs\"10\").apply(H@prelude)(t@t); " ++
-                        "ctrl(&q@newQ, &r@newR).on(bs\"++\") { H@prelude(&t@newT); } }")
-      `shouldBe` []
+    resolutionProblems """
+      fn f(q@q: qbit, r@r: qbit, t@t: qbit) {
+          let (q@newQ, r@newR, t@newT) = ctrl(q@q, r@r).on(bs"10").apply(H@prelude)(t@t);
+          ctrl(&q@newQ, &r@newR).on(bs"++") {
+              H@prelude(&t@newT);
+          }
+      }
+      """ `shouldBe` []
 
   test "an adjoint callable may be applied directly or through a local that shadows the adjointed function" $
-    resolutionProblems "unitary fn g@g(q: &qbit) {} fn f(q@q: qbit) { adjoint(g@g)(&q@q); let g@adjointOfG = adjoint(g@g); g@adjointOfG(&q@q); adjoint(H@prelude)(&q@q); }"
-      `shouldBe` []
+    resolutionProblems """
+      unitary fn g@g(q: &qbit) {}
+      fn f(q@q: qbit) {
+          adjoint(g@g)(&q@q);
+          let g@adjointOfG = adjoint(g@g);
+          g@adjointOfG(&q@q);
+          adjoint(H@prelude)(&q@q);
+      }
+      """ `shouldBe` []
 
   -- Built-in functions are not names, but their arguments are resolved.
   test "built-in qubit operations resolve their arguments" $
-    resolutionProblems ("fn f(q@q: qbit, qs@qs: [qbit; 2]) { reset(&q@q); barrier(); barrier(&q@q, &qs@qs); uncompute(&qs@qs); " ++
-                        "let b@b = measr(&q@q); let q@weakened = weaken(q@q); discard(q@weakened, qs@qs); b@b; }")
-      `shouldBe` []
+    resolutionProblems """
+      fn f(q@q: qbit, qs@qs: [qbit; 2]) {
+          reset(&q@q);
+          barrier();
+          barrier(&q@q, &qs@qs);
+          uncompute(&qs@qs);
+          let b@b = measr(&q@q);
+          let q@weakened = weaken(q@q);
+          discard(q@weakened, qs@qs);
+          b@b;
+      }
+      """ `shouldBe` []
 
   -- Expression forms
 
@@ -806,6 +875,14 @@ resolutionErrorTests = Test.do
     resolutionErrorOf "fn f(g: fn(x: i32) -> i32) { x@use; }"
       `shouldBe` Right (UnresolvedNameAt "use")
 
+  test "a function-type parameter name is not visible in its return type's array length" $
+    resolutionErrorOf "fn f(g: fn(n: usize) -> [i32; n@use]) {}"
+      `shouldBe` Right (UnresolvedNameAt "use")
+
+  test "a function-type parameter name does not replace an outer parameter in an array length" $
+    resolutionErrorOf "fn f(n@outer: usize, g: fn(n: usize) -> [i32; n@use]) {}"
+      `shouldBe` Right (LocalValueUsedAsConstantAt "use" "outer")
+
   -- Duplicate declarations
 
   testEach "a second declaration of a name in the same scope is reported together with the first" resolutionErrorOf
@@ -890,16 +967,21 @@ resolutionErrorTests = Test.do
 
 diagnosticDetailTests : List TestResult
 diagnosticDetailTests = Test.do
+  test "identical fixture failures cannot satisfy an error-symbol assertion" $
+    null (resolutionErrorSymbolProblems "fn" "earlier" "fn") `shouldBe` False
+
   -- Rendered from real resolution, so the spans are the ones the resolver recorded.
   -- InaccessibleSymbol is not covered: visibility is not checked yet.
   test "resolution diagnostics report the recorded source positions" $
     map (\sourceText => either show (const "resolved") (resolveSource sourceText))
-      [ "fn f() {}\nfn f() {}"
+      [ "fn f() {\n  missing;\n}"
+      , "fn f() {}\nfn f() {}"
       , "const N: i32 = 1;\nfn f() { let mut N = 2; }"
       , "fn f(n: i32) {\n  [0; n];\n}"
       , "fn f(config: my_module::Config) {}"
       ] `shouldBe`
-      [ "Resolution: A duplicate declaration for name: 'f' declared in 'resolution-test.lf:2:4' was found; the previous declaration is in 'resolution-test.lf:1:4'."
+      [ "Resolution: Could not find a matching declaration for this name: 'missing' in 'resolution-test.lf:2:3'."
+      , "Resolution: A duplicate declaration for name: 'f' declared in 'resolution-test.lf:2:4' was found; the previous declaration is in 'resolution-test.lf:1:4'."
       , "Resolution: The mutable binding for name: 'N' in 'resolution-test.lf:2:18' cannot shadow the constant declared in 'resolution-test.lf:1:7'."
       , "Resolution: The local: 'n' used in 'resolution-test.lf:2:7' is not a constant and cannot be used in an array length, in a repeat count from an array declaration or in the qubits register size argument for qalloc; it is declared in 'resolution-test.lf:1:6'."
       , "Resolution: Could not find a type declaration for the type or type path: 'my_module::Config' in 'resolution-test.lf:1:14'. Leaf does not support named types yet!."
@@ -908,24 +990,44 @@ diagnosticDetailTests = Test.do
   -- Each expected symbol is the one the earlier declaration gets in a program
   -- that stops before the conflict.
   test "a duplicate function error carries the symbol of the earlier function" $
-    resolutionErrorSymbolNumbersOf "fn f() {}\nfn f() {}"
-      `shouldBe` moduleSymbolNumbersNamed "f" "fn f() {}"
+    resolutionErrorSymbolProblems "fn f() {}\nfn f() {}"
+      "earlier" "fn f@earlier() {}" `shouldBe` []
 
   test "a duplicate constant error carries the symbol of the earlier constant" $
-    resolutionErrorSymbolNumbersOf "const n: i32 = 1;\nconst n: i32 = 2;"
-      `shouldBe` moduleSymbolNumbersNamed "n" "const n: i32 = 1;"
+    resolutionErrorSymbolProblems "const n: i32 = 1;\nconst n: i32 = 2;"
+      "earlier" "const n@earlier: i32 = 1;" `shouldBe` []
 
   test "a function conflicting with an earlier constant carries the constant's symbol" $
-    resolutionErrorSymbolNumbersOf "const f: i32 = 1;\nfn f() {}"
-      `shouldBe` moduleSymbolNumbersNamed "f" "const f: i32 = 1;"
+    resolutionErrorSymbolProblems "const f: i32 = 1;\nfn f() {}"
+      "earlier" "const f@earlier: i32 = 1;" `shouldBe` []
 
   test "a constant conflicting with an earlier function carries the function's symbol" $
-    resolutionErrorSymbolNumbersOf "fn f() {}\nconst f: i32 = 1;"
-      `shouldBe` moduleSymbolNumbersNamed "f" "fn f() {}"
+    resolutionErrorSymbolProblems "fn f() {}\nconst f: i32 = 1;"
+      "earlier" "fn f@earlier() {}" `shouldBe` []
 
   test "a mutable binder shadowing a constant carries the constant's symbol" $
-    resolutionErrorSymbolNumbersOf "const N: i32 = 1;\nfn f() { let mut N = 2; }"
-      `shouldBe` moduleSymbolNumbersNamed "N" "const N: i32 = 1;"
+    resolutionErrorSymbolProblems "const N: i32 = 1;\nfn f() { let mut N = 2; }"
+      "earlier" "const N@earlier: i32 = 1;" `shouldBe` []
+
+  test "a constant-context error identifies its parameter" $
+    resolutionErrorSymbolProblems "fn f(n: usize) { [0; n]; }"
+      "parameter" "fn f(n@parameter: usize) { n@parameter; }" `shouldBe` []
+
+  test "a constant-context error identifies the nearest shadowing local" $
+    resolutionErrorSymbolProblems "fn f(n: usize) { let n = 2; [0; n]; }"
+      "local" "fn f(n@parameter: usize) { let n@local = 2; n@local; }" `shouldBe` []
+
+  test "a qalloc constant-context error identifies its local" $
+    resolutionErrorSymbolProblems "fn f() { let n = 2; qalloc(n); }"
+      "local" "fn f() { let n@local = 2; n@local; }" `shouldBe` []
+
+  test "a duplicate parameter error identifies the first parameter" $
+    resolutionErrorSymbolProblems "fn f(x: i32, x: i32) {}"
+      "first" "fn f(x@first: i32) {}" `shouldBe` []
+
+  test "a duplicate destructuring binder error identifies the first binder" $
+    resolutionErrorSymbolProblems "fn f() { let (x, [x]) = (1, [2]); }"
+      "first" "fn f() { let (x@first, [_]) = (1, [2]); }" `shouldBe` []
 
   test "a resolved compound assignment keeps its operator" $
     assignmentOperatorsOf "fn f(mut x: i32, y: i32) { x += y; }"
@@ -940,6 +1042,59 @@ diagnosticDetailTests = Test.do
 
 forPatternTests : List TestResult
 forPatternTests = Test.do
+  testMultilineText "tuple and array for binders share the loop scope and retain their mutability" $
+    scopeTreeOfAfterMovingLetPatternIntoFor """
+      fn f() {
+          let (mut x@x, [_, y@y]) = (0, [0, 0]);
+          for unused in [(1, [2, 3])] { x@x = y@y; }
+      }
+      """ `shouldBe` """
+      [module]
+        function f
+        [function f]
+          [block]
+            [for]
+              local mut x@x
+              local y@y
+              [block]
+                assign x@x
+                read y@y
+      """
+
+  testMultilineText "a mixed for pattern declares its local and matches its constant" $
+    scopeTreeOfAfterMovingLetPatternIntoFor """
+      const U@constant: () = ();
+      fn f(x@outer: i32) {
+          let (x@inner, U@constant) = (0, ());
+          for unused in [(x@outer, ())] { x@inner; U@constant; }
+          x@outer;
+      }
+      """ `shouldBe` """
+      [module]
+        constant U@constant
+        function f
+        [function f]
+          parameter x@outer
+          [block]
+            read x@outer
+            read x@outer
+            [for]
+              local x@inner
+              match U@constant
+              [block]
+                read x@inner
+                read U@constant
+      """
+
+  test "a destructured for binder cannot escape its loop" $
+    resolutionErrorOfAfterMovingLetPatternIntoFor """
+      fn f() {
+          let (x, y) = (0, 0);
+          for unused in [(1, 2)] { x; y; }
+          y@use;
+      }
+      """ `shouldBe` Right (UnresolvedNameAt "use")
+
   testMultilineText "a for pattern may repeat a constant pattern, and declares no local" $
     scopeTreeOfAfterMovingLetPatternIntoFor "const U@const: () = (); fn f() { let (U@const, U@const) = ((), ()); for unused in [((), ())] { U@const; } }" `shouldBe` """
       [module]
@@ -962,6 +1117,84 @@ forPatternTests = Test.do
     resolutionErrorOfAfterMovingLetPatternIntoFor "fn f() { let (x@first, x@second) = (1, 2); for unused in [(1, 2)] {} }"
       `shouldBe` Right (DuplicateDeclarationAt "second" "first")
 
+--------------------------------------------------------------------------------
+-- Contracts the parser cannot read yet
+--------------------------------------------------------------------------------
+-- Leading requires_* and ensures_* fixture calls become canonical clauses
+-- before resolution. Pauli names become Pauli strings, not value references.
+
+contractResolutionTests : List TestResult
+contractResolutionTests = Test.do
+  testEach "requires and ensures resolve the arguments of every predicate"
+    (resolutionProblemsWith moveLeadingCallsIntoContracts)
+    [ ("""
+        fn f(q@q: qbit) {
+            requires_clean(q@q);
+            ensures_clean(q@q);
+        }
+        """, [])
+    , ("""
+        fn f(q@q: qbit) {
+            requires_basis(q@q, Z@none);
+            ensures_basis(q@q, X@none);
+        }
+        """, [])
+    , ("""
+        fn f(q@q: qbit, r@r: qbit) {
+            requires_separable([q@q, r@r]);
+            ensures_separable([r@r, q@q]);
+        }
+        """, [])
+    , ("""
+        fn f(qs@qs: [qbit; 2]) {
+            requires_isolated(qs@qs);
+            ensures_isolated(qs@qs[0]);
+        }
+        """, [])
+    , ("""
+        fn f(q@q: qbit, r@r: qbit, s@s: qbit) {
+            requires_product(q@q, r@r, s@s);
+            ensures_product(s@s, r@r, q@q);
+        }
+        """, [])
+    , ("""
+        fn f(qs@qs: [qbit; 2]) {
+            requires_stabilized(qs@qs, [XX@none, -ZZ@none]);
+            ensures_stabilized(qs@qs, [XX@none, -ZZ@none]);
+        }
+        """, [])
+    ]
+
+  testMultilineText "contracts read parameters in the function scope before body locals shadow them" $
+    scopeTreeOfWith moveLeadingCallsIntoContracts """
+      fn f(q@parameter: qbit) {
+          requires_clean(q@parameter);
+          ensures_clean(q@parameter);
+          let q@local = qalloc();
+          q@local;
+      }
+      """ `shouldBe` """
+      [module]
+        function f
+        [function f]
+          parameter q@parameter
+          read q@parameter
+          read q@parameter
+          [block]
+            local q@local
+            read q@local
+      """
+
+  testEach "contract clauses report unresolved arguments at their labels"
+    (resolutionErrorOfWith moveLeadingCallsIntoContracts)
+    [ ("fn f() { requires_clean(missing@use); }", Right (UnresolvedNameAt "use"))
+    , ("fn f() { ensures_clean(missing@use); }", Right (UnresolvedNameAt "use"))
+    , ("fn f(q: qbit) { requires_product(q, missing@use); }", Right (UnresolvedNameAt "use"))
+    , ("fn f(q: qbit, r: qbit) { ensures_product(q, r, missing@use); }", Right (UnresolvedNameAt "use"))
+    , ("fn f() { requires_stabilized(missing@use, [Z]); }", Right (UnresolvedNameAt "use"))
+    , ("fn f() { requires_clean(q@use); let q = qalloc(); }", Right (UnresolvedNameAt "use"))
+    ]
+
 export
 runSymbolAndScopeResolutionTests : IO Bool
 runSymbolAndScopeResolutionTests = runTests $
@@ -970,4 +1203,5 @@ runSymbolAndScopeResolutionTests = runTests $
   scopeStructureTests ++
   resolutionErrorTests ++
   diagnosticDetailTests ++
-  forPatternTests
+  forPatternTests ++
+  contractResolutionTests

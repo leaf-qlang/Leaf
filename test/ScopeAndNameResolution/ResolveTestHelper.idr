@@ -39,8 +39,8 @@
 ||| 2. Names with different labels resolve to different symbols.
 ||| 3. A labelled name is a resolved name.
 ||| 4. `@none` marks a name that must not resolve, such as a field or method
-|||    name, and `@prelude` a name that resolves to a prelude symbol. Rules 1
-|||    and 2 do not apply to them.
+|||    name, and `@prelude` a name that resolves to the prelude symbol
+|||    registered under its written name. Rules 1 and 2 do not apply to them.
 |||
 ||| In a program that does not resolve, labels only name positions, so each
 ||| label marks one name.
@@ -54,6 +54,7 @@ import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.Source
 import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.Syntax.Common
+import Compiler.Frontend.Syntax.Contract
 import Compiler.Frontend.Syntax.Doc
 import Compiler.Frontend.Syntax.Name
 import Compiler.Frontend.Syntax.Operator
@@ -63,6 +64,7 @@ import ScopeAndNameResolution.LabelledSource
 import ScopeAndNameResolution.ResolvedAstWalk
 
 import Data.List
+import Data.List1
 import Data.Maybe
 import Data.SnocList
 import Data.SortedMap
@@ -77,7 +79,8 @@ import Data.String
 ||| A resolution error with each position given as the label of the name the
 ||| resolver pointed at. A position that is not exactly a labelled name with
 ||| the reported text is written as the reported name and its position in the
-||| program as written, for example "n at 1:22".
+||| program as written, for example "n at 1:22". A span in another file never
+||| matches a label and includes that filename in the description.
 public export
 data LabelledResolutionError
   = UnresolvedNameAt String
@@ -109,19 +112,23 @@ Show LabelledResolutionError where
   show (BindingShadowsConstantAt binderLabel constantLabel) = "BindingShadowsConstantAt \{show binderLabel} \{show constantLabel}"
   show (LocalValueUsedAsConstantAt useLabel localLabel) = "LocalValueUsedAsConstantAt \{show useLabel} \{show localLabel}"
 
--- The label of the name the resolver reported at this span.
+-- The label of the name the resolver reported at this span. The fixture's
+-- labels do not shift a position in another file.
 reportedPositionLabel : LabelledSource -> (reportedName : String) -> SourceSpan -> String
 reportedPositionLabel labelledSource reportedName reportedSpan =
-  case labelCovering labelledSource reportedSpan of
-    Just sourceLabel =>
-      if sourceLabel.labelledText == reportedName then sourceLabel.labelName else unlabelledPosition
-    Nothing => unlabelledPosition
+  if reportedSpan.file /= resolutionFixtureFileName
+    then "\{reportedName} at \{reportedSpan.file}:\{show reportedSpan.start.line}:\{show reportedSpan.start.column}"
+    else case labelCovering labelledSource reportedSpan of
+      Just sourceLabel =>
+        if sourceLabel.labelledText == reportedName then sourceLabel.labelName else unlabelledPosition
+      Nothing => unlabelledPosition
   where
     unlabelledPosition : String
     unlabelledPosition = "\{reportedName} at \{writtenPositionText labelledSource reportedSpan.start}"
 
 -- Symbol IDs are left out: after a failed resolution there is no module to
 -- name them from.
+export
 labelResolutionError : LabelledSource -> ResolutionError -> LabelledResolutionError
 labelResolutionError labelledSource (UnresolvedName reportedName nameSpan) =
   UnresolvedNameAt (reportedPositionLabel labelledSource reportedName nameSpan)
@@ -175,9 +182,6 @@ resolvedProgramOf adjustSyntax labelledProgram = do
 --------------------------------------------------------------------------------
 -- Describing names, symbols and scopes in messages
 --------------------------------------------------------------------------------
-
-problemUnless : Bool -> String -> List String
-problemUnless condition problem = if condition then [] else [problem]
 
 sameSpan : SourceSpan -> SourceSpan -> Bool
 sameSpan firstSpan secondSpan = spanKey firstSpan == spanKey secondSpan
@@ -350,9 +354,12 @@ labelRuleProblems program =
       ("none", Just occurrence) =>
         ["\{labelledNameText sourceLabel} resolves to \{symbolDescription program occurrence.targetSymbol}"]
       (_, Nothing) => ["\{labelledNameText sourceLabel} is not a resolved name"]
+      -- A symbol outside the prelude is reported once: it cannot be the registered binding either.
       ("prelude", Just occurrence) =>
-        problemUnless (isPreludeSymbol program occurrence.targetSymbol)
-          "\{labelledNameText sourceLabel} resolves to \{symbolDescription program occurrence.targetSymbol}, not to a prelude symbol"
+        if isPreludeSymbol program occurrence.targetSymbol
+          then problemUnless (map (.target) (preludeBindingNamed sourceLabel.labelledText program.resolvedModule) == Just occurrence.targetSymbol)
+                 "\{labelledNameText sourceLabel} does not resolve to the prelude binding registered as \{show sourceLabel.labelledText}"
+          else ["\{labelledNameText sourceLabel} resolves to \{symbolDescription program occurrence.targetSymbol}, not to a prelude symbol"]
       (_, Just _) => []
 
     -- Rule 1.
@@ -787,15 +794,18 @@ scopeTreeLines program = scopeLines (length allScopes) 0 program.resolvedModule.
 -- Entry points
 --------------------------------------------------------------------------------
 
+export
 resolutionProblemsWith : (adjustSyntax : CanonicalSourceFile -> Either String CanonicalSourceFile) -> String -> List String
 resolutionProblemsWith adjustSyntax labelledProgram =
   either (\problem => [problem]) programProblems (resolvedProgramOf adjustSyntax labelledProgram)
 
+export
 scopeTreeOfWith : (adjustSyntax : CanonicalSourceFile -> Either String CanonicalSourceFile) -> String -> String
 scopeTreeOfWith adjustSyntax labelledProgram = case resolvedProgramOf adjustSyntax labelledProgram of
   Left problem => problem
   Right program => joinBy "\n" (map ("problem: " ++) (programProblems program) ++ scopeTreeLines program)
 
+export
 resolutionErrorOfWith : (adjustSyntax : CanonicalSourceFile -> Either String CanonicalSourceFile) -> String ->
                         Either String LabelledResolutionError
 resolutionErrorOfWith adjustSyntax labelledProgram = do
@@ -900,11 +910,101 @@ resolutionErrorOfAfterMovingLetPatternIntoFor : String -> Either String Labelled
 resolutionErrorOfAfterMovingLetPatternIntoFor = resolutionErrorOfWith moveLetPatternIntoForLoop
 
 --------------------------------------------------------------------------------
+-- Contracts the parser cannot read yet
+--------------------------------------------------------------------------------
+
+-- The parser cannot read contract clauses yet. Contract fixtures start a
+-- function body with calls such as `requires_clean(q);` or
+-- `ensures_product(q, r);`. This transformation moves those calls into the
+-- signature as real canonical contract nodes before resolution. Statement and
+-- call nodes become clause and predicate nodes; argument nodes keep their IDs
+-- and spans, so labels and the usual consistency checks still apply.
+-- Pauli strings are written as names, and stabilizer terms as `X` or `-Z`.
+-- The unsigned fixture spelling stands for an explicit positive stabilizer.
+export
+moveLeadingCallsIntoContracts : CanonicalSourceFile -> Either String CanonicalSourceFile
+moveLeadingCallsIntoContracts sourceFile = do
+  let MkSourceFileNode fileDocs items = sourceFile.nodeValue
+  adjustedItems <- traverse moveFunctionContracts items
+  if any hasContracts adjustedItems
+    then Right ({ nodeValue := MkSourceFileNode fileDocs adjustedItems } sourceFile)
+    else Left "the contract fixture has no leading requires_* or ensures_* calls"
+  where
+    pauliStringFromExpression : CanonicalExpr -> Either String (PauliString CanonicalAstPhase)
+    pauliStringFromExpression (MkAstNode _ _ (ExprName (MkAstNode nameInfo metadata (MkNameNode nameText)))) = do
+      firstCharacter :: remainingCharacters <- pure (unpack nameText)
+        | [] => Left "the contract fixture has an empty Pauli string"
+      Just pauliOperators <- pure (traverse pauliOperatorFromChar (firstCharacter ::: remainingCharacters))
+        | Nothing => Left "the contract fixture Pauli string \{show nameText} must contain only I, X, Y and Z"
+      pure (MkAstNode nameInfo metadata (MkPauliStringNode pauliOperators))
+    pauliStringFromExpression _ = Left "the contract fixture must write a Pauli string as a name"
+
+    stabilizerTermFromExpression : CanonicalExpr -> Either String (SignedPauliTerm CanonicalAstPhase)
+    stabilizerTermFromExpression expression = do
+      let (sign, pauliExpression) = case expression.nodeValue of
+            ExprUnary (MkAstNode _ _ UnaryNegate) operand => (StabilizerMinus, operand)
+            _ => (StabilizerPlus, expression)
+      pauliString <- pauliStringFromExpression pauliExpression
+      pure (MkAstNode expression.astInfo expression.metadata (MkSignedPauliTermNode sign pauliString))
+
+    predicateFromArguments : String -> List CanonicalExpr -> Either String (ContractPredicateNode CanonicalAstPhase CanonicalExpr)
+    predicateFromArguments "clean" [argument] = Right (ContractClean argument)
+    predicateFromArguments "basis" [argument, pauliExpression] =
+      map (ContractBasis argument) (pauliStringFromExpression pauliExpression)
+    predicateFromArguments "separable" [argument] = Right (ContractSeparable argument)
+    predicateFromArguments "isolated" [argument] = Right (ContractIsolated argument)
+    predicateFromArguments "product" (firstArgument :: secondArgument :: remainingArguments) =
+      Right (ContractProduct firstArgument (secondArgument ::: remainingArguments))
+    predicateFromArguments "stabilized" [argument, MkAstNode _ _ (ExprArray (firstTerm :: remainingTerms))] =
+      map (ContractStabilized argument) (traverse stabilizerTermFromExpression (firstTerm ::: remainingTerms))
+    predicateFromArguments predicateName _ = Left "invalid contract fixture predicate or arguments: \{predicateName}"
+
+    clauseFromStatement : CanonicalStatement -> Either String (Maybe CanonicalContractClause)
+    clauseFromStatement (MkAstNode clauseInfo clauseMetadata
+        (StatementSemiExpression (MkAstNode predicateInfo predicateMetadata
+          (ExprCall (MkAstNode _ _ (ExprName (MkAstNode _ _ (MkNameNode callName)))) arguments)))) =
+      case forget (split (== '_') callName) of
+        [clauseName, predicateName] =>
+          if clauseName == "requires" || clauseName == "ensures"
+            then do
+              predicateNode <- predicateFromArguments predicateName arguments
+              let predicate = MkAstNode predicateInfo predicateMetadata predicateNode
+              let clauseNode = if clauseName == "requires" then RequiresClause predicate else EnsuresClause predicate
+              pure (Just (MkAstNode clauseInfo clauseMetadata clauseNode))
+            else Right Nothing
+        _ => Right Nothing
+    clauseFromStatement _ = Right Nothing
+
+    takeLeadingContracts : List CanonicalStatement -> Either String (List CanonicalContractClause, List CanonicalStatement)
+    takeLeadingContracts [] = Right ([], [])
+    takeLeadingContracts (statement :: statements) = do
+      clause <- clauseFromStatement statement
+      case clause of
+        Nothing => Right ([], statement :: statements)
+        Just contract => do
+          (contracts, remainingStatements) <- takeLeadingContracts statements
+          pure (contract :: contracts, remainingStatements)
+
+    moveFunctionContracts : CanonicalItem -> Either String CanonicalItem
+    moveFunctionContracts item = case item.nodeValue of
+      ItemFunction functionDeclaration => do
+        (contracts, bodyStatements) <- takeLeadingContracts functionDeclaration.functionBody.nodeValue.blockStatements
+        let body : CanonicalBlock =
+              { nodeValue := { blockStatements := bodyStatements } functionDeclaration.functionBody.nodeValue } functionDeclaration.functionBody
+        pure ({ nodeValue := ItemFunction
+          ({ contractClauses := contracts, functionBody := body } functionDeclaration) } item)
+      _ => Right item
+
+    hasContracts : CanonicalItem -> Bool
+    hasContracts item = case item.nodeValue of
+      ItemFunction functionDeclaration => not (null functionDeclaration.contractClauses)
+      _ => False
+
+--------------------------------------------------------------------------------
 -- Details that labels do not show
 --------------------------------------------------------------------------------
 
-||| The numbers of the symbols that the resolution error of a program carries.
-export
+-- The numbers of the symbols that the resolution error of a program carries.
 resolutionErrorSymbolNumbersOf : String -> Either String (List Nat)
 resolutionErrorSymbolNumbersOf program = case resolveSource program of
   Left (ResolutionFailure resolutionError) => Right (map (.id) (errorSymbols resolutionError))
@@ -919,16 +1019,22 @@ resolutionErrorSymbolNumbersOf program = case resolveSource program of
     errorSymbols (BindingShadowsConstant _ constantSymbol _ _) = [constantSymbol]
     errorSymbols (LocalValueUsedAsConstant _ localSymbol _ _) = [localSymbol]
 
-||| The number of the symbol a name is bound to in the module scope of a
-||| program that resolves, as a list of one, to compare with
-||| `resolutionErrorSymbolNumbersOf`.
+||| Checks the symbol carried by an error against a labelled declaration in a
+||| successful fixture. Both fixtures must compile through their intended phases;
+||| identical fixture failures never count as matching symbol IDs.
 export
-moduleSymbolNumbersNamed : String -> String -> Either String (List Nat)
-moduleSymbolNumbersNamed nameText program = do
-  resolvedModule <- mapFst show (resolveSource program)
-  case lookup resolvedModule.rootScopeId resolvedModule.scopeTables.scopes >>= \rootScope => lookup nameText rootScope.valueBindings of
-    Just rootBinding => Right [rootBinding.target.id]
-    Nothing => Left "the module scope has no binding for \{show nameText}"
+resolutionErrorSymbolProblems : (failingProgram : String) -> (expectedLabel : String) -> (resolvingProgram : String) -> List String
+resolutionErrorSymbolProblems failingProgram expectedLabel resolvingProgram =
+  either (\problem => [problem]) id $ do
+    actualNumbers <- resolutionErrorSymbolNumbersOf failingProgram
+    expectedProgram <- resolvedProgramOf Right resolvingProgram
+    case programProblems expectedProgram of
+      [] => pure ()
+      problems => Left (joinBy "\n" problems)
+    Just expectedSymbol <- pure (labelSymbol expectedProgram expectedLabel)
+      | Nothing => Left "the successful fixture has no resolved name labelled \{show expectedLabel}"
+    pure (problemUnless (actualNumbers == [expectedSymbol.id])
+      "the error carries symbol numbers \{show actualNumbers}; label \{expectedLabel} identifies symbol #\{show expectedSymbol.id}")
 
 ||| The operators of the assignment statements in the body of each function.
 export
