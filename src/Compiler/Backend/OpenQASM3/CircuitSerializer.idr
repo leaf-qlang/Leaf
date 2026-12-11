@@ -28,12 +28,11 @@ import DSL.Core    -- QState, etc.
 --------------------------------------------------------------------------------
 
 -- The OpenQASM 3 variable that holds a classical result: a bit, or a bit array
--- for a tuple or an array of bits. A unit result has no variable.
+-- for an array of bits. A unit result has no variable.
 OpenQasmVariableFor : ClassicalType -> Type
-OpenQasmVariableFor UnitType         = ()
-OpenQasmVariableFor BitType          = String
-OpenQasmVariableFor (BitTupleType _) = String
-OpenQasmVariableFor (BitArrayType _) = String
+OpenQasmVariableFor UnitTy     = ()
+OpenQasmVariableFor BitTy      = String
+OpenQasmVariableFor (BitsTy _) = String
 
 -- The OpenQASM 3 variables of the classical variables in scope, innermost first.
 data OpenQasmVariablesInScope : ClassicalContext -> Type where
@@ -134,7 +133,7 @@ declareBitArray {k} elementValues = do
 -- Returns the name of the array.
 copyBitVariablesIntoNewArray :
   {k : Nat} ->
-  Vect k (Elem BitType ctx) ->
+  Vect k (Elem BitTy ctx) ->
   OpenQasmVariablesInScope ctx ->
   State CircuitSerializationState String
 copyBitVariablesIntoNewArray bitVariables variables =
@@ -172,10 +171,11 @@ serializeCircuit qubitRegisterName (AllocateQubits states) wireQubits _ = do
   newQubits <- allocateRegisterQubitsInStates qubitRegisterName states
   pure (wireQubits ++ newQubits, ())
 
-serializeCircuit _ (DiscardQubit wire) wireQubits _ = pure (deleteAt wire wireQubits, ())
+serializeCircuit _ (DiscardQubits wires {distinct}) wireQubits _ =
+  pure (deleteAtDistinctWires wires distinct wireQubits, ())
 
-serializeCircuit qubitRegisterName (Reset wire) wireQubits _ = do
-  emitStatements ["reset \{wireOperand qubitRegisterName wireQubits wire};"]
+serializeCircuit qubitRegisterName (ResetQubits wires) wireQubits _ = do
+  emitStatements (toList (map (\wire => "reset \{wireOperand qubitRegisterName wireQubits wire};") wires))
   pure (wireQubits, ())
 
 serializeCircuit qubitRegisterName (Measure wire) wireQubits _ = do
@@ -183,7 +183,7 @@ serializeCircuit qubitRegisterName (Measure wire) wireQubits _ = do
   emitStatements ["bit \{bitName} = measure \{wireOperand qubitRegisterName wireQubits wire};"]
   pure (wireQubits, bitName)
 
-serializeCircuit qubitRegisterName (MeasureArray wires) wireQubits _ = do
+serializeCircuit qubitRegisterName (MeasureMany wires) wireQubits _ = do
   let measurements = map (\wire => "measure \{wireOperand qubitRegisterName wireQubits wire}") wires
   arrayName <- declareBitArray measurements
   pure (wireQubits, arrayName)
@@ -195,29 +195,23 @@ serializeCircuit qubitRegisterName (Bind first rest) wireQubits variables = do
 serializeCircuit _ (Return variable) wireQubits variables =
   pure (wireQubits, openQasmVariableOf variable variables)
 
-serializeCircuit _ (ReturnBitTuple bitVariables) wireQubits variables = do
-  arrayName <- copyBitVariablesIntoNewArray bitVariables variables
-  pure (wireQubits, arrayName)
-
-serializeCircuit _ (ReturnBitArray bitVariables) wireQubits variables = do
+serializeCircuit _ (ReturnBits bitVariables) wireQubits variables = do
   arrayName <- copyBitVariablesIntoNewArray bitVariables variables
   pure (wireQubits, arrayName)
 
 -- The declaration of the output variable that returns a circuit's result. A
 -- unit result is not returned.
 outputDeclaration : ClassicalType -> List String
-outputDeclaration UnitType         = []
-outputDeclaration BitType          = ["output bit result;"]
-outputDeclaration (BitTupleType k) = ["output \{bitArrayType k} result;"]
-outputDeclaration (BitArrayType k) = ["output \{bitArrayType k} result;"]
+outputDeclaration UnitTy     = []
+outputDeclaration BitTy      = ["output bit result;"]
+outputDeclaration (BitsTy k) = ["output \{bitArrayType k} result;"]
 
 -- The assignment of a circuit's result to the output variable, at the end of
 -- the program.
 outputAssignment : (t : ClassicalType) -> OpenQasmVariableFor t -> List String
-outputAssignment UnitType         _        = []
-outputAssignment BitType          variable = ["result = \{variable};"]
-outputAssignment (BitTupleType _) variable = ["result = \{variable};"]
-outputAssignment (BitArrayType _) variable = ["result = \{variable};"]
+outputAssignment UnitTy     _        = []
+outputAssignment BitTy      variable = ["result = \{variable};"]
+outputAssignment (BitsTy _) variable = ["result = \{variable};"]
 
 -- Puts the four sections of the program together, from the final serialization
 -- state and the variable that holds the circuit's result.

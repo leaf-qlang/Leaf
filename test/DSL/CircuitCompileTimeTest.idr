@@ -38,218 +38,236 @@ import DSL.Helper
 
 -- Rejects a measurement on a wire outside the register.
 failing "Can't find an implementation for So"
-  measurementWireOutOfBounds : Circuit [] 2 2 BitType
+  measurementWireOutOfBounds : Circuit [] 2 2 BitTy
   measurementWireOutOfBounds = Measure 2
 
 -- Accepts a measurement on the last wire inside the register.
-measurementOnLastWire : Circuit [] 2 2 BitType
+measurementOnLastWire : Circuit [] 2 2 BitTy
 measurementOnLastWire = Measure 1
 
 -- Rejects a reset on a wire outside the register.
 failing "Can't find an implementation for So"
-  resetWireOutOfBounds : Circuit [] 2 2 UnitType
-  resetWireOutOfBounds = Reset 2
+  resetWireOutOfBounds : Circuit [] 2 2 UnitTy
+  resetWireOutOfBounds = ResetQubits [2]
 
 -- Accepts a reset on the last wire inside the register.
-resetOnLastWire : Circuit [] 2 2 UnitType
-resetOnLastWire = Reset 1
+resetOnLastWire : Circuit [] 2 2 UnitTy
+resetOnLastWire = ResetQubits [1]
+
+-- Rejects a reset that names the same wire twice.
+failing "Can't find an implementation for AllDistinct"
+  resetOfRepeatedWire : Circuit [] 3 3 UnitTy
+  resetOfRepeatedWire = ResetQubits [1, 1]
+
+-- Accepts a reset of distinct wires listed in any order.
+resetOfDistinctWiresInAnyOrder : Circuit [] 3 3 UnitTy
+resetOfDistinctWiresInAnyOrder = ResetQubits [2, 0]
 
 -- Rejects a discard on a wire outside the register.
 failing "Can't find an implementation for So"
-  discardWireOutOfBounds : Circuit [] 2 1 UnitType
-  discardWireOutOfBounds = DiscardQubit 2
+  discardWireOutOfBounds : Circuit [] 2 1 UnitTy
+  discardWireOutOfBounds = DiscardQubits [2]
 
 -- Accepts a discard on the last wire inside the register.
-discardOnLastWire : Circuit [] 2 1 UnitType
-discardOnLastWire = DiscardQubit 1
+discardOnLastWire : Circuit [] 2 1 UnitTy
+discardOnLastWire = DiscardQubits [1]
 
 -- Circuit indices enforce gate widths, sequential connections, parallel sums
 -- and the number of wires introduced by initialization or removed by discard.
 
 -- Rejects a single-gate circuit whose gate has a different register width.
 failing "Mismatch between"
-  singleGateWithDifferentRegisterWidth : Circuit [] 1 1 UnitType
+  singleGateWithDifferentRegisterWidth : Circuit [] 1 1 UnitTy
   singleGateWithDifferentRegisterWidth = SingleGate innerCnot
 
 -- Accepts a single-gate circuit whose gate has the same register width.
-singleGateWithSameRegisterWidth : Circuit [] 2 2 UnitType
+singleGateWithSameRegisterWidth : Circuit [] 2 2 UnitTy
 singleGateWithSameRegisterWidth = SingleGate innerCnot
 
 -- Rejects an empty circuit whose output width differs from its input width.
 failing "Mismatch between"
-  identityChangesWidth : Circuit [] 1 2 UnitType
+  identityChangesWidth : Circuit [] 1 2 UnitTy
   identityChangesWidth = EmptyCircuit
 
 -- Accepts an empty circuit with equal input and output widths.
-identityPreservesWidth : Circuit [] 1 1 UnitType
+identityPreservesWidth : Circuit [] 1 1 UnitTy
 identityPreservesWidth = EmptyCircuit
 
 -- Accepts an empty circuit on an empty register.
-zeroWireCircuit : Circuit [] 0 0 UnitType
+zeroWireCircuit : Circuit [] 0 0 UnitTy
 zeroWireCircuit = EmptyCircuit
 
 -- Rejects a gate application that claims to change the circuit width.
 failing "Mismatch between"
-  gateApplicationChangesWidth : Circuit [] 1 2 UnitType
+  gateApplicationChangesWidth : Circuit [] 1 2 UnitTy
   gateApplicationChangesWidth = SingleGate singleWireGate
 
 -- Accepts a gate application that keeps the circuit width.
-gateApplicationPreservesWidth : Circuit [] 1 1 UnitType
+gateApplicationPreservesWidth : Circuit [] 1 1 UnitTy
 gateApplicationPreservesWidth = SingleGate singleWireGate
 
 -- Rejects sequencing circuits whose intermediate widths do not connect.
 failing "Mismatch between"
-  sequentialWidthsDoNotMatch : Circuit [] 1 2 UnitType
+  sequentialWidthsDoNotMatch : Circuit [] 1 2 UnitTy
   sequentialWidthsDoNotMatch = Sequence oneWireCircuit twoWireCircuit
 
 -- Rejects a sequence whose second circuit ignores a wire added by the first.
 failing "Mismatch between"
-  sequenceIgnoresInitializedWire : Circuit [] 1 1 UnitType
+  sequenceIgnoresInitializedWire : Circuit [] 1 1 UnitTy
   sequenceIgnoresInitializedWire = Sequence initializeOneWire oneWireCircuit
 
 -- Accepts a sequence whose second circuit uses the wire added by the first.
-sequentialAllocation : Circuit [] 1 2 UnitType
+sequentialAllocation : Circuit [] 1 2 UnitTy
 sequentialAllocation = Sequence initializeOneWire twoWireCircuit
 
 -- Rejects a parallel composition whose input width is not the sum of its parts.
 failing "Mismatch between"
-  parallelInputWidthIsNotSum : Circuit [] 1 2 UnitType
+  parallelInputWidthIsNotSum : Circuit [] 1 2 UnitTy
   parallelInputWidthIsNotSum = Parallel oneWireCircuit oneWireCircuit
 
 -- Rejects a parallel composition whose output width is not the sum of its parts.
 failing "Mismatch between"
-  parallelOutputWidthIsNotSum : Circuit [] 2 3 UnitType
+  parallelOutputWidthIsNotSum : Circuit [] 2 3 UnitTy
   parallelOutputWidthIsNotSum = Parallel oneWireCircuit oneWireCircuit
 
 -- Accepts a parallel composition whose widths are the sums of its parts.
-localWiresInParallel : Circuit [] 2 2 UnitType
+localWiresInParallel : Circuit [] 2 2 UnitTy
 localWiresInParallel = Parallel oneWireCircuit oneWireCircuit
 
 -- Rejects a parallel composition that drops a wire allocated by one side.
 failing "Mismatch between"
-  parallelAllocationOmitsOutput : Circuit [] 2 3 UnitType
+  parallelAllocationOmitsOutput : Circuit [] 2 3 UnitTy
   parallelAllocationOmitsOutput = Parallel initializeOneWire initializeOneWire
 
 -- Accepts a parallel composition that keeps the wires allocated by both sides.
-parallelAllocation : Circuit [] 2 4 UnitType
+parallelAllocation : Circuit [] 2 4 UnitTy
 parallelAllocation = Parallel initializeOneWire initializeOneWire
 
 -- Rejects an initialization whose output omits the newly allocated wire.
 failing "Mismatch between"
-  initializationOmitsOutput : Circuit [] 1 1 UnitType
+  initializationOmitsOutput : Circuit [] 1 1 UnitTy
   initializationOmitsOutput = AllocateQubits [Zero]
 
 -- Rejects an initialization that claims more new wires than it allocates.
 failing "Mismatch between"
-  initializationAddsExtraOutput : Circuit [] 1 3 UnitType
+  initializationAddsExtraOutput : Circuit [] 1 3 UnitTy
   initializationAddsExtraOutput = AllocateQubits [Zero]
 
 -- Accepts an initialization that adds exactly one wire per initial state.
-initializationAddsOneOutput : Circuit [] 1 2 UnitType
+initializationAddsOneOutput : Circuit [] 1 2 UnitTy
 initializationAddsOneOutput = AllocateQubits [Zero]
 
 -- Rejects an empty initialization that claims to remove a wire.
 failing "Mismatch between"
-  initializationRemovesWire : Circuit [] 2 1 UnitType
+  initializationRemovesWire : Circuit [] 2 1 UnitTy
   initializationRemovesWire = AllocateQubits []
 
 -- Accepts an empty initialization that keeps the width unchanged.
-emptyInitialization : Circuit [] 1 1 UnitType
+emptyInitialization : Circuit [] 1 1 UnitTy
 emptyInitialization = AllocateQubits []
 
 -- Rejects a discard that claims to keep the circuit width.
 failing "Mismatch between"
-  discardKeepsWidth : Circuit [] 2 2 UnitType
-  discardKeepsWidth = DiscardQubit 0
+  discardKeepsWidth : Circuit [] 2 2 UnitTy
+  discardKeepsWidth = DiscardQubits [0]
 
 -- Accepts a discard that removes exactly one wire.
-discardRemovesOneWire : Circuit [] 2 1 UnitType
-discardRemovesOneWire = DiscardQubit 0
+discardRemovesOneWire : Circuit [] 2 1 UnitTy
+discardRemovesOneWire = DiscardQubits [0]
 
 -- Rejects a gate after a discard on a wire index that no longer exists.
 failing "Can't find an implementation for So"
-  gateAfterDiscardUsesRemovedWire : Circuit [] 2 1 UnitType
-  gateAfterDiscardUsesRemovedWire = Sequence (DiscardQubit 1) (SingleGate (X 1))
+  gateAfterDiscardUsesRemovedWire : Circuit [] 2 1 UnitTy
+  gateAfterDiscardUsesRemovedWire = Sequence (DiscardQubits [1]) (SingleGate (X 1))
 
 -- Accepts a gate after a discard on a wire that remains.
-gateAfterDiscardUsesRemainingWire : Circuit [] 2 1 UnitType
-gateAfterDiscardUsesRemainingWire = Sequence (DiscardQubit 1) (SingleGate (X 0))
+gateAfterDiscardUsesRemainingWire : Circuit [] 2 1 UnitTy
+gateAfterDiscardUsesRemainingWire = Sequence (DiscardQubits [1]) (SingleGate (X 0))
 
 -- Accepts discarding a freshly allocated wire, which restores the original width.
-discardAfterAllocation : Circuit [] 1 1 UnitType
-discardAfterAllocation = Sequence initializeOneWire (DiscardQubit 1)
+discardAfterAllocation : Circuit [] 1 1 UnitTy
+discardAfterAllocation = Sequence initializeOneWire (DiscardQubits [1])
+
+-- Rejects a discard that names the same wire twice.
+failing "Can't find an implementation for AllDistinct"
+  discardOfRepeatedWire : Circuit [] 3 1 UnitTy
+  discardOfRepeatedWire = DiscardQubits [0, 0]
+
+-- Accepts a discard of distinct wires listed in any order.
+discardOfDistinctWiresInAnyOrder : Circuit [] 3 1 UnitTy
+discardOfDistinctWiresInAnyOrder = DiscardQubits [2, 0]
+
+-- Rejects a discard of two wires that claims to remove only one.
+failing "Mismatch between"
+  discardOfTwoWiresRemovingOne : Circuit [] 3 2 UnitTy
+  discardOfTwoWiresRemovingOne = DiscardQubits [2, 0]
+
+-- Accepts a discard of no wire, which keeps the width unchanged.
+emptyDiscardKeepsWidth : Circuit [] 2 2 UnitTy
+emptyDiscardKeepsWidth = DiscardQubits []
 
 -- Rejects repeating a circuit that changes the register width.
 failing "Mismatch between"
-  repeatCircuitThatChangesWidth : Circuit [] 1 1 UnitType
+  repeatCircuitThatChangesWidth : Circuit [] 1 1 UnitTy
   repeatCircuitThatChangesWidth = pow 2 initializeOneWire
 
 -- Accepts repeating a circuit that keeps the register width.
-repeatedCircuit : Circuit [] 1 1 UnitType
+repeatedCircuit : Circuit [] 1 1 UnitTy
 repeatedCircuit = pow 2 oneWireCircuit
 
 -- Measurement results are typed and well scoped.
 
 -- Rejects returning a variable when none is in scope.
 failing "Mismatch between"
-  returnWithNoVariableInScope : Circuit [] 1 1 BitType
+  returnWithNoVariableInScope : Circuit [] 1 1 BitTy
   returnWithNoVariableInScope = Return Here
 
 -- Accepts returning the innermost variable of a context that holds a bit.
-returnOfBitInScope : Circuit [BitType] 1 1 BitType
+returnOfBitInScope : Circuit [BitTy] 1 1 BitTy
 returnOfBitInScope = Return Here
 
 -- Rejects returning a bit from a circuit whose result is unit.
-failing "Mismatch between: BitType and UnitType"
-  returnOfBitAsUnit : Circuit [BitType] 1 1 UnitType
+failing "Mismatch between: BitTy and UnitTy"
+  returnOfBitAsUnit : Circuit [BitTy] 1 1 UnitTy
   returnOfBitAsUnit = Return Here
 
 -- Rejects a measurement where no result is expected.
-failing "Mismatch between: BitType and UnitType"
-  measurementWithoutResultType : Circuit [] 1 1 UnitType
+failing "Mismatch between: BitTy and UnitTy"
+  measurementWithoutResultType : Circuit [] 1 1 UnitTy
   measurementWithoutResultType = Measure 0
 
 -- Rejects a measurement as the first circuit of a Sequence, which would drop its outcome.
-failing "Mismatch between: BitType and UnitType"
-  sequenceDropsOutcome : Circuit [] 1 1 UnitType
+failing "Mismatch between: BitTy and UnitTy"
+  sequenceDropsOutcome : Circuit [] 1 1 UnitTy
   sequenceDropsOutcome = Sequence (Measure 0) EmptyCircuit
 
 -- Accepts binding the outcome and continuing, which is how an outcome is dropped.
-bindDropsOutcome : Circuit [] 1 1 UnitType
+bindDropsOutcome : Circuit [] 1 1 UnitTy
 bindDropsOutcome = Bind (Measure 0) EmptyCircuit
 
 -- Accepts measuring, flipping another wire, and returning the outcome.
-measureThenFlipOther : Circuit [] 2 2 BitType
+measureThenFlipOther : Circuit [] 2 2 BitTy
 measureThenFlipOther = Bind (Measure 0) (Sequence (SingleGate (X 1)) (Return Here))
 
 -- Accepts measuring two wires and returning the first outcome.
-measureTwiceReturnFirst : Circuit [] 2 2 BitType
+measureTwiceReturnFirst : Circuit [] 2 2 BitTy
 measureTwiceReturnFirst = Bind (Measure 0) (Bind (Measure 1) (Return (There Here)))
 
--- Arrays of measurement results, and tuples of bits in scope.
+-- Arrays of measurement results.
 
 -- Rejects an array measurement that names the same wire twice.
 failing "Can't find an implementation for AllDistinct"
-  arrayMeasurementWithRepeatedWire : Circuit [] 3 3 (BitArrayType 3)
-  arrayMeasurementWithRepeatedWire = MeasureArray [0, 1, 1]
+  arrayMeasurementWithRepeatedWire : Circuit [] 3 3 (BitsTy 3)
+  arrayMeasurementWithRepeatedWire = MeasureMany [0, 1, 1]
 
 -- Accepts an array measurement of distinct wires, in any order.
-arrayMeasurementWithDistinctWires : Circuit [] 3 3 (BitArrayType 3)
-arrayMeasurementWithDistinctWires = MeasureArray [2, 0, 1]
+arrayMeasurementWithDistinctWires : Circuit [] 3 3 (BitsTy 3)
+arrayMeasurementWithDistinctWires = MeasureMany [2, 0, 1]
 
 -- Rejects an array measurement on a wire outside the register.
 failing "Can't find an implementation for So"
-  arrayMeasurementWireOutOfBounds : Circuit [] 2 2 (BitArrayType 2)
-  arrayMeasurementWireOutOfBounds = MeasureArray [0, 2]
-
--- Rejects returning a tuple of bits when no variable is in scope.
-failing "Mismatch between"
-  tupleReturnWithNoVariableInScope : Circuit [] 1 1 (BitTupleType 1)
-  tupleReturnWithNoVariableInScope = ReturnBitTuple [Here]
-
--- Accepts returning bits in scope as a tuple, the same bit more than once.
-tupleReturnOfBitsInScope : Circuit [BitType, BitType] 1 1 (BitTupleType 3)
-tupleReturnOfBitsInScope = ReturnBitTuple [There Here, Here, Here]
+  arrayMeasurementWireOutOfBounds : Circuit [] 2 2 (BitsTy 2)
+  arrayMeasurementWireOutOfBounds = MeasureMany [0, 2]
 
 -- inv decides which circuits have an inverse.
 
@@ -264,12 +282,16 @@ inverseOfLiteralRotationReduces :
 inverseOfLiteralRotationReduces = Refl
 
 -- Resetting a wire cannot be inverted.
-inverseOfResetIsNothing : {n : Nat} -> (q : Fin n) -> inv (Reset {ctx = []} q) = Nothing
+inverseOfResetIsNothing : {n : Nat} -> (q : Fin n) -> inv (ResetQubits {ctx = []} [q]) = Nothing
 inverseOfResetIsNothing q = Refl
 
+-- An empty reset acts on no wire, so its inverse is the empty circuit.
+inverseOfEmptyResetIsEmpty : inv (ResetQubits {ctx = []} {n = 1} []) = Just EmptyCircuit
+inverseOfEmptyResetIsEmpty = Refl
+
 -- Rejects inverting a measurement: inv takes only circuits without a result.
-failing "Mismatch between: BitType and UnitType"
-  measurementHasNoInverse : Maybe (Circuit [] 1 1 UnitType)
+failing "Mismatch between: BitTy and UnitTy"
+  measurementHasNoInverse : Maybe (Circuit [] 1 1 UnitTy)
   measurementHasNoInverse = inv (Measure {ctx = []} {n = 1} 0)
 
 -- The empty circuit is its own inverse.
@@ -305,13 +327,13 @@ inverseOfBoundMeasurementIsNothing : inv (Bind {ctx = []} (Measure {n = 1} 0) Em
 inverseOfBoundMeasurementIsNothing = Refl
 
 -- Returning a variable has no quantum effect, so its inverse is the empty circuit.
-inverseOfReturnIsIdentity : inv (Return {ctx = [UnitType]} {n = 1} Here) = Just EmptyCircuit
+inverseOfReturnIsIdentity : inv (Return {ctx = [UnitTy]} {n = 1} Here) = Just EmptyCircuit
 inverseOfReturnIsIdentity = Refl
 
 -- Rejects inverting an array measurement, which has an array result.
-failing "Mismatch between: BitArrayType ?k and UnitType"
-  arrayMeasurementHasNoInverse : Maybe (Circuit [] 2 2 UnitType)
-  arrayMeasurementHasNoInverse = inv (MeasureArray {ctx = []} [0, 1])
+failing "Mismatch between: BitsTy ?k and UnitTy"
+  arrayMeasurementHasNoInverse : Maybe (Circuit [] 2 2 UnitTy)
+  arrayMeasurementHasNoInverse = inv (MeasureMany {ctx = []} [0, 1])
 
 -- Allocating at least one wire cannot be inverted.
 inverseOfInitializationIsNothing : inv (AllocateQubits {n = 1} [Zero]) = Nothing
@@ -329,57 +351,61 @@ inverseOfEmptyAllocationBeforeHadamard :
 inverseOfEmptyAllocationBeforeHadamard = Refl
 
 -- Discarding a wire cannot be inverted.
-inverseOfDiscardIsNothing : inv (DiscardQubit {n = 1} 0) = Nothing
+inverseOfDiscardIsNothing : inv (DiscardQubits {n = 1} [0]) = Nothing
 inverseOfDiscardIsNothing = Refl
+
+-- An empty discard removes no wire, so its inverse is the empty circuit.
+inverseOfEmptyDiscardIsEmpty : inv (DiscardQubits {ctx = []} {n = 1} []) = Just EmptyCircuit
+inverseOfEmptyDiscardIsEmpty = Refl
 
 -- pow unfolds by recursion on its literal count, for any circuit.
 
 -- Repeating a circuit zero times gives the empty circuit.
-powerZeroIsIdentity : {n : Nat} -> (circuit : Circuit [] n n UnitType) -> pow 0 circuit = EmptyCircuit
+powerZeroIsIdentity : {n : Nat} -> (circuit : Circuit [] n n UnitTy) -> pow 0 circuit = EmptyCircuit
 powerZeroIsIdentity circuit = Refl
 
 -- Repeating a circuit twice gives two copies in sequence.
-powerTwoUnfoldsToTwoCopies : {n : Nat} -> (circuit : Circuit [] n n UnitType) ->
+powerTwoUnfoldsToTwoCopies : {n : Nat} -> (circuit : Circuit [] n n UnitTy) ->
   pow 2 circuit = Sequence circuit (Sequence circuit EmptyCircuit)
 powerTwoUnfoldsToTwoCopies circuit = Refl
 
 -- Rejects an equation in which repeating a circuit twice gives one copy.
 failing "Mismatch between"
-  powerTwoUnfoldsToOneCopy : (circuit : Circuit [] 1 1 UnitType) -> pow 2 circuit = Sequence circuit EmptyCircuit
+  powerTwoUnfoldsToOneCopy : (circuit : Circuit [] 1 1 UnitTy) -> pow 2 circuit = Sequence circuit EmptyCircuit
   powerTwoUnfoldsToOneCopy circuit = Refl
 
 -- The constructor types fix every width change. Through Sequence and Bind,
 -- allocating two wires and then discarding one adds one wire.
-twoAllocationsAndOneDiscardAddOneWire : Circuit [] 0 1 UnitType
-twoAllocationsAndOneDiscardAddOneWire = Sequence (AllocateQubits [Zero, One]) (Bind (Measure 0) (DiscardQubit 1))
+twoAllocationsAndOneDiscardAddOneWire : Circuit [] 0 1 UnitTy
+twoAllocationsAndOneDiscardAddOneWire = Sequence (AllocateQubits [Zero, One]) (Bind (Measure 0) (DiscardQubits [1]))
 
 -- Rejects an output width that ignores the discard. Its counterpart is
 -- twoAllocationsAndOneDiscardAddOneWire.
 failing "Mismatch between"
-  widthThatIgnoresTheDiscard : Circuit [] 0 2 UnitType
-  widthThatIgnoresTheDiscard = Sequence (AllocateQubits [Zero, One]) (Bind (Measure 0) (DiscardQubit 1))
+  widthThatIgnoresTheDiscard : Circuit [] 0 2 UnitTy
+  widthThatIgnoresTheDiscard = Sequence (AllocateQubits [Zero, One]) (Bind (Measure 0) (DiscardQubits [1]))
 
 -- Side by side, a discard on the left and an allocation on the right keep the total width.
-discardBesideAllocationKeepsTotalWidth : Circuit [] 3 3 UnitType
-discardBesideAllocationKeepsTotalWidth = Parallel (DiscardQubit {n = 1} 0) (AllocateQubits {n = 1} [Plus])
+discardBesideAllocationKeepsTotalWidth : Circuit [] 3 3 UnitTy
+discardBesideAllocationKeepsTotalWidth = Parallel (DiscardQubits {n = 1} [0]) (AllocateQubits {n = 1} [Plus])
 
 -- Rejects a total output width that ignores the allocation on the right. Its counterpart
 -- is discardBesideAllocationKeepsTotalWidth.
 failing "Mismatch between"
-  totalWidthThatIgnoresTheAllocation : Circuit [] 3 2 UnitType
-  totalWidthThatIgnoresTheAllocation = Parallel (DiscardQubit {n = 1} 0) (AllocateQubits {n = 1} [Plus])
+  totalWidthThatIgnoresTheAllocation : Circuit [] 3 2 UnitTy
+  totalWidthThatIgnoresTheAllocation = Parallel (DiscardQubits {n = 1} [0]) (AllocateQubits {n = 1} [Plus])
 
 -- Rejects a width change in a circuit that neither allocates nor discards.
 failing "Mismatch between"
-  widthChangeWithoutAllocationOrDiscard : Circuit [] 2 3 UnitType
+  widthChangeWithoutAllocationOrDiscard : Circuit [] 2 3 UnitTy
   widthChangeWithoutAllocationOrDiscard = Sequence (SingleGate (H 0)) (Bind (Measure 1) (SingleGate (X 0)))
 
 -- Rejects a measurement as a branch of a Parallel composition.
-failing "Mismatch between: BitType and UnitType"
-  measurementBesideBranchWithoutBind : Circuit [] 2 2 UnitType
+failing "Mismatch between: BitTy and UnitTy"
+  measurementBesideBranchWithoutBind : Circuit [] 2 2 UnitTy
   measurementBesideBranchWithoutBind = Parallel (SingleGate (X {n = 1} 0)) (Measure {n = 1} 0)
 
 -- Rejects an array measurement as a branch of a Parallel composition.
-failing "Mismatch between: BitArrayType"
-  arrayMeasurementBesideBranchWithoutBind : Circuit [] 2 2 UnitType
-  arrayMeasurementBesideBranchWithoutBind = Parallel (MeasureArray {n = 1} [0]) (SingleGate (X {n = 1} 0))
+failing "Mismatch between: BitsTy"
+  arrayMeasurementBesideBranchWithoutBind : Circuit [] 2 2 UnitTy
+  arrayMeasurementBesideBranchWithoutBind = Parallel (MeasureMany {n = 1} [0]) (SingleGate (X {n = 1} 0))

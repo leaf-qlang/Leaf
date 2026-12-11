@@ -545,12 +545,12 @@ failing "Mismatch between"
 -- Rejects a reset under quantum control.
 failing "Mismatch between"
   controlledReset : UnitaryGate 2
-  controlledReset = Controlled [0] [One] (Reset 1)
+  controlledReset = Controlled [0] [One] (ResetQubits [1])
 
 -- Rejects a discard under quantum control.
 failing "Mismatch between"
   controlledDiscard : UnitaryGate 2
-  controlledDiscard = Controlled [0] [One] (DiscardQubit 1)
+  controlledDiscard = Controlled [0] [One] (DiscardQubits [1])
 
 -- wiresUnitary computes the wire list checked by the Controlled constructor.
 

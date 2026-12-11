@@ -2,7 +2,8 @@ module DSL.ControlCompileTimeTest
 
 -- Compile-time checks for DSL.Control: wire literals and the decisions the
 -- wire-inequality proof hint relies on, the evidence types NotElem,
--- AllDistinct and Disjoint, and the hint itself on gate operands.
+-- AllDistinct and Disjoint, the hint itself on gate operands, and the deletion
+-- of distinct wires from a register.
 --
 -- Each rejection sits in a failing block, which the compiler accepts only if
 -- the code inside fails to type check with the expected error. Each rejection
@@ -136,9 +137,9 @@ absenceDecisions : ( isNo (decNotElem (the (Fin 3) 1) [1, 2]) = True
 absenceDecisions = (Refl, Refl, Refl)
 
 -- The decision supplies the erased constructor argument for an unknown measurement vector.
-checkedMeasurement : {k : Nat} -> (wires : Vect k (Fin n)) -> Maybe (Circuit [] n n (BitArrayType k))
+checkedMeasurement : {k : Nat} -> (wires : Vect k (Fin n)) -> Maybe (Circuit [] n n (BitsTy k))
 checkedMeasurement wires = case decAllDistinct wires of
-  Yes distinct => Just (MeasureArray wires {distinct})
+  Yes distinct => Just (MeasureMany wires {distinct})
   No _ => Nothing
 
 -- An unsorted measurement succeeds, a nonadjacent duplicate fails, and zero wires are valid.
@@ -168,6 +169,25 @@ nestedControlDecisions = (Refl, Refl, Refl)
 -- Nested controls and a two-wire primitive can together use every slot of a
 -- register. The gate constructors check that the four operands are distinct,
 -- and proof search finds the same for a measurement of all of them.
-measureOperandsOfFullRegisterGate : Circuit [] 4 4 (BitArrayType 4)
+measureOperandsOfFullRegisterGate : Circuit [] 4 4 (BitsTy 4)
 measureOperandsOfFullRegisterGate =
-  MeasureArray (snd (wiresUnitary (the (UnitaryGate 4) (Controlled [3] [One] (Controlled [1] [Zero] (CX 2 0))))))
+  MeasureMany (snd (wiresUnitary (the (UnitaryGate 4) (Controlled [3] [One] (Controlled [1] [Zero] (CX 2 0))))))
+
+-- deleteAtDistinctWires keeps the other entries in order, for wires listed in any order.
+
+-- Deletes two wires listed in decreasing order.
+deleteTwoWiresInDecreasingOrder : deleteAtDistinctWires {n = 2} [2, 0] %search ['a', 'b', 'c', 'd'] = ['b', 'd']
+deleteTwoWiresInDecreasingOrder = Refl
+
+-- Rejects an equation that keeps a deleted entry.
+failing "Mismatch between"
+  deleteTwoWiresKeepingDeletedEntry : deleteAtDistinctWires {n = 2} [2, 0] %search ['a', 'b', 'c', 'd'] = ['a', 'd']
+  deleteTwoWiresKeepingDeletedEntry = Refl
+
+-- Deletes three wires listed out of order, so later wires move down past earlier deletions.
+deleteThreeWiresOutOfOrder : deleteAtDistinctWires {n = 2} [1, 3, 0] %search ['a', 'b', 'c', 'd', 'e'] = ['c', 'e']
+deleteThreeWiresOutOfOrder = Refl
+
+-- Deleting no wire keeps every entry.
+deleteNoWire : deleteAtDistinctWires {n = 3} [] %search ['a', 'b', 'c'] = ['a', 'b', 'c']
+deleteNoWire = Refl

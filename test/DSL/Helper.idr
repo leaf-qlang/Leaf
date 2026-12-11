@@ -22,13 +22,13 @@ innerCnot : UnitaryGate 2
 innerCnot = CX 0 1
 
 public export
-oneWireCircuit : Circuit [] 1 1 UnitType
+oneWireCircuit : Circuit [] 1 1 UnitTy
 oneWireCircuit = SingleGate singleWireGate
 
 public export
-twoWireCircuit : Circuit [] 2 2 UnitType
+twoWireCircuit : Circuit [] 2 2 UnitTy
 twoWireCircuit = SingleGate innerCnot
 
 public export
-initializeOneWire : Circuit [] 1 2 UnitType
+initializeOneWire : Circuit [] 1 2 UnitTy
 initializeOneWire = AllocateQubits [Zero]

@@ -13,12 +13,14 @@ import DSL.Gates
 ||| The circuit forms accepted by inv. In particular, Bind is outside this
 ||| fragment even if its first circuit only binds a unit value.
 public export
-data SupportsInverse : Circuit ctx n m UnitType -> Type where
+data SupportsInverse : Circuit ctx n m UnitTy -> Type where
   InvertEmptyCircuit : SupportsInverse EmptyCircuit
   InvertSingleGate : SupportsInverse (SingleGate gate)
   InvertSequence : SupportsInverse first -> SupportsInverse second -> SupportsInverse (Sequence first second)
   InvertParallel : SupportsInverse left -> SupportsInverse right -> SupportsInverse (Parallel left right)
   InvertEmptyAllocation : SupportsInverse (AllocateQubits [])
+  InvertEmptyDiscard : {0 distinct : AllDistinct []} -> SupportsInverse (DiscardQubits [] {distinct})
+  InvertEmptyReset : {0 distinct : AllDistinct []} -> SupportsInverse (ResetQubits [] {distinct})
   InvertUnitReturn : SupportsInverse (Return variable)
 
 -- Sequence and Parallel both combine two successful recursive inversions.
@@ -33,7 +35,7 @@ componentInversesExist combine (Just _) Nothing ItIsJust impossible
 componentInversesExist combine (Just _) (Just _) _ = (ItIsJust, ItIsJust)
 
 export
-0 supportedCircuitHasInverse : {circuit : Circuit ctx n m UnitType} ->
+0 supportedCircuitHasInverse : {circuit : Circuit ctx n m UnitTy} ->
   SupportsInverse circuit -> IsJust (inv circuit)
 supportedCircuitHasInverse InvertEmptyCircuit = ItIsJust
 supportedCircuitHasInverse InvertSingleGate = ItIsJust
@@ -44,20 +46,23 @@ supportedCircuitHasInverse (InvertParallel {left, right} leftSupported rightSupp
   combinedInversesExist Parallel (inv left) (inv right)
     (supportedCircuitHasInverse leftSupported) (supportedCircuitHasInverse rightSupported)
 supportedCircuitHasInverse InvertEmptyAllocation = ItIsJust
+supportedCircuitHasInverse InvertEmptyDiscard = ItIsJust
+supportedCircuitHasInverse InvertEmptyReset = ItIsJust
 supportedCircuitHasInverse InvertUnitReturn = ItIsJust
 
 ||| Inverts a circuit whose support for inversion is checked while the caller
-||| type checks, so a measurement, reset, discard or allocation is rejected at
-||| compile time. Proof search finds the evidence for a circuit written out in
-||| full; a caller supplies the evidence for a circuit passed in as a parameter.
+||| type checks, so a measurement, or a reset, discard or allocation of at
+||| least one qubit is rejected at compile time. Proof search finds the
+||| evidence for a circuit written out in full; a caller supplies the evidence
+||| for a circuit passed in as a parameter.
 public export
-invertWithSupport : (circuit : Circuit ctx n m UnitType) ->
+invertWithSupport : (circuit : Circuit ctx n m UnitTy) ->
                     {auto 0 supported : SupportsInverse circuit} ->
-                    Circuit ctx m n UnitType
+                    Circuit ctx m n UnitTy
 invertWithSupport circuit = fromJust (inv circuit) @{supportedCircuitHasInverse supported}
 
 export
-0 inverseSuccessImpliesSupport : (circuit : Circuit ctx n m UnitType) ->
+0 inverseSuccessImpliesSupport : (circuit : Circuit ctx n m UnitTy) ->
   IsJust (inv circuit) -> SupportsInverse circuit
 inverseSuccessImpliesSupport EmptyCircuit _ = InvertEmptyCircuit
 inverseSuccessImpliesSupport (SingleGate _) _ = InvertSingleGate
@@ -69,14 +74,16 @@ inverseSuccessImpliesSupport (Parallel left right) succeeds =
   in InvertParallel (inverseSuccessImpliesSupport left leftSucceeds) (inverseSuccessImpliesSupport right rightSucceeds)
 inverseSuccessImpliesSupport (AllocateQubits []) _ = InvertEmptyAllocation
 inverseSuccessImpliesSupport (AllocateQubits (_ :: _)) ItIsJust impossible
-inverseSuccessImpliesSupport (DiscardQubit _) ItIsJust impossible
-inverseSuccessImpliesSupport (Reset _) ItIsJust impossible
+inverseSuccessImpliesSupport (DiscardQubits []) _ = InvertEmptyDiscard
+inverseSuccessImpliesSupport (DiscardQubits (_ :: _)) ItIsJust impossible
+inverseSuccessImpliesSupport (ResetQubits []) _ = InvertEmptyReset
+inverseSuccessImpliesSupport (ResetQubits (_ :: _)) ItIsJust impossible
 inverseSuccessImpliesSupport (Bind _ _) ItIsJust impossible
 inverseSuccessImpliesSupport (Return _) _ = InvertUnitReturn
 
 ||| The structural result of inversion, including the two forms that normalize to the empty circuit.
 public export
-data StructuralInverse : Circuit ctx n m UnitType -> Circuit ctx m n UnitType -> Type where
+data StructuralInverse : Circuit ctx n m UnitTy -> Circuit ctx m n UnitTy -> Type where
   EmptyIsItsInverse : StructuralInverse EmptyCircuit EmptyCircuit
   GateInverseIsAdjoint : {0 gate : UnitaryGate n} ->
     StructuralInverse (SingleGate gate) (SingleGate (adjointUnitary gate))
@@ -86,10 +93,14 @@ data StructuralInverse : Circuit ctx n m UnitType -> Circuit ctx m n UnitType ->
     StructuralInverse (Parallel left right) (Parallel leftInverse rightInverse)
   EmptyAllocationInvertsToEmpty : StructuralInverse (AllocateQubits {n} [])
     (emptyCircuitAtEqualWidths (plusZeroRightNeutral n))
+  EmptyDiscardInvertsToEmpty : {0 distinct : AllDistinct []} ->
+    StructuralInverse (DiscardQubits [] {distinct}) EmptyCircuit
+  EmptyResetInvertsToEmpty : {0 distinct : AllDistinct []} ->
+    StructuralInverse (ResetQubits [] {distinct}) EmptyCircuit
   UnitReturnInvertsToEmpty : StructuralInverse (Return variable) EmptyCircuit
 
 export
-0 successfulInverseHasStructure : (circuit : Circuit ctx n m UnitType) ->
+0 successfulInverseHasStructure : (circuit : Circuit ctx n m UnitTy) ->
   inv circuit = Just result -> StructuralInverse circuit result
 successfulInverseHasStructure EmptyCircuit Refl = EmptyIsItsInverse
 successfulInverseHasStructure (SingleGate gate) Refl = GateInverseIsAdjoint
@@ -109,8 +120,10 @@ successfulInverseHasStructure (Parallel left right) success with (inv left) proo
                                 (successfulInverseHasStructure right rightResult)
 successfulInverseHasStructure (AllocateQubits []) Refl = EmptyAllocationInvertsToEmpty
 successfulInverseHasStructure (AllocateQubits (_ :: _)) Refl impossible
-successfulInverseHasStructure (Reset _) Refl impossible
-successfulInverseHasStructure (DiscardQubit _) Refl impossible
+successfulInverseHasStructure (ResetQubits []) Refl = EmptyResetInvertsToEmpty
+successfulInverseHasStructure (ResetQubits (_ :: _)) Refl impossible
+successfulInverseHasStructure (DiscardQubits []) Refl = EmptyDiscardInvertsToEmpty
+successfulInverseHasStructure (DiscardQubits (_ :: _)) Refl impossible
 successfulInverseHasStructure (Bind _ _) Refl impossible
 successfulInverseHasStructure (Return _) Refl = UnitReturnInvertsToEmpty
 
@@ -127,6 +140,8 @@ inverseResultIsSupported (InverseReversesSequence first second) =
 inverseResultIsSupported (InverseKeepsParallelOrder left right) =
   InvertParallel (inverseResultIsSupported left) (inverseResultIsSupported right)
 inverseResultIsSupported (EmptyAllocationInvertsToEmpty {n}) = emptyAtEqualWidthsSupportsInverse (plusZeroRightNeutral n)
+inverseResultIsSupported EmptyDiscardInvertsToEmpty = InvertEmptyCircuit
+inverseResultIsSupported EmptyResetInvertsToEmpty = InvertEmptyCircuit
 inverseResultIsSupported UnitReturnInvertsToEmpty = InvertEmptyCircuit
 
 export

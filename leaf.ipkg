@@ -69,13 +69,13 @@ modules = Main,
           DSL.Adjoint,
           DSL.Angle,
           DSL.Circuit,
+          DSL.CircuitBuilder,
           DSL.CircuitInverse,
           DSL.Classical,
           DSL.Control,
           DSL.Core,
           DSL.Examples.Deutsch,
-          DSL.Gates,
-          DSL.MonadicCircuitBuilder
+          DSL.Gates
 
 main = Main
 executable = leaf

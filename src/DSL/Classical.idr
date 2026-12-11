@@ -6,7 +6,7 @@ import public Data.List.Elem
 %default total
 
 public export
-data ClassicalType = UnitType | BitType | BitTupleType Nat | BitArrayType Nat
+data ClassicalType = UnitTy | BitTy | BitsTy Nat
 
 public export
 ClassicalContext : Type

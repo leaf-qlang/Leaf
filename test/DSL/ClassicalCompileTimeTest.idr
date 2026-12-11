@@ -9,8 +9,8 @@ import DSL.Classical
 
 %default total
 
--- Two occurrences of BitType retain distinct positions after an arbitrary extension.
-0 extensionKeepsEqualTypedBitsApart : (extension : ContextExtension [BitType, BitType] extended) ->
+-- Two occurrences of BitTy retain distinct positions after an arbitrary extension.
+0 extensionKeepsEqualTypedBitsApart : (extension : ContextExtension [BitTy, BitTy] extended) ->
   Not (variableInExtendedContext extension Here = variableInExtendedContext extension (There Here))
 extensionKeepsEqualTypedBitsApart extension samePosition =
   absurd (variableExtensionIsInjective extension Here (There Here) samePosition)
@@ -18,22 +18,22 @@ extensionKeepsEqualTypedBitsApart extension samePosition =
 -- An older bit shifts once for each new binding, regardless of the types pushed above it.
 0 olderBitShiftsByTwo :
   elemToNat (variableInExtendedContext
-    (the (ContextExtension [BitType, BitType] [BitArrayType 2, UnitType, BitType, BitType])
+    (the (ContextExtension [BitTy, BitTy] [BitsTy 2, UnitTy, BitTy, BitTy])
       (ExtendedByOneMoreVariable (ExtendedByOneMoreVariable ExtendedByNothing))) (There Here)) = 3
 olderBitShiftsByTwo = variablePositionAfterExtension
-  (the (ContextExtension [BitType, BitType] [BitArrayType 2, UnitType, BitType, BitType])
+  (the (ContextExtension [BitTy, BitTy] [BitsTy 2, UnitTy, BitTy, BitTy])
     (ExtendedByOneMoreVariable (ExtendedByOneMoreVariable ExtendedByNothing))) (There Here)
 
 -- The two contexts determine the extension, so automatic search cannot pick a
--- wrong one. Only one value fits these contexts, even though BitType repeats.
-0 onlyExtensionBetweenContexts : (extension : ContextExtension [BitType] [BitType, BitType]) ->
+-- wrong one. Only one value fits these contexts, even though BitTy repeats.
+0 onlyExtensionBetweenContexts : (extension : ContextExtension [BitTy] [BitTy, BitTy]) ->
   extension = ExtendedByOneMoreVariable ExtendedByNothing
 onlyExtensionBetweenContexts (ExtendedByOneMoreVariable ExtendedByNothing) = Refl
 
 -- Rejects an extension with more layers than the two contexts differ in length. Its
 -- counterpart is onlyExtensionBetweenContexts.
 failing "Mismatch between"
-  extensionWithTooManyLayers : ContextExtension [BitType] [UnitType, BitType]
+  extensionWithTooManyLayers : ContextExtension [BitTy] [UnitTy, BitTy]
   extensionWithTooManyLayers = ExtendedByOneMoreVariable (ExtendedByOneMoreVariable ExtendedByNothing)
 
 -- An empty extension leaves every variable where it is, by evaluation alone.

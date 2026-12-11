@@ -8,12 +8,12 @@ import Backend.OpenQasm3UnitaryGateSerializerTest
 import Backend.OpenQasm3SingleGateProgramTest
 import DSL.AdjointCompileTimeTest
 import DSL.AngleCompileTimeTest
+import DSL.CircuitBuilderCompileTimeTest
 import DSL.CircuitCompileTimeTest
 import DSL.CircuitInverseSupportCompileTimeTest
 import DSL.ClassicalCompileTimeTest
 import DSL.ControlCompileTimeTest
 import DSL.GatesCompileTimeTest
-import DSL.MonadicCircuitBuilderCompileTimeTest
 import Examples.CompileCodeExamples
 import Examples.CompileCodeExamplesTest
 import Desugarer.DesugaringTest

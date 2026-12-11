@@ -9,7 +9,7 @@ import Compiler.Backend.OpenQASM3.CircuitSerializer
 import DSL.Core
 import DSL.Examples.Deutsch
 import DSL.Gates
-import DSL.MonadicCircuitBuilder
+import DSL.CircuitBuilder
 
 %default total
 
@@ -21,8 +21,8 @@ import DSL.MonadicCircuitBuilder
 -- each single gate is tested in OpenQasm3UnitaryGateSerializerTest and
 -- OpenQasm3SingleGateProgramTest.
 --
--- Each test defines its circuit, in the monadic style of
--- DSL.MonadicCircuitBuilder, in a let block above the program it expects.
+-- Each test defines its circuit with DSL.CircuitBuilder, in a let block above
+-- the program it expects.
 --
 -- Each expected program is written out as a multi-line string. The closing
 -- """ drops the newline before it, so every block ends with an empty line to
@@ -34,8 +34,8 @@ programLayoutTests : List TestResult
 programLayoutTests = Test.do
   test "a program starts with the header and the standard gate library, then declares the input qubits" $
     let
-      sampleCircuit : Circuit [] 1 1 UnitType
-      sampleCircuit = EmptyCircuit
+      sampleCircuit : Circuit [] 1 1 UnitTy
+      sampleCircuit = emptyCircuit
     in
       circuitToOpenQasm3 "q" sampleCircuit `shouldBe` """
         OPENQASM 3.0;
@@ -47,10 +47,10 @@ programLayoutTests = Test.do
 
   test "the qubit register and every qubit operand take the register name the program is given" $
     let
-      sampleCircuit : Circuit [] 1 2 BitType
+      sampleCircuit : Circuit [] 1 2 BitTy
       sampleCircuit = do
         h 0
-        allocate [One]
+        allocateQubits [One]
         measure 1
     in
       circuitToOpenQasm3 "register" sampleCircuit `shouldBe` """
@@ -70,7 +70,7 @@ programLayoutTests = Test.do
 
   test "a circuit without qubits declares no qubit register" $
     let
-      sampleCircuit : Circuit [] 0 0 UnitType
+      sampleCircuit : Circuit [] 0 0 UnitTy
       sampleCircuit = do
         gphase (quartersOfPiAngle32 1)
     in
@@ -84,7 +84,7 @@ programLayoutTests = Test.do
 
   test "a circuit of standard gates needs no gate definitions" $
     let
-      sampleCircuit : Circuit [] 2 2 UnitType
+      sampleCircuit : Circuit [] 2 2 UnitTy
       sampleCircuit = do
         h 0
         cx 0 1
@@ -102,7 +102,7 @@ programLayoutTests = Test.do
 
   test "a gate missing from stdgates.inc is defined once, before the circuit" $
     let
-      sampleCircuit : Circuit [] 2 2 UnitType
+      sampleCircuit : Circuit [] 2 2 UnitTy
       sampleCircuit = do
         sxdg 0
         sxdg 1
@@ -122,7 +122,7 @@ programLayoutTests = Test.do
 
   test "gate definitions follow the order in which the circuit first uses their gates" $
     let
-      sampleCircuit : Circuit [] 2 2 UnitType
+      sampleCircuit : Circuit [] 2 2 UnitTy
       sampleCircuit = do
         rzz (quartersOfPiAngle32 1) 0 1
         cs 0 1
@@ -143,7 +143,7 @@ programLayoutTests = Test.do
 
   test "a controlled gate brings the definition of the gate it controls" $
     let
-      sampleCircuit : Circuit [] 3 3 UnitType
+      sampleCircuit : Circuit [] 3 3 UnitTy
       sampleCircuit = do
         ctrl [0] [One] (CU1 (quartersOfPiAngle32 1) 1 2)
     in
@@ -164,9 +164,9 @@ wireMappingTests : List TestResult
 wireMappingTests = Test.do
   test "allocated qubits follow the input qubits and are reset, then prepared" $
     let
-      sampleCircuit : Circuit [] 1 3 UnitType
+      sampleCircuit : Circuit [] 1 3 UnitTy
       sampleCircuit = do
-        allocate [One, MinusI]
+        allocateQubits [One, MinusI]
         cx 1 2
     in
       circuitToOpenQasm3 "q" sampleCircuit `shouldBe` """
@@ -187,10 +187,10 @@ wireMappingTests = Test.do
 
   test "a discarded qubit's index is not reused, and the remaining wires shift down" $
     let
-      sampleCircuit : Circuit [] 2 2 UnitType
+      sampleCircuit : Circuit [] 2 2 UnitTy
       sampleCircuit = do
         discard 0
-        allocate [Zero]
+        allocateQubits [Zero]
         cx 0 1
     in
       circuitToOpenQasm3 "q" sampleCircuit `shouldBe` """
@@ -204,17 +204,34 @@ wireMappingTests = Test.do
 
         """
 
+  test "discarding several qubits at once keeps the remaining wires in order" $
+    let
+      sampleCircuit : Circuit [] 5 2 UnitTy
+      sampleCircuit = do
+        discardQubits [3, 0, 1]
+        cx 0 1
+    in
+      circuitToOpenQasm3 "q" sampleCircuit `shouldBe` """
+        OPENQASM 3.0;
+        include "stdgates.inc";
+
+        qubit[5] q;
+
+        cx q[2], q[4];
+
+        """
+
   test "the right side of a parallel circuit acts on the wires after the left side's" $
     let
-      hadamardOnOneWire : Circuit [] 1 1 UnitType
+      hadamardOnOneWire : Circuit [] 1 1 UnitTy
       hadamardOnOneWire = do
         h 0
 
-      controlledNotOnTwoWires : Circuit [] 2 2 UnitType
+      controlledNotOnTwoWires : Circuit [] 2 2 UnitTy
       controlledNotOnTwoWires = do
         cx 0 1
 
-      sampleCircuit : Circuit [] 3 3 UnitType
+      sampleCircuit : Circuit [] 3 3 UnitTy
       sampleCircuit = do
         parallel hadamardOnOneWire controlledNotOnTwoWires
     in
@@ -231,9 +248,9 @@ wireMappingTests = Test.do
 
   test "a reset applies to the qubit of its wire" $
     let
-      sampleCircuit : Circuit [] 2 2 UnitType
+      sampleCircuit : Circuit [] 2 2 UnitTy
       sampleCircuit = do
-        reset 1
+        resetQubits [1]
     in
       circuitToOpenQasm3 "q" sampleCircuit `shouldBe` """
         OPENQASM 3.0;
@@ -245,15 +262,32 @@ wireMappingTests = Test.do
 
         """
 
+  test "a reset of several qubits resets each one, in the order listed" $
+    let
+      sampleCircuit : Circuit [] 3 3 UnitTy
+      sampleCircuit = do
+        resetQubits [2, 0]
+    in
+      circuitToOpenQasm3 "q" sampleCircuit `shouldBe` """
+        OPENQASM 3.0;
+        include "stdgates.inc";
+
+        qubit[3] q;
+
+        reset q[2];
+        reset q[0];
+
+        """
+
 -- Measurements and the circuit's classical result
 classicalResultTests : List TestResult
 classicalResultTests = Test.do
   test "a measured bit is returned through an output variable" $
     let
-      sampleCircuit : Circuit [] 1 1 BitType
+      sampleCircuit : Circuit [] 1 1 BitTy
       sampleCircuit = do
         outcome <- measure 0
-        Return outcome
+        return outcome
     in
       circuitToOpenQasm3 "q" sampleCircuit `shouldBe` """
         OPENQASM 3.0;
@@ -269,9 +303,9 @@ classicalResultTests = Test.do
 
   test "an array measurement fills a bit array in the order of its wires" $
     let
-      sampleCircuit : Circuit [] 3 3 (BitArrayType 2)
+      sampleCircuit : Circuit [] 3 3 (BitsTy 2)
       sampleCircuit = do
-        measureRegister [2, 0]
+        measureMany [2, 0]
     in
       circuitToOpenQasm3 "q" sampleCircuit `shouldBe` """
         OPENQASM 3.0;
@@ -287,30 +321,6 @@ classicalResultTests = Test.do
 
         """
 
-  test "a tuple of bits is returned as a bit array" $
-    let
-      sampleCircuit : Circuit [] 2 2 (BitTupleType 2)
-      sampleCircuit = do
-        firstOutcome <- measure 0
-        secondOutcome <- measure 1
-        ReturnBitTuple [firstOutcome, secondOutcome]
-    in
-      circuitToOpenQasm3 "q" sampleCircuit `shouldBe` """
-        OPENQASM 3.0;
-        include "stdgates.inc";
-
-        qubit[2] q;
-        output bit[2] result;
-
-        bit c0 = measure q[0];
-        bit c1 = measure q[1];
-        bit[2] c2;
-        c2[0] = c0;
-        c2[1] = c1;
-        result = c2;
-
-        """
-
 -- Angles that a target may store modulo 2π
 angleWrappingTests : List TestResult
 angleWrappingTests = Test.do
@@ -319,13 +329,13 @@ angleWrappingTests = Test.do
   -- the program restores the sign with a phase of π on the control.
   test "a controlled gate keeps the relative phase of an angle that a target may wrap to 0" $
     let
-      sampleCircuit : Circuit [] 0 2 BitType
+      sampleCircuit : Circuit [] 0 2 BitTy
       sampleCircuit = do
-        allocate [Plus, Zero]
+        allocateQubits [Plus, Zero]
         cu3 (quartersOfPiAngle32 0) (quartersOfPiAngle32 (-8)) (quartersOfPiAngle32 0) 0 1
         h 0
         outcome <- measure 0
-        Return outcome
+        return outcome
     in
       circuitToOpenQasm3 "q" sampleCircuit `shouldBe` """
         OPENQASM 3.0;
@@ -353,14 +363,14 @@ angleWrappingTests = Test.do
   -- -lambda/2 as (2π - π)/2 = +π/2, a phase of +i, and measure 0.
   test "the cu3 definition halves an angle before negating it, so the phase keeps its sign" $
     let
-      sampleCircuit : Circuit [] 0 2 BitType
+      sampleCircuit : Circuit [] 0 2 BitTy
       sampleCircuit = do
-        allocate [Plus, Zero]
+        allocateQubits [Plus, Zero]
         cu3 (quartersOfPiAngle32 0) (quartersOfPiAngle32 0) (quartersOfPiAngle32 4) 0 1
         sdg 0
         h 0
         outcome <- measure 0
-        Return outcome
+        return outcome
     in
       circuitToOpenQasm3 "q" sampleCircuit `shouldBe` """
         OPENQASM 3.0;
@@ -388,13 +398,13 @@ angleWrappingTests = Test.do
   -- program instead writes the built-in U and the phase it computed itself.
   test "a controlled U3 keeps the relative phase of an angle sum that a target may wrap to 0" $
     let
-      sampleCircuit : Circuit [] 0 2 BitType
+      sampleCircuit : Circuit [] 0 2 BitTy
       sampleCircuit = do
-        allocate [Plus, Zero]
+        allocateQubits [Plus, Zero]
         ctrl [0] [One] (U3 (quartersOfPiAngle32 0) (quartersOfPiAngle32 4) (quartersOfPiAngle32 4) 1)
         h 0
         outcome <- measure 0
-        Return outcome
+        return outcome
     in
       circuitToOpenQasm3 "q" sampleCircuit `shouldBe` """
         OPENQASM 3.0;
@@ -414,7 +424,7 @@ angleWrappingTests = Test.do
 
         """
 
--- A complete example circuit, written in the monadic style in DSL.Examples.Deutsch
+-- A complete example circuit, written with DSL.CircuitBuilder in DSL.Examples.Deutsch
 exampleProgramTests : List TestResult
 exampleProgramTests = Test.do
   test "the balanced Deutsch example becomes a complete program" $
