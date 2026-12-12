@@ -33,6 +33,7 @@ OpenQasmVariableFor : ClassicalType -> Type
 OpenQasmVariableFor UnitTy     = ()
 OpenQasmVariableFor BitTy      = String
 OpenQasmVariableFor (BitsTy _) = String
+OpenQasmVariableFor (AngleTy _) = String -- TODO
 
 -- The OpenQASM 3 variables of the classical variables in scope, innermost first.
 data OpenQasmVariablesInScope : ClassicalContext -> Type where
@@ -167,14 +168,14 @@ serializeCircuit qubitRegisterName (Parallel {n1} left right) wireQubits variabl
   (rightOutputQubits, _) <- serializeCircuit qubitRegisterName right rightQubits variables
   pure (leftOutputQubits ++ rightOutputQubits, ())
 
-serializeCircuit qubitRegisterName (AllocateQubits states) wireQubits _ = do
+serializeCircuit qubitRegisterName (Allocate states) wireQubits _ = do
   newQubits <- allocateRegisterQubitsInStates qubitRegisterName states
   pure (wireQubits ++ newQubits, ())
 
-serializeCircuit _ (DiscardQubits wires {distinct}) wireQubits _ =
+serializeCircuit _ (Discard wires {distinct}) wireQubits _ =
   pure (deleteAtDistinctWires wires distinct wireQubits, ())
 
-serializeCircuit qubitRegisterName (ResetQubits wires) wireQubits _ = do
+serializeCircuit qubitRegisterName (Reset wires) wireQubits _ = do
   emitStatements (toList (map (\wire => "reset \{wireOperand qubitRegisterName wireQubits wire};") wires))
   pure (wireQubits, ())
 
@@ -205,6 +206,7 @@ outputDeclaration : ClassicalType -> List String
 outputDeclaration UnitTy     = []
 outputDeclaration BitTy      = ["output bit result;"]
 outputDeclaration (BitsTy k) = ["output \{bitArrayType k} result;"]
+outputDeclaration (AngleTy w) = [] -- TODO
 
 -- The assignment of a circuit's result to the output variable, at the end of
 -- the program.
@@ -212,6 +214,7 @@ outputAssignment : (t : ClassicalType) -> OpenQasmVariableFor t -> List String
 outputAssignment UnitTy     _        = []
 outputAssignment BitTy      variable = ["result = \{variable};"]
 outputAssignment (BitsTy _) variable = ["result = \{variable};"]
+outputAssignment (AngleTy _) variable = [] -- TODO
 
 -- Puts the four sections of the program together, from the final serialization
 -- state and the variable that holds the circuit's result.

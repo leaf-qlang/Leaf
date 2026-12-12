@@ -48,29 +48,29 @@ measurementOnLastWire = Measure 1
 -- Rejects a reset on a wire outside the register.
 failing "Can't find an implementation for So"
   resetWireOutOfBounds : Circuit [] 2 2 UnitTy
-  resetWireOutOfBounds = ResetQubits [2]
+  resetWireOutOfBounds = Reset [2]
 
 -- Accepts a reset on the last wire inside the register.
 resetOnLastWire : Circuit [] 2 2 UnitTy
-resetOnLastWire = ResetQubits [1]
+resetOnLastWire = Reset [1]
 
 -- Rejects a reset that names the same wire twice.
 failing "Can't find an implementation for AllDistinct"
   resetOfRepeatedWire : Circuit [] 3 3 UnitTy
-  resetOfRepeatedWire = ResetQubits [1, 1]
+  resetOfRepeatedWire = Reset [1, 1]
 
 -- Accepts a reset of distinct wires listed in any order.
 resetOfDistinctWiresInAnyOrder : Circuit [] 3 3 UnitTy
-resetOfDistinctWiresInAnyOrder = ResetQubits [2, 0]
+resetOfDistinctWiresInAnyOrder = Reset [2, 0]
 
 -- Rejects a discard on a wire outside the register.
 failing "Can't find an implementation for So"
   discardWireOutOfBounds : Circuit [] 2 1 UnitTy
-  discardWireOutOfBounds = DiscardQubits [2]
+  discardWireOutOfBounds = Discard [2]
 
 -- Accepts a discard on the last wire inside the register.
 discardOnLastWire : Circuit [] 2 1 UnitTy
-discardOnLastWire = DiscardQubits [1]
+discardOnLastWire = Discard [1]
 
 -- Circuit indices enforce gate widths, sequential connections, parallel sums
 -- and the number of wires introduced by initialization or removed by discard.
@@ -146,65 +146,65 @@ parallelAllocation = Parallel initializeOneWire initializeOneWire
 -- Rejects an initialization whose output omits the newly allocated wire.
 failing "Mismatch between"
   initializationOmitsOutput : Circuit [] 1 1 UnitTy
-  initializationOmitsOutput = AllocateQubits [Zero]
+  initializationOmitsOutput = Allocate [Zero]
 
 -- Rejects an initialization that claims more new wires than it allocates.
 failing "Mismatch between"
   initializationAddsExtraOutput : Circuit [] 1 3 UnitTy
-  initializationAddsExtraOutput = AllocateQubits [Zero]
+  initializationAddsExtraOutput = Allocate [Zero]
 
 -- Accepts an initialization that adds exactly one wire per initial state.
 initializationAddsOneOutput : Circuit [] 1 2 UnitTy
-initializationAddsOneOutput = AllocateQubits [Zero]
+initializationAddsOneOutput = Allocate [Zero]
 
 -- Rejects an empty initialization that claims to remove a wire.
 failing "Mismatch between"
   initializationRemovesWire : Circuit [] 2 1 UnitTy
-  initializationRemovesWire = AllocateQubits []
+  initializationRemovesWire = Allocate []
 
 -- Accepts an empty initialization that keeps the width unchanged.
 emptyInitialization : Circuit [] 1 1 UnitTy
-emptyInitialization = AllocateQubits []
+emptyInitialization = Allocate []
 
 -- Rejects a discard that claims to keep the circuit width.
 failing "Mismatch between"
   discardKeepsWidth : Circuit [] 2 2 UnitTy
-  discardKeepsWidth = DiscardQubits [0]
+  discardKeepsWidth = Discard [0]
 
 -- Accepts a discard that removes exactly one wire.
 discardRemovesOneWire : Circuit [] 2 1 UnitTy
-discardRemovesOneWire = DiscardQubits [0]
+discardRemovesOneWire = Discard [0]
 
 -- Rejects a gate after a discard on a wire index that no longer exists.
 failing "Can't find an implementation for So"
   gateAfterDiscardUsesRemovedWire : Circuit [] 2 1 UnitTy
-  gateAfterDiscardUsesRemovedWire = Sequence (DiscardQubits [1]) (SingleGate (X 1))
+  gateAfterDiscardUsesRemovedWire = Sequence (Discard [1]) (SingleGate (X 1))
 
 -- Accepts a gate after a discard on a wire that remains.
 gateAfterDiscardUsesRemainingWire : Circuit [] 2 1 UnitTy
-gateAfterDiscardUsesRemainingWire = Sequence (DiscardQubits [1]) (SingleGate (X 0))
+gateAfterDiscardUsesRemainingWire = Sequence (Discard [1]) (SingleGate (X 0))
 
 -- Accepts discarding a freshly allocated wire, which restores the original width.
 discardAfterAllocation : Circuit [] 1 1 UnitTy
-discardAfterAllocation = Sequence initializeOneWire (DiscardQubits [1])
+discardAfterAllocation = Sequence initializeOneWire (Discard [1])
 
 -- Rejects a discard that names the same wire twice.
 failing "Can't find an implementation for AllDistinct"
   discardOfRepeatedWire : Circuit [] 3 1 UnitTy
-  discardOfRepeatedWire = DiscardQubits [0, 0]
+  discardOfRepeatedWire = Discard [0, 0]
 
 -- Accepts a discard of distinct wires listed in any order.
 discardOfDistinctWiresInAnyOrder : Circuit [] 3 1 UnitTy
-discardOfDistinctWiresInAnyOrder = DiscardQubits [2, 0]
+discardOfDistinctWiresInAnyOrder = Discard [2, 0]
 
 -- Rejects a discard of two wires that claims to remove only one.
 failing "Mismatch between"
   discardOfTwoWiresRemovingOne : Circuit [] 3 2 UnitTy
-  discardOfTwoWiresRemovingOne = DiscardQubits [2, 0]
+  discardOfTwoWiresRemovingOne = Discard [2, 0]
 
 -- Accepts a discard of no wire, which keeps the width unchanged.
 emptyDiscardKeepsWidth : Circuit [] 2 2 UnitTy
-emptyDiscardKeepsWidth = DiscardQubits []
+emptyDiscardKeepsWidth = Discard []
 
 -- Rejects repeating a circuit that changes the register width.
 failing "Mismatch between"
@@ -282,11 +282,11 @@ inverseOfLiteralRotationReduces :
 inverseOfLiteralRotationReduces = Refl
 
 -- Resetting a wire cannot be inverted.
-inverseOfResetIsNothing : {n : Nat} -> (q : Fin n) -> inv (ResetQubits {ctx = []} [q]) = Nothing
+inverseOfResetIsNothing : {n : Nat} -> (q : Fin n) -> inv (Reset {ctx = []} [q]) = Nothing
 inverseOfResetIsNothing q = Refl
 
 -- An empty reset acts on no wire, so its inverse is the empty circuit.
-inverseOfEmptyResetIsEmpty : inv (ResetQubits {ctx = []} {n = 1} []) = Just EmptyCircuit
+inverseOfEmptyResetIsEmpty : inv (Reset {ctx = []} {n = 1} []) = Just EmptyCircuit
 inverseOfEmptyResetIsEmpty = Refl
 
 -- Rejects inverting a measurement: inv takes only circuits without a result.
@@ -336,26 +336,26 @@ failing "Mismatch between: BitsTy ?k and UnitTy"
   arrayMeasurementHasNoInverse = inv (MeasureMany {ctx = []} [0, 1])
 
 -- Allocating at least one wire cannot be inverted.
-inverseOfInitializationIsNothing : inv (AllocateQubits {n = 1} [Zero]) = Nothing
+inverseOfInitializationIsNothing : inv (Allocate {n = 1} [Zero]) = Nothing
 inverseOfInitializationIsNothing = Refl
 
 -- An empty allocation adds no wire, so its inverse is the empty circuit.
-inverseOfEmptyAllocationIsIdentity : inv (AllocateQubits {n = 1} []) = Just EmptyCircuit
+inverseOfEmptyAllocationIsIdentity : inv (Allocate {n = 1} []) = Just EmptyCircuit
 inverseOfEmptyAllocationIsIdentity = Refl
 
 -- An empty allocation inside a sequence does not prevent inverting the sequence:
 -- the inverse of "allocate nothing, then H" is "H, then the empty circuit".
 inverseOfEmptyAllocationBeforeHadamard :
-  inv (Sequence (AllocateQubits {n = 1} []) (SingleGate (H 0)))
+  inv (Sequence (Allocate {n = 1} []) (SingleGate (H 0)))
     = Just (Sequence (SingleGate (H 0)) EmptyCircuit)
 inverseOfEmptyAllocationBeforeHadamard = Refl
 
 -- Discarding a wire cannot be inverted.
-inverseOfDiscardIsNothing : inv (DiscardQubits {n = 1} [0]) = Nothing
+inverseOfDiscardIsNothing : inv (Discard {n = 1} [0]) = Nothing
 inverseOfDiscardIsNothing = Refl
 
 -- An empty discard removes no wire, so its inverse is the empty circuit.
-inverseOfEmptyDiscardIsEmpty : inv (DiscardQubits {ctx = []} {n = 1} []) = Just EmptyCircuit
+inverseOfEmptyDiscardIsEmpty : inv (Discard {ctx = []} {n = 1} []) = Just EmptyCircuit
 inverseOfEmptyDiscardIsEmpty = Refl
 
 -- pow unfolds by recursion on its literal count, for any circuit.
@@ -377,23 +377,23 @@ failing "Mismatch between"
 -- The constructor types fix every width change. Through Sequence and Bind,
 -- allocating two wires and then discarding one adds one wire.
 twoAllocationsAndOneDiscardAddOneWire : Circuit [] 0 1 UnitTy
-twoAllocationsAndOneDiscardAddOneWire = Sequence (AllocateQubits [Zero, One]) (Bind (Measure 0) (DiscardQubits [1]))
+twoAllocationsAndOneDiscardAddOneWire = Sequence (Allocate [Zero, One]) (Bind (Measure 0) (Discard [1]))
 
 -- Rejects an output width that ignores the discard. Its counterpart is
 -- twoAllocationsAndOneDiscardAddOneWire.
 failing "Mismatch between"
   widthThatIgnoresTheDiscard : Circuit [] 0 2 UnitTy
-  widthThatIgnoresTheDiscard = Sequence (AllocateQubits [Zero, One]) (Bind (Measure 0) (DiscardQubits [1]))
+  widthThatIgnoresTheDiscard = Sequence (Allocate [Zero, One]) (Bind (Measure 0) (Discard [1]))
 
 -- Side by side, a discard on the left and an allocation on the right keep the total width.
 discardBesideAllocationKeepsTotalWidth : Circuit [] 3 3 UnitTy
-discardBesideAllocationKeepsTotalWidth = Parallel (DiscardQubits {n = 1} [0]) (AllocateQubits {n = 1} [Plus])
+discardBesideAllocationKeepsTotalWidth = Parallel (Discard {n = 1} [0]) (Allocate {n = 1} [Plus])
 
 -- Rejects a total output width that ignores the allocation on the right. Its counterpart
 -- is discardBesideAllocationKeepsTotalWidth.
 failing "Mismatch between"
   totalWidthThatIgnoresTheAllocation : Circuit [] 3 2 UnitTy
-  totalWidthThatIgnoresTheAllocation = Parallel (DiscardQubits {n = 1} [0]) (AllocateQubits {n = 1} [Plus])
+  totalWidthThatIgnoresTheAllocation = Parallel (Discard {n = 1} [0]) (Allocate {n = 1} [Plus])
 
 -- Rejects a width change in a circuit that neither allocates nor discards.
 failing "Mismatch between"

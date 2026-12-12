@@ -155,25 +155,20 @@ returnBits bitVariables = ReturnBits bitVariables
 
 -- Resets distinct wires, listed in any order, to |0>.
 public export
-resetQubits : {0 ctx : ClassicalContext} -> {0 n, k : Nat} -> (wires : Vect k (Fin n)) -> {auto 0 distinct : AllDistinct wires} -> Circuit ctx n n UnitTy
-resetQubits wires = ResetQubits wires
-
--- Removes wire q, so the register has one wire fewer after this line.
-public export
-discard : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin (S n)) -> Circuit ctx (S n) n UnitTy
-discard q = DiscardQubits [q]
+reset : {0 ctx : ClassicalContext} -> {0 n, k : Nat} -> (wires : Vect k (Fin n)) -> {auto 0 distinct : AllDistinct wires} -> Circuit ctx n n UnitTy
+reset wires = Reset wires
 
 -- Removes distinct wires, listed in any order, so the register has that many
 -- wires fewer after this line. The remaining wires keep their order.
 public export
-discardQubits : {0 ctx : ClassicalContext} -> {0 n, k : Nat} -> (wires : Vect k (Fin (k + n))) -> {auto 0 distinct : AllDistinct wires} -> Circuit ctx (k + n) n UnitTy
-discardQubits wires = DiscardQubits wires
+discard : {0 ctx : ClassicalContext} -> {0 n, k : Nat} -> (wires : Vect k (Fin (k + n))) -> {auto 0 distinct : AllDistinct wires} -> Circuit ctx (k + n) n UnitTy
+discard wires = Discard wires
 
 -- Appends one fresh qubit per initial state, in list order, so the register
 -- has that many more wires after this line.
 public export
-allocateQubits : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (states : List QState) -> Circuit ctx n (n + length states) UnitTy
-allocateQubits states = AllocateQubits states
+allocate : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (states : List QState) -> Circuit ctx n (n + length states) UnitTy
+allocate states = Allocate states
 
 -- Runs two circuits side by side: the left one on the first wires of the
 -- register, the right one on the remaining wires.

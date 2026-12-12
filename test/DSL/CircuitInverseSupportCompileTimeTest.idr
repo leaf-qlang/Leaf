@@ -22,7 +22,7 @@ supportedSequenceSucceeds first second leftSupported rightSupported =
 
 -- Empty allocation and a return of an in-scope unit are both accepted inside a parallel composition.
 0 parallelWithUnitReturnIsSupported :
-  SupportsInverse (Parallel {ctx = [UnitTy]} (AllocateQubits {n = 1} []) (Return {n = 1} Here))
+  SupportsInverse (Parallel {ctx = [UnitTy]} (Allocate {n = 1} []) (Return {n = 1} Here))
 parallelWithUnitReturnIsSupported = InvertParallel InvertEmptyAllocation InvertUnitReturn
 
 -- The inverse of a concrete gate sequence supplies support evidence in the reverse direction.
@@ -32,7 +32,7 @@ gateSequenceIsSupported = inverseSuccessImpliesSupport _ ItIsJust
 
 -- A rejected branch makes the whole parallel circuit unsupported, even when the other branch is unitary.
 0 parallelResetIsUnsupported :
-  Not (SupportsInverse (Parallel {ctx = []} (SingleGate (H {n = 1} 0)) (ResetQubits {n = 1} [0])))
+  Not (SupportsInverse (Parallel {ctx = []} (SingleGate (H {n = 1} 0)) (Reset {n = 1} [0])))
 parallelResetIsUnsupported supported = absurd (supportedCircuitHasInverse supported)
 
 -- Binding a gate's unit result is outside the implemented fragment, even with an empty continuation.
@@ -41,7 +41,7 @@ unitBindingIsUnsupported supported = absurd (supportedCircuitHasInverse supporte
 
 -- Restoring the original width by discarding an allocated wire is insufficient for inversion.
 0 balancedAllocationAndDiscardAreUnsupported :
-  Not (SupportsInverse (Sequence {ctx = []} (AllocateQubits {n = 0} [Zero]) (DiscardQubits [0])))
+  Not (SupportsInverse (Sequence {ctx = []} (Allocate {n = 0} [Zero]) (Discard [0])))
 balancedAllocationAndDiscardAreUnsupported supported = absurd (supportedCircuitHasInverse supported)
 
 -- The result relation fixes sequence order, parallel sides and each gate's adjoint.
@@ -58,7 +58,7 @@ supportedBodySupportsPositivePower count body = powerSupportsInverse (S count)
 
 -- Zero repetitions of an unsupported reset invert successfully. One repetition fails.
 zeroAndOneReset :
-  (inv (pow 0 (ResetQubits {ctx = []} {n = 1} [0])) = Just EmptyCircuit, inv (pow 1 (ResetQubits {ctx = []} {n = 1} [0])) = Nothing)
+  (inv (pow 0 (Reset {ctx = []} {n = 1} [0])) = Just EmptyCircuit, inv (pow 1 (Reset {ctx = []} {n = 1} [0])) = Nothing)
 zeroAndOneReset = (Refl, Refl)
 
 -- invertWithSupport checks support for inversion while this module type checks.
@@ -71,22 +71,22 @@ invertedGateSequence = Refl
 
 -- Accepts an empty allocation beside a return of an in-scope unit. Both invert to the empty circuit.
 invertedEmptyAllocationBesideUnitReturn :
-  invertWithSupport (Parallel {ctx = [UnitTy]} (AllocateQubits {n = 1} []) (Return {n = 1} Here))
+  invertWithSupport (Parallel {ctx = [UnitTy]} (Allocate {n = 1} []) (Return {n = 1} Here))
     = Parallel {n1 = 1} {m1 = 1} EmptyCircuit EmptyCircuit
 invertedEmptyAllocationBesideUnitReturn = Refl
 
 -- Accepts inverting an empty discard, which inverts to the empty circuit.
-invertedEmptyDiscard : invertWithSupport (DiscardQubits {ctx = []} {n = 2} []) = EmptyCircuit
+invertedEmptyDiscard : invertWithSupport (Discard {ctx = []} {n = 2} []) = EmptyCircuit
 invertedEmptyDiscard = Refl
 
 -- Accepts inverting an empty reset, which inverts to the empty circuit.
-invertedEmptyReset : invertWithSupport (ResetQubits {ctx = []} {n = 2} []) = EmptyCircuit
+invertedEmptyReset : invertWithSupport (Reset {ctx = []} {n = 2} []) = EmptyCircuit
 invertedEmptyReset = Refl
 
 -- Rejects inverting a circuit that resets a wire.
 failing "Can't find an implementation for SupportsInverse"
   invertedReset : Circuit [] 1 1 UnitTy
-  invertedReset = invertWithSupport (Sequence (SingleGate (H 0)) (ResetQubits [0]))
+  invertedReset = invertWithSupport (Sequence (SingleGate (H 0)) (Reset [0]))
 
 -- Rejects inverting a circuit that measures a wire and binds the outcome.
 failing "Can't find an implementation for SupportsInverse"
@@ -96,7 +96,7 @@ failing "Can't find an implementation for SupportsInverse"
 -- Rejects inverting a circuit that allocates a wire, even when it discards a wire again.
 failing "Can't find an implementation for SupportsInverse"
   invertedAllocationAndDiscard : Circuit [] 0 0 UnitTy
-  invertedAllocationAndDiscard = invertWithSupport (Sequence (AllocateQubits [Zero]) (DiscardQubits [0]))
+  invertedAllocationAndDiscard = invertWithSupport (Sequence (Allocate [Zero]) (Discard [0]))
 
 -- Accepts gates around a circuit passed in as a parameter, given evidence that
 -- the parameter can be inverted. Proof search combines it with the gates.

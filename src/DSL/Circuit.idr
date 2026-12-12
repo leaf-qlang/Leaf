@@ -45,21 +45,21 @@ data Circuit where
              Circuit ctx (n1 + n2) (m1 + m2) UnitTy
 
   -- Append one fresh qubit per initial state, in list order.
-  AllocateQubits : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (states : List QState) ->
-                   Circuit ctx n (n + length states) UnitTy
+  Allocate : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (states : List QState) ->
+             Circuit ctx n (n + length states) UnitTy
 
   -- Drops the slots of distinct wires, listed in any order, preserving the order
-  -- of the surviving wires. Discarding one wire q is DiscardQubits [q], of type
+  -- of the surviving wires. Discarding one wire q is Discard [q], of type
   -- Circuit ctx (S n) n UnitTy.
-  DiscardQubits : {0 ctx : ClassicalContext} -> {0 n, k : Nat} ->
-                  (wires : Vect k (Fin (k + n))) -> {auto 0 distinct : AllDistinct wires} ->
-                  Circuit ctx (k + n) n UnitTy
+  Discard : {0 ctx : ClassicalContext} -> {0 n, k : Nat} ->
+            (wires : Vect k (Fin (k + n))) -> {auto 0 distinct : AllDistinct wires} ->
+            Circuit ctx (k + n) n UnitTy
 
   -- Resets distinct wires, listed in any order, to |0>. Resetting a wire is not
   -- unitary, so a reset of at least one wire has no inverse.
-  ResetQubits : {0 ctx : ClassicalContext} -> {0 n, k : Nat} ->
-                (wires : Vect k (Fin n)) -> {auto 0 distinct : AllDistinct wires} ->
-                Circuit ctx n n UnitTy
+  Reset : {0 ctx : ClassicalContext} -> {0 n, k : Nat} ->
+          (wires : Vect k (Fin n)) -> {auto 0 distinct : AllDistinct wires} ->
+          Circuit ctx n n UnitTy
 
   -- Measurement outcome is the circuit's result
   Measure : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) ->
@@ -114,16 +114,16 @@ inv (Parallel c1 c2) = do
   pure (Parallel c1' c2')
 
 -- An empty allocation adds no wire, so its inverse is the empty circuit.
-inv {n} (AllocateQubits []) = Just (emptyCircuitAtEqualWidths (plusZeroRightNeutral n))
-inv (AllocateQubits (_ :: _)) = Nothing
+inv {n} (Allocate[]) = Just (emptyCircuitAtEqualWidths (plusZeroRightNeutral n))
+inv (Allocate(_ :: _)) = Nothing
 
 -- An empty discard removes no wire, so its inverse is the empty circuit.
-inv (DiscardQubits []) = Just EmptyCircuit
-inv (DiscardQubits (_ :: _)) = Nothing
+inv (Discard []) = Just EmptyCircuit
+inv (Discard (_ :: _)) = Nothing
 
 -- An empty reset acts on no wire, so its inverse is the empty circuit.
-inv (ResetQubits []) = Just EmptyCircuit
-inv (ResetQubits (_ :: _)) = Nothing
+inv (Reset []) = Just EmptyCircuit
+inv (Reset (_ :: _)) = Nothing
 
 -- This procedure rejects every Bind, including a binding of a gate's unit result.
 inv (Bind _ _) = Nothing

@@ -31,4 +31,4 @@ twoWireCircuit = SingleGate innerCnot
 
 public export
 initializeOneWire : Circuit [] 1 2 UnitTy
-initializeOneWire = AllocateQubits [Zero]
+initializeOneWire = Allocate [Zero]

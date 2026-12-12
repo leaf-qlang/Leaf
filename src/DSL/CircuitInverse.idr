@@ -18,9 +18,9 @@ data SupportsInverse : Circuit ctx n m UnitTy -> Type where
   InvertSingleGate : SupportsInverse (SingleGate gate)
   InvertSequence : SupportsInverse first -> SupportsInverse second -> SupportsInverse (Sequence first second)
   InvertParallel : SupportsInverse left -> SupportsInverse right -> SupportsInverse (Parallel left right)
-  InvertEmptyAllocation : SupportsInverse (AllocateQubits [])
-  InvertEmptyDiscard : {0 distinct : AllDistinct []} -> SupportsInverse (DiscardQubits [] {distinct})
-  InvertEmptyReset : {0 distinct : AllDistinct []} -> SupportsInverse (ResetQubits [] {distinct})
+  InvertEmptyAllocation : SupportsInverse (Allocate [])
+  InvertEmptyDiscard : {0 distinct : AllDistinct []} -> SupportsInverse (Discard [] {distinct})
+  InvertEmptyReset : {0 distinct : AllDistinct []} -> SupportsInverse (Reset [] {distinct})
   InvertUnitReturn : SupportsInverse (Return variable)
 
 -- Sequence and Parallel both combine two successful recursive inversions.
@@ -72,12 +72,12 @@ inverseSuccessImpliesSupport (Sequence first second) succeeds =
 inverseSuccessImpliesSupport (Parallel left right) succeeds =
   let (leftSucceeds, rightSucceeds) = componentInversesExist Parallel (inv left) (inv right) succeeds
   in InvertParallel (inverseSuccessImpliesSupport left leftSucceeds) (inverseSuccessImpliesSupport right rightSucceeds)
-inverseSuccessImpliesSupport (AllocateQubits []) _ = InvertEmptyAllocation
-inverseSuccessImpliesSupport (AllocateQubits (_ :: _)) ItIsJust impossible
-inverseSuccessImpliesSupport (DiscardQubits []) _ = InvertEmptyDiscard
-inverseSuccessImpliesSupport (DiscardQubits (_ :: _)) ItIsJust impossible
-inverseSuccessImpliesSupport (ResetQubits []) _ = InvertEmptyReset
-inverseSuccessImpliesSupport (ResetQubits (_ :: _)) ItIsJust impossible
+inverseSuccessImpliesSupport (Allocate []) _ = InvertEmptyAllocation
+inverseSuccessImpliesSupport (Allocate (_ :: _)) ItIsJust impossible
+inverseSuccessImpliesSupport (Discard []) _ = InvertEmptyDiscard
+inverseSuccessImpliesSupport (Discard (_ :: _)) ItIsJust impossible
+inverseSuccessImpliesSupport (Reset []) _ = InvertEmptyReset
+inverseSuccessImpliesSupport (Reset (_ :: _)) ItIsJust impossible
 inverseSuccessImpliesSupport (Bind _ _) ItIsJust impossible
 inverseSuccessImpliesSupport (Return _) _ = InvertUnitReturn
 
@@ -91,12 +91,12 @@ data StructuralInverse : Circuit ctx n m UnitTy -> Circuit ctx m n UnitTy -> Typ
     StructuralInverse (Sequence first second) (Sequence secondInverse firstInverse)
   InverseKeepsParallelOrder : StructuralInverse left leftInverse -> StructuralInverse right rightInverse ->
     StructuralInverse (Parallel left right) (Parallel leftInverse rightInverse)
-  EmptyAllocationInvertsToEmpty : StructuralInverse (AllocateQubits {n} [])
+  EmptyAllocationInvertsToEmpty : StructuralInverse (Allocate {n} [])
     (emptyCircuitAtEqualWidths (plusZeroRightNeutral n))
   EmptyDiscardInvertsToEmpty : {0 distinct : AllDistinct []} ->
-    StructuralInverse (DiscardQubits [] {distinct}) EmptyCircuit
+    StructuralInverse (Discard [] {distinct}) EmptyCircuit
   EmptyResetInvertsToEmpty : {0 distinct : AllDistinct []} ->
-    StructuralInverse (ResetQubits [] {distinct}) EmptyCircuit
+    StructuralInverse (Reset [] {distinct}) EmptyCircuit
   UnitReturnInvertsToEmpty : StructuralInverse (Return variable) EmptyCircuit
 
 export
@@ -118,12 +118,12 @@ successfulInverseHasStructure (Parallel left right) success with (inv left) proo
     successfulInverseHasStructure (Parallel left right) Refl | Just leftInverse | Just rightInverse =
       InverseKeepsParallelOrder (successfulInverseHasStructure left leftResult)
                                 (successfulInverseHasStructure right rightResult)
-successfulInverseHasStructure (AllocateQubits []) Refl = EmptyAllocationInvertsToEmpty
-successfulInverseHasStructure (AllocateQubits (_ :: _)) Refl impossible
-successfulInverseHasStructure (ResetQubits []) Refl = EmptyResetInvertsToEmpty
-successfulInverseHasStructure (ResetQubits (_ :: _)) Refl impossible
-successfulInverseHasStructure (DiscardQubits []) Refl = EmptyDiscardInvertsToEmpty
-successfulInverseHasStructure (DiscardQubits (_ :: _)) Refl impossible
+successfulInverseHasStructure (Allocate []) Refl = EmptyAllocationInvertsToEmpty
+successfulInverseHasStructure (Allocate (_ :: _)) Refl impossible
+successfulInverseHasStructure (Reset []) Refl = EmptyResetInvertsToEmpty
+successfulInverseHasStructure (Reset (_ :: _)) Refl impossible
+successfulInverseHasStructure (Discard []) Refl = EmptyDiscardInvertsToEmpty
+successfulInverseHasStructure (Discard (_ :: _)) Refl impossible
 successfulInverseHasStructure (Bind _ _) Refl impossible
 successfulInverseHasStructure (Return _) Refl = UnitReturnInvertsToEmpty
 

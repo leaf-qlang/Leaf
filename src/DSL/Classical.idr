@@ -1,16 +1,30 @@
 module DSL.Classical
 
-import Control.Function
 import public Data.List.Elem
+
+import Control.Function
+import DSL.Angle
 
 %default total
 
 public export
-data ClassicalType = UnitTy | BitTy | BitsTy Nat
+data ClassicalType =
+  UnitTy
+  | BitTy
+  | BitsTy Nat     -- Nat is the number of bits
+  | AngleTy Nat    -- Nat w represents an angle mod 4π, written with bit width w
 
 public export
 ClassicalContext : Type
 ClassicalContext = List ClassicalType
+
+public export
+data AngleExpr : ClassicalContext -> Type where
+  Const : Angle -> AngleExpr ctx
+  Var   : {w : Nat} -> {auto 0 validBitWidth : So (w >= 32 && w <= 64)} -> Elem (AngleTy w) ctx -> AngleExpr ctx
+  Neg   : AngleExpr ctx -> AngleExpr ctx
+  Add   : AngleExpr ctx -> AngleExpr ctx -> AngleExpr ctx
+  Times : Integer -> AngleExpr ctx -> AngleExpr ctx
 
 -- `ContextExtension ctx extended` proves that `extended` is `ctx` with zero or
 -- more variables bound after it, innermost first. For given contexts there is

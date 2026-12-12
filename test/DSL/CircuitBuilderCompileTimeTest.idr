@@ -45,16 +45,12 @@ singleGateOperationIsSingleGateCircuit = Refl
 identityOperationIsSingleGateCircuit : identity {ctx = []} {n = 1} 0 = SingleGate (Id 0)
 identityOperationIsSingleGateCircuit = Refl
 
--- The resetQubits operation is the reset circuit of its wires.
-resetQubitsOperationIsResetCircuit : resetQubits {ctx = []} {n = 3} [2, 0] = ResetQubits [2, 0]
+-- The reset operation is the reset circuit of its wires.
+resetQubitsOperationIsResetCircuit : reset {ctx = []} {n = 3} [2, 0] = Reset [2, 0]
 resetQubitsOperationIsResetCircuit = Refl
 
--- The discard operation is the discard circuit.
-discardOperationIsDiscardCircuit : discard {ctx = []} {n = 1} 1 = DiscardQubits [1]
-discardOperationIsDiscardCircuit = Refl
-
--- The discardQubits operation is the discard circuit of its wires.
-discardQubitsOperationIsDiscardCircuit : discardQubits {ctx = []} {n = 1} [2, 0] = DiscardQubits [2, 0]
+-- The discard operation is the discard circuit of its wires.
+discardQubitsOperationIsDiscardCircuit : discard {ctx = []} {n = 1} [2, 0] = Discard [2, 0]
 discardQubitsOperationIsDiscardCircuit = Refl
 
 -- The returnBits operation is the circuit that returns those bits.
@@ -65,8 +61,8 @@ returnBitsOperationIsReturnBitsCircuit = Refl
 returnOperationIsReturnCircuit : return {ctx = [BitTy]} {n = 1} Here = Return Here
 returnOperationIsReturnCircuit = Refl
 
--- The allocateQubits operation is the allocation circuit.
-allocateQubitsOperationIsAllocationCircuit : allocateQubits {ctx = []} {n = 1} [Zero, One] = AllocateQubits [Zero, One]
+-- The allocate operation is the allocation circuit.
+allocateQubitsOperationIsAllocationCircuit : allocate {ctx = []} {n = 1} [Zero, One] = Allocate [Zero, One]
 allocateQubitsOperationIsAllocationCircuit = Refl
 
 -- The parallel operation is the parallel circuit.
@@ -78,12 +74,12 @@ parallelOperationIsParallelCircuit = Refl
 -- An allocation grows the register, and a parallel line splits it into two parts.
 allocateThenRunInParallel : {0 ctx : ClassicalContext} -> Circuit ctx 1 3 UnitTy
 allocateThenRunInParallel = do
-  allocateQubits [Zero, One]
+  allocate [Zero, One]
   parallel (h {n = 1} 0) (cx {n = 2} 0 1)
 
 allocatingThenRunningInParallelSequencesBoth :
   allocateThenRunInParallel {ctx = []}
-    = Sequence (AllocateQubits {ctx = []} {n = 1} [Zero, One])
+    = Sequence (Allocate {ctx = []} {n = 1} [Zero, One])
         (Parallel (SingleGate (H {n = 1} 0)) (SingleGate (CX {n = 2} 0 1)))
 allocatingThenRunningInParallelSequencesBoth = Refl
 
@@ -96,7 +92,7 @@ doBlockSequencesGatesInOrder = Refl
 -- Measurements anywhere in a block, with gates after them, each outcome named.
 measureThreeTimesReturnFirst : {0 ctx : ClassicalContext} -> Circuit ctx 0 3 BitTy
 measureThreeTimesReturnFirst = do
-  allocateQubits [Zero, Zero, Zero]
+  allocate [Zero, Zero, Zero]
   h 0
   first <- measure 0
   cx 0 1
@@ -108,7 +104,7 @@ measureThreeTimesReturnFirst = do
 
 measureThreeTimesReturnLast : {0 ctx : ClassicalContext} -> Circuit ctx 0 3 BitTy
 measureThreeTimesReturnLast = do
-  allocateQubits [Zero, Zero, Zero]
+  allocate [Zero, Zero, Zero]
   first <- measure 0
   second <- measure 1
   third <- measure 2
@@ -117,7 +113,7 @@ measureThreeTimesReturnLast = do
 -- Three bindings deep, the first outcome is two steps out from the innermost variable.
 returnedFirstOutcomeIsTwoStepsOut :
   measureThreeTimesReturnFirst {ctx = []}
-    = Sequence (AllocateQubits {ctx = []} {n = 0} [Zero, Zero, Zero])
+    = Sequence (Allocate {ctx = []} {n = 0} [Zero, Zero, Zero])
         (Sequence (SingleGate (H 0))
           (Bind (Measure 0)
             (Sequence (SingleGate (CX 0 1))
@@ -131,7 +127,7 @@ returnedFirstOutcomeIsTwoStepsOut = Refl
 -- The last outcome is the innermost variable.
 returnedLastOutcomeIsInnermost :
   measureThreeTimesReturnLast {ctx = []}
-    = Sequence (AllocateQubits {ctx = []} {n = 0} [Zero, Zero, Zero])
+    = Sequence (Allocate {ctx = []} {n = 0} [Zero, Zero, Zero])
         (Bind (Measure 0) (Bind (Measure 1) (Bind (Measure 2) (Return Here))))
 returnedLastOutcomeIsInnermost = Refl
 
@@ -150,34 +146,34 @@ measuringInTheMiddleBindsTheOutcome = Refl
 -- An array of qubits measured together; the array of outcomes is the block's result.
 measureManyDirectly : {0 ctx : ClassicalContext} -> Circuit ctx 0 4 (BitsTy 4)
 measureManyDirectly = do
-  allocateQubits [Zero, Zero, Zero, Zero]
+  allocate [Zero, Zero, Zero, Zero]
   h 0
   measureMany [0, 1, 2, 3]
 
 arrayMeasurementIsOneNode :
   measureManyDirectly {ctx = []}
-    = Sequence (AllocateQubits {ctx = []} {n = 0} [Zero, Zero, Zero, Zero])
+    = Sequence (Allocate {ctx = []} {n = 0} [Zero, Zero, Zero, Zero])
         (Sequence (SingleGate (H 0)) (MeasureMany [0, 1, 2, 3]))
 arrayMeasurementIsOneNode = Refl
 
 -- An array of qubits measured together, bound, followed by a gate, and returned.
 measureManyBindReturn : {0 ctx : ClassicalContext} -> Circuit ctx 0 3 (BitsTy 3)
 measureManyBindReturn = do
-  allocateQubits [Zero, Zero, Zero]
+  allocate [Zero, Zero, Zero]
   outcomes <- measureMany [0, 1, 2]
   h 0
   return outcomes
 
 boundArrayIsInnermost :
   measureManyBindReturn {ctx = []}
-    = Sequence (AllocateQubits {ctx = []} {n = 0} [Zero, Zero, Zero])
+    = Sequence (Allocate {ctx = []} {n = 0} [Zero, Zero, Zero])
         (Bind (MeasureMany [0, 1, 2]) (Sequence (SingleGate (H 0)) (Return Here)))
 boundArrayIsInnermost = Refl
 
 -- Separately measured bits returned together, in any order.
 separateBitsReturnedTogetherInAnyOrder : {0 ctx : ClassicalContext} -> Circuit ctx 0 3 (BitsTy 3)
 separateBitsReturnedTogetherInAnyOrder = do
-  allocateQubits [Zero, Zero, Zero]
+  allocate [Zero, Zero, Zero]
   b0 <- measure 0
   b1 <- measure 1
   b2 <- measure 2
@@ -185,7 +181,7 @@ separateBitsReturnedTogetherInAnyOrder = do
 
 separateBitsResolveInReturnedOrder :
   separateBitsReturnedTogetherInAnyOrder {ctx = []}
-    = Sequence (AllocateQubits {ctx = []} {n = 0} [Zero, Zero, Zero])
+    = Sequence (Allocate {ctx = []} {n = 0} [Zero, Zero, Zero])
         (Bind (Measure 0) (Bind (Measure 1) (Bind (Measure 2)
           (ReturnBits [Here, There (There Here), There Here]))))
 separateBitsResolveInReturnedOrder = Refl
@@ -225,22 +221,22 @@ arrayAfterFurtherBindingsResolves = Refl
 measureThenDiscard : {0 ctx : ClassicalContext} -> Circuit ctx 2 1 BitTy
 measureThenDiscard = do
   outcome <- measure 0
-  discard 1
+  discard [1]
   return outcome
 
 measuringThenDiscardingKeepsTheOutcome :
-  measureThenDiscard {ctx = []} = Bind (Measure 0) (Sequence (DiscardQubits [1]) (Return Here))
+  measureThenDiscard {ctx = []} = Bind (Measure 0) (Sequence (Discard [1]) (Return Here))
 measuringThenDiscardingKeepsTheOutcome = Refl
 
 -- A bound outcome survives discarding several wires, and the register shrinks by their number.
 measureThenDiscardQubits : {0 ctx : ClassicalContext} -> Circuit ctx 3 1 BitTy
 measureThenDiscardQubits = do
   outcome <- measure 1
-  discardQubits [2, 0]
+  discard [2, 0]
   return outcome
 
 measuringThenDiscardingQubitsKeepsTheOutcome :
-  measureThenDiscardQubits {ctx = []} = Bind (Measure 1) (Sequence (DiscardQubits [2, 0]) (Return Here))
+  measureThenDiscardQubits {ctx = []} = Bind (Measure 1) (Sequence (Discard [2, 0]) (Return Here))
 measuringThenDiscardingQubitsKeepsTheOutcome = Refl
 
 -- A circuit can be a line of a do block, and its wires are those of the block.

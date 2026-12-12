@@ -50,7 +50,7 @@ programLayoutTests = Test.do
       sampleCircuit : Circuit [] 1 2 BitTy
       sampleCircuit = do
         h 0
-        allocateQubits [One]
+        allocate [One]
         measure 1
     in
       circuitToOpenQasm3 "register" sampleCircuit `shouldBe` """
@@ -166,7 +166,7 @@ wireMappingTests = Test.do
     let
       sampleCircuit : Circuit [] 1 3 UnitTy
       sampleCircuit = do
-        allocateQubits [One, MinusI]
+        allocate [One, MinusI]
         cx 1 2
     in
       circuitToOpenQasm3 "q" sampleCircuit `shouldBe` """
@@ -189,8 +189,8 @@ wireMappingTests = Test.do
     let
       sampleCircuit : Circuit [] 2 2 UnitTy
       sampleCircuit = do
-        discard 0
-        allocateQubits [Zero]
+        discard [0]
+        allocate [Zero]
         cx 0 1
     in
       circuitToOpenQasm3 "q" sampleCircuit `shouldBe` """
@@ -208,7 +208,7 @@ wireMappingTests = Test.do
     let
       sampleCircuit : Circuit [] 5 2 UnitTy
       sampleCircuit = do
-        discardQubits [3, 0, 1]
+        discard [3, 0, 1]
         cx 0 1
     in
       circuitToOpenQasm3 "q" sampleCircuit `shouldBe` """
@@ -250,7 +250,7 @@ wireMappingTests = Test.do
     let
       sampleCircuit : Circuit [] 2 2 UnitTy
       sampleCircuit = do
-        resetQubits [1]
+        reset [1]
     in
       circuitToOpenQasm3 "q" sampleCircuit `shouldBe` """
         OPENQASM 3.0;
@@ -266,7 +266,7 @@ wireMappingTests = Test.do
     let
       sampleCircuit : Circuit [] 3 3 UnitTy
       sampleCircuit = do
-        resetQubits [2, 0]
+        reset [2, 0]
     in
       circuitToOpenQasm3 "q" sampleCircuit `shouldBe` """
         OPENQASM 3.0;
@@ -331,7 +331,7 @@ angleWrappingTests = Test.do
     let
       sampleCircuit : Circuit [] 0 2 BitTy
       sampleCircuit = do
-        allocateQubits [Plus, Zero]
+        allocate [Plus, Zero]
         cu3 (quartersOfPiAngle32 0) (quartersOfPiAngle32 (-8)) (quartersOfPiAngle32 0) 0 1
         h 0
         outcome <- measure 0
@@ -365,7 +365,7 @@ angleWrappingTests = Test.do
     let
       sampleCircuit : Circuit [] 0 2 BitTy
       sampleCircuit = do
-        allocateQubits [Plus, Zero]
+        allocate [Plus, Zero]
         cu3 (quartersOfPiAngle32 0) (quartersOfPiAngle32 0) (quartersOfPiAngle32 4) 0 1
         sdg 0
         h 0
@@ -400,7 +400,7 @@ angleWrappingTests = Test.do
     let
       sampleCircuit : Circuit [] 0 2 BitTy
       sampleCircuit = do
-        allocateQubits [Plus, Zero]
+        allocate [Plus, Zero]
         ctrl [0] [One] (U3 (quartersOfPiAngle32 0) (quartersOfPiAngle32 4) (quartersOfPiAngle32 4) 1)
         h 0
         outcome <- measure 0

@@ -19,7 +19,7 @@ balancedOracle = do
 public export
 deutsch : Circuit [] 2 2 UnitTy -> Circuit [] 0 2 BitTy
 deutsch oracle = do
-  allocateQubits [Zero, One]
+  allocate [Zero, One]
   h 0
   h 1
   oracle
