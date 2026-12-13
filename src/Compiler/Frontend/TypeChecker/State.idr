@@ -4,6 +4,7 @@ import Compiler.Helper
 import Control.Monad.State
 import Data.List
 import Data.List1
+import Data.Maybe
 import Data.SortedMap
 import Data.SortedSet
 
@@ -183,10 +184,14 @@ recordLinearQualifier : (qualifierSpan : SourceSpan) -> (patternNodeId : NodeId)
 recordLinearQualifier qualifierSpan patternNodeId =
   modify $ \currentState => { inferenceState.linearQualifiers := (qualifierSpan, patternNodeId) :: currentState.inferenceState.linearQualifiers } currentState
 
+||| Appends the coercion to the node's list, in the order they apply,
+||| a later conversion applies to the result of the earlier ones.
 export
 recordCoercion : NodeId -> Coercion -> StateT TypeCheckerState (Either CheckFailure) ()
 recordCoercion coercedNodeId coercion =
-  modify $ \currentState => { typeTables.coercions := insert coercedNodeId coercion currentState.typeTables.coercions } currentState
+  modify $ \currentState =>
+    let earlierCoercions = fromMaybe [] (lookup coercedNodeId currentState.typeTables.coercions)
+    in { typeTables.coercions := insert coercedNodeId (earlierCoercions ++ [coercion]) currentState.typeTables.coercions } currentState
 
 export
 recordCallResolution : NodeId -> CallResolution -> StateT TypeCheckerState (Either CheckFailure) ()

@@ -94,7 +94,7 @@ record TypeTables where
   expressionTypes  : SortedMap NodeId LeafType                      -- every Expr node, type before any coercion
   patternTypes     : SortedMap NodeId LeafType                      -- patterns describe how to match or unpack a value and bind names to its parts.
   -- Typing decisions used by later compiler stages.
-  coercions        : SortedMap NodeId Coercion                      -- Expr nodes whose value is implicitly converted
+  coercions        : SortedMap NodeId (List Coercion)               -- Expr nodes whose value is implicitly converted, each with its conversions in the order they apply
   calls            : SortedMap NodeId CallResolution                -- every ExprCall / ExprMethodCall node
 
 --------------------------------------------------------------------------------

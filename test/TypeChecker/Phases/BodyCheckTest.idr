@@ -1435,7 +1435,7 @@ functionValueTests = Test.do
 recordedCoercionsAreOneBitToBool : TypeTables -> Bool
 recordedCoercionsAreOneBitToBool typeTables =
   case values typeTables.coercions of
-    [BitToBool] => True
+    [[BitToBool]] => True
     _ => False
 
 conditionalTests : List TestResult
