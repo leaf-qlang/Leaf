@@ -8,6 +8,7 @@ import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.Syntax.Common
 import Compiler.Frontend.Syntax.Operator
+import Compiler.Frontend.Token
 import TypeChecker.Helper
 
 %default total
@@ -1045,15 +1046,13 @@ arrayTests = Test.do
 -- Slices (spec §9)
 sliceTests : List TestResult
 sliceTests = Test.do
-  -- Waits for step 8 (references).
-  -- test "an array can be sliced with every range form" $
-  --   signaturesAndBodiesOutcome "fn f() { let a: [i32; 5] = [10, 20, 30, 40, 50]; let s1: &[i32] = &a[..]; let s2: &[i32] = &a[1..4]; let s3: &[i32] = &a[1..=3]; let s4: &[i32] = &a[2..]; let s5: &[i32] = &a[..3]; let s6: &[i32] = &a[..=3]; let s7 = &a[1..4]; }"
-  --     `shouldBe` accepted
+  test "an array can be sliced with every range form" $
+    signaturesAndBodiesOutcome "fn f() { let a: [i32; 5] = [10, 20, 30, 40, 50]; let s1: &[i32] = &a[..]; let s2: &[i32] = &a[1..4]; let s3: &[i32] = &a[1..=3]; let s4: &[i32] = &a[2..]; let s5: &[i32] = &a[..3]; let s6: &[i32] = &a[..=3]; let s7 = &a[1..4]; }"
+      `shouldBe` accepted
 
-  -- Waits for step 8 (references).
-  -- test "a slice can be indexed and sliced again" $
-  --   signaturesAndBodiesOutcome "fn f(s: &[i32]) -> i32 { let x = s[0]; let mid: &[i32] = &s[1..3]; x + mid[0] }"
-  --     `shouldBe` accepted
+  test "a slice can be indexed and sliced again" $
+    signaturesAndBodiesOutcome "fn f(s: &[i32]) -> i32 { let x = s[0]; let mid: &[i32] = &s[1..3]; x + mid[0] }"
+      `shouldBe` accepted
 
   -- Waits for step 8 (references and assignment).
   -- test "a mutable slice of a mutable array can be written" $
@@ -1099,7 +1098,18 @@ sliceTests = Test.do
 
   test "a range end cannot make an open start's type a slice" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 5], i: usize) { let e = []; let r = e[i]..a[1..2]; }"
-      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 57))
+      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 35))
+
+  test "a reference annotation cannot make a local without a type a slice" $
+    signaturesAndBodiesOutcome "fn f() { let x; let r: &[i32] = &x; }"
+      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 14))
+
+  test "a reference annotation cannot make an empty array's element a slice" $
+    signaturesAndBodiesOutcome "fn f() { let a = []; for x in a { let r: &[i32] = &x; } }"
+      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 14))
+
+  test "an empty array's element may become a reference to a slice" $
+    signaturesAndBodiesOutcome "fn f() { let e = []; let r: [&[i32]; 0] = e; }" `shouldBe` accepted
 
   test "an element of a slice is an ordinary value" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 5]) { a[1..3][0]; let t = (a[0], a[1..3][0]); }" `shouldBe` accepted
@@ -1149,20 +1159,17 @@ sliceTests = Test.do
   test "slice indexes are checked at run time" $
     signaturesAndBodiesOutcome "fn f(s: &[i32]) -> i32 { s[7] + s[1..9][0] }" `shouldBe` accepted
 
-  -- Waits for step 8 (references).
-  -- test "a slice range past the array's end is rejected" $
-  --   signaturesAndBodiesOutcome "fn f(a: [i32; 5]) { let s = &a[2..6]; }"
-  --     `shouldBe` rejectedWith (IndexOutOfBounds 6 5 (spanAt 1 35))
+  test "a slice range past the array's end is rejected" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 5]) { let s = &a[2..6]; }"
+      `shouldBe` rejectedWith (IndexOutOfBounds 6 5 (spanAt 1 35))
 
-  -- Waits for step 8 (references).
-  -- test "an inclusive slice end at the length is out of bounds" $
-  --   signaturesAndBodiesOutcome "fn f(a: [i32; 5]) { let s = &a[..=5]; }"
-  --     `shouldBe` rejectedWith (IndexOutOfBounds 5 5 (spanAt 1 35))
+  test "an inclusive slice end at the length is out of bounds" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 5]) { let s = &a[..=5]; }"
+      `shouldBe` rejectedWith (IndexOutOfBounds 5 5 (spanAt 1 35))
 
-  -- Waits for step 8 (references).
-  -- test "a slice range must not run backwards" $
-  --   signaturesAndBodiesOutcome "fn f(a: [i32; 5]) { let s = &a[3..1]; }"
-  --     `shouldBe` rejectedWith (BackwardsRange 3 RangeExclusive 1 (spanAt 1 32))
+  test "a slice range must not run backwards" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 5]) { let s = &a[3..1]; }"
+      `shouldBe` rejectedWith (BackwardsRange 3 RangeExclusive 1 (spanAt 1 32))
 
   -- Waits for steps 8, 9 and 11 (references, calls and qalloc).
   -- test "a qubit slice lends its qubits in place" $
@@ -1194,13 +1201,47 @@ referenceTests = Test.do
     signaturesAndBodiesOutcome "fn f(p: (i32, qbit)) -> (i32, qbit) { let r = &mut p; p }"
       `shouldBe` rejectedWith (InvalidQbitReference (spanAt 1 47))
 
-  test "a mutable reference is accepted where a shared one is expected" $
-    signaturesAndBodiesOutcome "classical fn read(x: &i32) -> i32 { x + 0 } fn f() -> i32 { let mut v = 5; let r = &mut v; read(r) }"
-      `shouldBe` accepted
+  test "a mutable reference to a qubit behind a reference is accepted" $
+    signaturesAndBodiesOutcome "fn f(q: &qbit) { let r = &mut q; }" `shouldBe` accepted
 
-  test "a shared reference is not accepted where a mutable one is expected" $
-    signaturesAndBodiesOutcome "classical fn bump(x: &mut [i32]) { x[0] = 1; } fn f() { let a = [1, 2]; bump(&a); }"
-      `shouldBe` rejectedWith (TypeMismatch (refMut (slice i32)) (ref (array i32 2)) (spanAt 1 78))
+  test "a borrow of a linear qubit has the unqualified type &qbit" $
+    bimap show (localBindingTypes "r") (signaturesAndBodiesTables "fn f(q: qbit) -> qbit { let r = &q; q }")
+      `shouldBe` Right [qbitRef]
+
+  test "a borrow drops a qualifier that inference adds to its referent after the borrow" $
+    bimap show (localBindingTypes "r") (signaturesAndBodiesTables "fn f() { let e = []; let r = &e; let b: [qbit; 0] = e; }")
+      `shouldBe` Right [ref (array (LeafPrimitiveType TypPrimQbit) 0)]
+
+  test "a reference annotation that types the borrowed array's qubits leaves them linear" $
+    signaturesAndBodiesOutcome "fn f() -> [qbit; 0] { let a = []; let r: &[qbit; 0] = &a; a }" `shouldBe` accepted
+
+  test "qubits typed only by a reference annotation default to linear in the borrowed array" $
+    bimap show (localBindingTypes "a") (signaturesAndBodiesTables "fn f() { let a = []; let r: &[qbit; 0] = &a; }")
+      `shouldBe` Right [array linearQbit 0]
+
+  test "an unqualified reference annotation matches a borrow whose array's qubits became linear" $
+    signaturesAndBodiesOutcome "fn f() { let a = []; let r = &a; let b: [qbit; 0] = a; let s: &[qbit; 0] = r; }" `shouldBe` accepted
+
+  test "a type mismatch shows a referenced type without qualifiers" $
+    signaturesAndBodiesOutcome "fn f() { let a = []; let r = &a; let b: [qbit; 0] = a; let s: &[i32; 0] = r; }"
+      `shouldBe` rejectedWith (TypeMismatch (ref (array i32 0)) (ref (array (LeafPrimitiveType TypPrimQbit) 0)) (spanAt 1 75))
+
+  test "a mutable borrow is rejected when an inferred element type becomes a qubit" $
+    signaturesAndBodiesOutcome "fn f() { let mut e = []; let r = &mut e; let b: [qbit; 0] = e; }"
+      `shouldBe` rejectedWith (InvalidQbitReference (spanAt 1 34))
+
+  test "a mutable borrow is accepted when an inferred element type becomes classical" $
+    signaturesAndBodiesOutcome "fn f() { let mut e = []; let r = &mut e; let b: [i32; 0] = e; }" `shouldBe` accepted
+
+  -- Waits for step 9 (calls).
+  -- test "a mutable reference is accepted where a shared one is expected" $
+  --   signaturesAndBodiesOutcome "classical fn read(x: &i32) -> i32 { x + 0 } fn f() -> i32 { let mut v = 5; let r = &mut v; read(r) }"
+  --     `shouldBe` accepted
+
+  -- Waits for step 9 (calls).
+  -- test "a shared reference is not accepted where a mutable one is expected" $
+  --   signaturesAndBodiesOutcome "classical fn bump(x: &mut [i32]) { x[0] = 1; } fn f() { let a = [1, 2]; bump(&a); }"
+  --     `shouldBe` rejectedWith (TypeMismatch (refMut (slice i32)) (ref (array i32 2)) (spanAt 1 78))
 
 -- Named members
 memberTests : List TestResult
@@ -2483,30 +2524,26 @@ unreachableBreakTests = Test.do
 -- an exclusive slice endpoint may equal the array length (spec §9).
 storedRangeIndexTests : List TestResult
 storedRangeIndexTests = Test.do
-  -- Waits for step 8 (references).
-  -- test "indexing constrains a stored range's open integer endpoints to usize" $
-  --   signaturesAndBodiesOutcome "fn f(a: [i32; 3]) { let r = 0..2; let s: &[i32] = &a[r]; }"
-  --     `shouldBe` accepted
+  test "indexing constrains a stored range's open integer endpoints to usize" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 3]) { let r = 0..2; let s: &[i32] = &a[r]; }"
+      `shouldBe` accepted
 
-  -- Waits for step 8 (references).
-  -- test "an open range stored in a local can slice an array" $
-  --   signaturesAndBodiesOutcome "fn f(a: [i32; 3]) { let r = 1..; let s: &[i32] = &a[r]; }"
-  --     `shouldBe` accepted
+  test "an open range stored in a local can slice an array" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 3]) { let r = 1..; let s: &[i32] = &a[r]; }"
+      `shouldBe` accepted
 
   -- Waits for step 11 (rev).
   -- test "a reversed range stored in a local cannot index an array" $
   --   rejected (signaturesAndBodiesOutcome "fn f(a: [i32; 3]) { let r = rev(0usize..2usize); let s = &a[r]; }")
   --     `shouldBe` True
 
-  -- Waits for step 8 (references).
-  -- test "empty slices may start at the array's end" $
-  --   signaturesAndBodiesOutcome "fn f(a: [i32; 3]) { let s: &[i32] = &a[3..3]; let t: &[i32] = &a[3..]; }"
-  --     `shouldBe` accepted
+  test "empty slices may start at the array's end" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 3]) { let s: &[i32] = &a[3..3]; let t: &[i32] = &a[3..]; }"
+      `shouldBe` accepted
 
-  -- Waits for step 8 (references).
-  -- test "an empty array can be borrowed as an empty slice" $
-  --   signaturesAndBodiesOutcome "fn f(a: [i32; 0]) { let s: &[i32] = &a[0..0]; let t: &[i32] = &a[..]; }"
-  --     `shouldBe` accepted
+  test "an empty array can be borrowed as an empty slice" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 0]) { let s: &[i32] = &a[0..0]; let t: &[i32] = &a[..]; }"
+      `shouldBe` accepted
 
   test "indexing makes a stored open range a usize range" $
     bimap show (localBindingTypes "r") (signaturesAndBodiesTables "fn f(a: [i32; 3]) -> i32 { let r = 1..; a[r][0] }")
@@ -2641,9 +2678,9 @@ runBodyCheckTests =
     , invalidIterationOperandTests
     , constantInitializerTests
     , inferenceOccursCheckTests
+    , referenceTests
     -- The groups below wait for steps 6 to 11; restore them as those steps land.
     -- , compoundAssignmentTests
-    -- , referenceTests
     -- , memberTests
     -- , callTests
     -- , functionValueTests

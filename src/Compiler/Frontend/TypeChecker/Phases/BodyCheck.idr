@@ -179,7 +179,7 @@ resolvedTcTypeToDiagnosticLeafType inferenceVariables tcType =
     TcArrayType elementType arrayLength => (\elementLeafType => LeafArrayType elementLeafType arrayLength) <$> recur elementType
     TcSliceType elementType => LeafSliceType <$> recur elementType
     TcRangeType rangeShape elementType => LeafRangeType rangeShape <$> recur elementType
-    TcReferenceType borrowKind referencedType => LeafReferenceType borrowKind <$> recur referencedType
+    TcReferenceType borrowKind referencedType => quantumUsageFreeReference borrowKind <$> recur referencedType
     TcFunctionType functionEffect supportKinds parameterTypes resultType =>
       LeafFunctionType functionEffect supportKinds <$> traverse recur parameterTypes <*> recur resultType
     TcQuantumQualifiedType (KnownQuantumUsage quantumUsageQualifier) qualifiedType =>
@@ -212,6 +212,41 @@ reportTypeMismatch sourceSpan expectedType actualType = do
     (Just expectedLeafType, Just actualLeafType) => liftTypeError (TypeMismatch expectedLeafType actualLeafType sourceSpan)
     _ => liftTypeError (CannotInferType sourceSpan)
 
+||| Held by value means the resolved type is not behind a reference
+firstSliceTypeHeldByValue : (resolvedType : TcType) -> Maybe TcType
+firstSliceTypeHeldByValue resolvedType =
+  case resolvedType of
+    TcSliceType _ => Just resolvedType
+    TcTupleType componentTypes => choiceMap recur (forget componentTypes)
+    TcArrayType elementType _ => recur elementType
+    TcRangeType _ elementType => recur elementType
+    TcQuantumQualifiedType _ qualifiedType => recur qualifiedType
+    _ => Nothing
+  where
+    recur : TcType -> Maybe TcType
+    recur componentType = firstSliceTypeHeldByValue (assert_smaller resolvedType componentType)
+
+reportUnsizedValue : (valueSpan : SourceSpan) -> (resolvedSliceType : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
+reportUnsizedValue valueSpan resolvedSliceType = do
+  checkerState <- get
+  case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables resolvedSliceType of
+    Just sliceLeafType => liftTypeError (UnsizedValue sliceLeafType valueSpan)
+    Nothing => liftTypeError (CannotInferType valueSpan)
+
+||| A general variable stands for the type of a value: an empty array's element, a pattern
+||| component or a local without a written type. A value is held by value, so its type may
+||| not be or hold a slice, which a reference annotation could otherwise give it: in `let x;
+||| let r: &[i32] = &x;` the variable would make `x` a `[i32]`.
+checkGeneralVariableTypeHoldsNoSliceByValue : (rootId : Nat) -> (candidateType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+checkGeneralVariableTypeHoldsNoSliceByValue rootId candidateType =
+  case firstSliceTypeHeldByValue candidateType of
+    Nothing => pure ()
+    Just sliceType => do
+      checkerState <- get
+      case lookup rootId checkerState.inferenceState.anyTypeDomainVariableSpans of
+        Just reportSpan => reportUnsizedValue reportSpan sliceType
+        Nothing => unreachable __FILE__ {function = "checkGeneralVariableTypeHoldsNoSliceByValue"} {reason = "general variable " ++ show rootId ++ " has no report span"}
+
 unifyQuantumUsagesAndReturnWhetherTheyMatch : (expected : TcQuantumUsage) -> (actual : TcQuantumUsage) -> StateT TypeCheckerState (Either CheckFailure) Bool
 unifyQuantumUsagesAndReturnWhetherTheyMatch expectedQuantumUsage actualQuantumUsage =
   case (expectedQuantumUsage, actualQuantumUsage) of
@@ -227,8 +262,32 @@ unifyQuantumUsagesAndReturnWhetherTheyMatch expectedQuantumUsage actualQuantumUs
       liftInferenceOperationIntoTypeChecker (mergeQuantumUsageVariables expectedRootId actualRootId)
       pure True
 
-unifyAndReturnWhetherTypesMatch : SourceSpan -> (expected : TcType) -> (actual : TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
-unifyAndReturnWhetherTypesMatch sourceSpan expectedType actualType = do
+||| Gives every bare qubit, one without a quantum usage qualifier, in an owned position of
+||| the type, one not behind a reference or inside a function type, a fresh unknown
+||| quantum usage qualifier.
+addUnknownQuantumUsageToBareOwnedQbits : (resolvedType : TcType) -> StateT InferenceState (Either TypeError) TcType
+addUnknownQuantumUsageToBareOwnedQbits resolvedType =
+  case resolvedType of
+    TcPrimitiveType TypPrimQbit => do
+      unknownQuantumUsage <- freshQuantumUsageVariable
+      pure (TcQuantumQualifiedType unknownQuantumUsage resolvedType)
+    TcTupleType componentTypes => TcTupleType <$> traverse recur componentTypes
+    TcArrayType elementType arrayLength => (\qualifiedElementType => TcArrayType qualifiedElementType arrayLength) <$> recur elementType
+    TcSliceType elementType => TcSliceType <$> recur elementType
+    _ => pure resolvedType
+  where
+    recur : TcType -> StateT InferenceState (Either TypeError) TcType
+    recur componentType = addUnknownQuantumUsageToBareOwnedQbits (assert_smaller resolvedType componentType)
+
+||| A referenced type holds no quantum usage qualifier, so qualifiers are not compared when
+||| `comparingReferencedTypes`: `&[linear qbit; 0]` and `&[qbit; 0]` are the same type. A
+||| borrow drops the qualifiers its referent has, but a variable in the referent is shared
+||| with the borrowed place's type and may be fixed after the borrow, from either side.
+||| Fixed from a referenced type, it must not decide the place's qualifiers, so each
+||| unqualified owned qubit in its type gets an unknown qualifier, which the place's type
+||| may fix and which writeback otherwise defaults to `linear`.
+unifyAndReturnWhetherTypesMatch : SourceSpan -> (comparingReferencedTypes : Bool) -> (expected : TcType) -> (actual : TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
+unifyAndReturnWhetherTypesMatch sourceSpan comparingReferencedTypes expectedType actualType = do
   resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences expectedType)
   resolvedActualType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences actualType)
   case (resolvedExpectedType, resolvedActualType) of
@@ -240,55 +299,68 @@ unifyAndReturnWhetherTypesMatch sourceSpan expectedType actualType = do
     (TcNamedType expectedSymbolId, TcNamedType actualSymbolId) => pure (expectedSymbolId == actualSymbolId)
     (TcUnitType, TcUnitType) => pure True
     (TcTupleType expectedElementTypes, TcTupleType actualElementTypes) =>
-      unifyComponentLists (forget expectedElementTypes) (forget actualElementTypes)
+      unifyComponentLists comparingReferencedTypes (forget expectedElementTypes) (forget actualElementTypes)
     -- The element types are unified even when the lengths differ, so the element
     -- variable of an empty array is solved and the mismatch can show both types.
     (TcArrayType expectedElementType expectedLength, TcArrayType actualElementType actualLength) => do
-      elementTypesMatch <- unifyComponents expectedElementType actualElementType
+      elementTypesMatch <- unifyComponents comparingReferencedTypes expectedElementType actualElementType
       pure (elementTypesMatch && expectedLength == actualLength)
     (TcSliceType expectedElementType, TcSliceType actualElementType) =>
-      unifyComponents expectedElementType actualElementType
+      unifyComponents comparingReferencedTypes expectedElementType actualElementType
     (TcRangeType expectedRangeShape expectedElementType, TcRangeType actualRangeShape actualElementType) =>
       if expectedRangeShape == actualRangeShape
-        then unifyComponents expectedElementType actualElementType
+        then unifyComponents comparingReferencedTypes expectedElementType actualElementType
         else pure False
     (TcReferenceType expectedBorrowKind expectedReferencedType, TcReferenceType actualBorrowKind actualReferencedType) =>
       if expectedBorrowKind == actualBorrowKind
-        then unifyComponents expectedReferencedType actualReferencedType
+        then unifyComponents True expectedReferencedType actualReferencedType
         else pure False
+    -- A function type's parameter and result types are its own owned positions, so their
+    -- qualifiers are compared even when the function type is behind a reference.
     (TcFunctionType expectedEffect expectedSupportKinds expectedParameterTypes expectedResultType,
      TcFunctionType actualEffect actualSupportKinds actualParameterTypes actualResultType) =>
       if expectedEffect == actualEffect && supportKindListsAreEqualAsSets expectedSupportKinds actualSupportKinds
         then do
-          parameterTypesMatch <- unifyComponentLists expectedParameterTypes actualParameterTypes
+          parameterTypesMatch <- unifyComponentLists False expectedParameterTypes actualParameterTypes
           if parameterTypesMatch
-            then unifyComponents expectedResultType actualResultType
+            then unifyComponents False expectedResultType actualResultType
             else pure False
         else pure False
-    (TcQuantumQualifiedType expectedQuantumUsage expectedQualifiedType, TcQuantumQualifiedType actualQuantumUsage actualQualifiedType) => do
-      quantumUsagesMatch <- unifyQuantumUsagesAndReturnWhetherTheyMatch expectedQuantumUsage actualQuantumUsage
-      if quantumUsagesMatch
-        then unifyComponents expectedQualifiedType actualQualifiedType
+    (TcQuantumQualifiedType expectedQuantumUsage expectedQualifiedType, TcQuantumQualifiedType actualQuantumUsage actualQualifiedType) =>
+      if comparingReferencedTypes
+        then unifyComponents True expectedQualifiedType actualQualifiedType
+        else do
+          quantumUsagesMatch <- unifyQuantumUsagesAndReturnWhetherTheyMatch expectedQuantumUsage actualQuantumUsage
+          if quantumUsagesMatch
+            then unifyComponents False expectedQualifiedType actualQualifiedType
+            else pure False
+    (TcQuantumQualifiedType _ expectedQualifiedType, _) =>
+      if comparingReferencedTypes
+        then unifyComponents True expectedQualifiedType resolvedActualType
+        else pure False
+    (_, TcQuantumQualifiedType _ actualQualifiedType) =>
+      if comparingReferencedTypes
+        then unifyComponents True resolvedExpectedType actualQualifiedType
         else pure False
     (TcNeverType, TcNeverType) => pure True
     (TcStringLiteralType, TcStringLiteralType) => pure True
     _ => pure False
   where
-    unifyComponents : (expectedComponent : TcType) -> (actualComponent : TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
-    unifyComponents expectedComponent actualComponent =
-      unifyAndReturnWhetherTypesMatch sourceSpan
+    unifyComponents : (comparingReferencedComponents : Bool) -> (expectedComponent : TcType) -> (actualComponent : TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
+    unifyComponents comparingReferencedComponents expectedComponent actualComponent =
+      unifyAndReturnWhetherTypesMatch sourceSpan comparingReferencedComponents
         (assert_smaller expectedType expectedComponent)
         (assert_smaller actualType actualComponent)
 
     -- Lists of different lengths never match: the tuple arity or the parameter count differs.
-    unifyComponentLists : (expectedComponents : List TcType) -> (actualComponents : List TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
-    unifyComponentLists [] [] = pure True
-    unifyComponentLists (expectedComponent :: remainingExpectedComponents) (actualComponent :: remainingActualComponents) = do
-      componentsMatch <- unifyComponents expectedComponent actualComponent
+    unifyComponentLists : (comparingReferencedComponents : Bool) -> (expectedComponents : List TcType) -> (actualComponents : List TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
+    unifyComponentLists _ [] [] = pure True
+    unifyComponentLists comparingReferencedComponents (expectedComponent :: remainingExpectedComponents) (actualComponent :: remainingActualComponents) = do
+      componentsMatch <- unifyComponents comparingReferencedComponents expectedComponent actualComponent
       if componentsMatch
-        then unifyComponentLists remainingExpectedComponents remainingActualComponents
+        then unifyComponentLists comparingReferencedComponents remainingExpectedComponents remainingActualComponents
         else pure False
-    unifyComponentLists _ _ = pure False
+    unifyComponentLists _ _ _ = pure False
 
     -- An {integer} and a {float} variable share no type. Checking it here, rather than
     -- letting mergeTypeVariables report it, keeps the report on the whole types.
@@ -311,8 +383,13 @@ unifyAndReturnWhetherTypesMatch sourceSpan expectedType actualType = do
         OpenTypeVariable variableDomain _ =>
           if typeIsInVariableDomain candidateType variableDomain
             then do
-              liftInferenceOperationIntoTypeChecker (checkVariableDoesNotOccurInType sourceSpan rootId candidateType)
-              liftInferenceOperationIntoTypeChecker (recordInferenceVariableState rootId (FixedTypeVariable candidateType))
+              checkGeneralVariableTypeHoldsNoSliceByValue rootId candidateType
+              fixedType <-
+                if comparingReferencedTypes
+                  then liftInferenceOperationIntoTypeChecker (addUnknownQuantumUsageToBareOwnedQbits candidateType)
+                  else pure candidateType
+              liftInferenceOperationIntoTypeChecker (checkVariableDoesNotOccurInType sourceSpan rootId fixedType)
+              liftInferenceOperationIntoTypeChecker (recordInferenceVariableState rootId (FixedTypeVariable fixedType))
               pure True
             else pure False
         _ =>
@@ -323,7 +400,7 @@ unifyAndReturnWhetherTypesMatch sourceSpan expectedType actualType = do
 export
 unify : SourceSpan -> (expected : TcType) -> (actual : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 unify sourceSpan expectedType actualType = do
-  typesMatch <- unifyAndReturnWhetherTypesMatch sourceSpan expectedType actualType
+  typesMatch <- unifyAndReturnWhetherTypesMatch sourceSpan False expectedType actualType
   unless typesMatch $ reportTypeMismatch sourceSpan expectedType actualType
 
 isAssignableTo : SourceSpan -> (actual : TcType) -> (expected : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
@@ -341,7 +418,7 @@ isAssignableTo sourceSpan actualType expectedType = do
         then do
           -- The effect and support kinds fit, so only the parameter and result types are left to compare
           parameterAndResultTypesMatch <-
-            unifyAndReturnWhetherTypesMatch sourceSpan
+            unifyAndReturnWhetherTypesMatch sourceSpan False
               resolvedExpectedType
               (TcFunctionType expectedEffect expectedSupportKinds actualParameterTypes actualResultType)
           unless parameterAndResultTypesMatch $ reportTypeMismatch sourceSpan expectedType actualType
@@ -368,7 +445,7 @@ joinTypesAndReturnNothingIfIncompatible sourceSpan firstAlternativeType secondAl
       -- Parameter and result types stay invariant: unify them by giving the second
       -- function the first one's effect and support kinds, which are joined separately.
       parameterAndResultTypesMatch <-
-        unifyAndReturnWhetherTypesMatch sourceSpan
+        unifyAndReturnWhetherTypesMatch sourceSpan False
           resolvedFirstAlternativeType
           (TcFunctionType firstEffect firstSupportKinds secondParameterTypes secondResultType)
       let supportKindsOfBothFunctions = filter (`elem` secondSupportKinds) firstSupportKinds
@@ -376,7 +453,7 @@ joinTypesAndReturnNothingIfIncompatible sourceSpan firstAlternativeType secondAl
         then Just (TcFunctionType (joinEffects firstEffect secondEffect) supportKindsOfBothFunctions firstParameterTypes firstResultType)
         else Nothing
     _ => do
-      alternativesMatch <- unifyAndReturnWhetherTypesMatch sourceSpan resolvedFirstAlternativeType resolvedSecondAlternativeType
+      alternativesMatch <- unifyAndReturnWhetherTypesMatch sourceSpan False resolvedFirstAlternativeType resolvedSecondAlternativeType
       pure $ if alternativesMatch then Just resolvedFirstAlternativeType else Nothing
   where
     joinComponents : (firstComponent : TcType) -> (secondComponent : TcType) -> StateT TypeCheckerState (Either CheckFailure) (Maybe TcType)
@@ -574,7 +651,7 @@ typeArithmeticOperation : BinaryOperator -> (operationSpan : SourceSpan) -> (lef
 typeArithmeticOperation arithmeticOperator operationSpan leftType rightType = do
   checkOperandTypeCanBeInferred leftType
   checkOperandTypeCanBeInferred rightType
-  operandTypesMatch <- unifyAndReturnWhetherTypesMatch operationSpan leftType rightType
+  operandTypesMatch <- unifyAndReturnWhetherTypesMatch operationSpan False leftType rightType
   unless operandTypesMatch $ reportInvalidBinaryOperands arithmeticOperator operationSpan leftType rightType
   resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences leftType)
   case resolvedOperandType of
@@ -604,7 +681,7 @@ typeBitwiseOperation : BinaryOperator -> (operationSpan : SourceSpan) -> (leftTy
 typeBitwiseOperation bitwiseOperator operationSpan leftType rightType = do
   checkOperandTypeCanBeInferred leftType
   checkOperandTypeCanBeInferred rightType
-  operandTypesMatch <- unifyAndReturnWhetherTypesMatch operationSpan leftType rightType
+  operandTypesMatch <- unifyAndReturnWhetherTypesMatch operationSpan False leftType rightType
   unless operandTypesMatch $ reportInvalidBinaryOperands bitwiseOperator operationSpan leftType rightType
   resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences leftType)
   case resolvedOperandType of
@@ -647,7 +724,7 @@ typeComparisonOperation : BinaryOperator -> (operationSpan : SourceSpan) -> (lef
 typeComparisonOperation comparisonOperator operationSpan leftType rightType = do
   checkOperandTypeCanBeInferred leftType
   checkOperandTypeCanBeInferred rightType
-  operandTypesMatch <- unifyAndReturnWhetherTypesMatch operationSpan leftType rightType
+  operandTypesMatch <- unifyAndReturnWhetherTypesMatch operationSpan False leftType rightType
   unless operandTypesMatch $ reportInvalidBinaryOperands comparisonOperator operationSpan leftType rightType
   resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences leftType)
   case resolvedOperandType of
@@ -848,27 +925,6 @@ typeIndexing indexingSpan indexedType index indexType = do
         _ => pure ()
       pure elementType
 
-||| Held by value means the resolved type is not behind a reference
-firstSliceTypeHeldByValue : (resolvedType : TcType) -> Maybe TcType
-firstSliceTypeHeldByValue resolvedType =
-  case resolvedType of
-    TcSliceType _ => Just resolvedType
-    TcTupleType componentTypes => choiceMap recur (forget componentTypes)
-    TcArrayType elementType _ => recur elementType
-    TcRangeType _ elementType => recur elementType
-    TcQuantumQualifiedType _ qualifiedType => recur qualifiedType
-    _ => Nothing
-  where
-    recur : TcType -> Maybe TcType
-    recur componentType = firstSliceTypeHeldByValue (assert_smaller resolvedType componentType)
-
-reportUnsizedValue : (valueSpan : SourceSpan) -> (resolvedSliceType : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
-reportUnsizedValue valueSpan resolvedSliceType = do
-  checkerState <- get
-  case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables resolvedSliceType of
-    Just sliceLeafType => liftTypeError (UnsizedValue sliceLeafType valueSpan)
-    Nothing => liftTypeError (CannotInferType valueSpan)
-
 ||| A range index yields an unsized slice, which must be used through a reference. A value
 ||| stored in a local, a tuple, an array or a range, discarded by `;`, produced by a block
 ||| (so also by an `if` branch) or carried by a `break` out of a `loop` is held by value, so
@@ -915,6 +971,43 @@ checkRepeatedElementTypeIsCopyable elementSpan repeatCount elementType =
         when (resolvedTypeHoldsOwnedQbit resolvedElementType) $
           liftTypeError (RepeatedElementNotCopyable elementLeafType elementSpan)
       Nothing => recordDeferredTypeRuleCheck (DeferredRepeatedElementCheck elementSpan repeatCount elementType)
+
+--------------------------------------------------------------------------------
+-- Pass B: borrows
+--------------------------------------------------------------------------------
+
+removeQuantumUsageFromResolvedType : (resolvedType : TcType) -> TcType
+removeQuantumUsageFromResolvedType resolvedType =
+  case resolvedType of
+    TcQuantumQualifiedType _ qualifiedType => qualifiedType
+    TcTupleType componentTypes => TcTupleType (map recur componentTypes)
+    TcArrayType elementType arrayLength => TcArrayType (recur elementType) arrayLength
+    TcSliceType elementType => TcSliceType (recur elementType)
+    _ => resolvedType
+  where
+    recur : TcType -> TcType
+    recur componentType = removeQuantumUsageFromResolvedType (assert_smaller resolvedType componentType)
+
+checkMutablyBorrowedTypeHoldsNoOwnedQbit : (borrowSpan : SourceSpan) -> (borrowedType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+checkMutablyBorrowedTypeHoldsNoOwnedQbit borrowSpan borrowedType = do
+  resolvedBorrowedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences borrowedType)
+  if resolvedTypeHoldsOwnedQbit resolvedBorrowedType
+    then liftTypeError (InvalidQbitReference borrowSpan)
+    else do
+      checkerState <- get
+      -- The conversion fails exactly when the type still holds an open general variable.
+      case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables resolvedBorrowedType of
+        Just _ => pure ()
+        Nothing => recordDeferredTypeRuleCheck (DeferredUnaryOperatorCheck borrowSpan (UnaryBorrow MutableBorrow) borrowedType)
+
+||| `&e` is `&T` and `&mut e` is `&mut T` for `e: T`. `e` may be an unsized place, so
+||| `&a[1..3]` is `&[i32]`. Pass C checks that a mutable borrow's place is mutable, and
+||| the place, loans and escape of every borrow.
+typeBorrow : (borrowSpan : SourceSpan) -> BorrowKind -> (borrowedType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
+typeBorrow borrowSpan borrowKind borrowedType = do
+  when (borrowKind == MutableBorrow) $ checkMutablyBorrowedTypeHoldsNoOwnedQbit borrowSpan borrowedType
+  resolvedBorrowedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences borrowedType)
+  pure (TcReferenceType borrowKind (removeQuantumUsageFromResolvedType resolvedBorrowedType))
 
 --------------------------------------------------------------------------------
 -- Pass B: conditionals
@@ -1098,7 +1191,7 @@ recordLetPatternType (MkAstNode patternInfo patternMetadata patternNode) binding
         TcNeverType => traverse_ (\elementPattern => recordElementPatternType (elementPattern, TcNeverType)) elementPatterns
         _ => do
           componentTypes <- traverse (\_ => liftInferenceOperationIntoTypeChecker (freshTypeVariable patternInfo.span AnyTypeDomain)) elementPatterns
-          valueTakesTheTupleShape <- unifyAndReturnWhetherTypesMatch patternInfo.span bindingType (TcTupleType componentTypes)
+          valueTakesTheTupleShape <- unifyAndReturnWhetherTypesMatch patternInfo.span False bindingType (TcTupleType componentTypes)
           unless valueTakesTheTupleShape $ reportPatternShapeMismatch "tuple" patternInfo.span bindingType
           traverse_ recordElementPatternType (zip elementPatterns componentTypes)
     PatternArray elementPatterns => do
@@ -1112,7 +1205,7 @@ recordLetPatternType (MkAstNode patternInfo patternMetadata patternNode) binding
         TcNeverType => traverse_ (\elementPattern => recordElementPatternType (elementPattern, TcNeverType)) elementPatterns
         _ => do
           elementType <- liftInferenceOperationIntoTypeChecker (freshTypeVariable patternInfo.span AnyTypeDomain)
-          valueTakesTheArrayShape <- unifyAndReturnWhetherTypesMatch patternInfo.span bindingType (TcArrayType elementType (length elementPatterns))
+          valueTakesTheArrayShape <- unifyAndReturnWhetherTypesMatch patternInfo.span False bindingType (TcArrayType elementType (length elementPatterns))
           unless valueTakesTheArrayShape $ reportPatternShapeMismatch "array" patternInfo.span bindingType
           traverse_ (\elementPattern => recordElementPatternType (elementPattern, elementType)) elementPatterns
     PatternStruct structPath fieldPatterns => notImplemented __FILE__ {function = "recordLetPatternType"} {feature = "struct patterns"}
@@ -1270,7 +1363,9 @@ mutual
           (UnaryLogicalNot, _) => do
             operandType <- inferNestedExpression operand
             typeLogicalNot expressionInfo.span operandType
-          (UnaryBorrow borrowKind, _) => ?inferExpressionBorrowHole
+          (UnaryBorrow borrowKind, _) => do
+            borrowedType <- inferNestedExpression operand
+            typeBorrow expressionInfo.span borrowKind borrowedType
           (UnaryDereference, _) => ?inferExpressionDereferenceHole
       -- The right operand of `&&` and `||` may not run, so, as in Rust, the path after the
       -- operator has diverged only when it had diverged after the left operand.
@@ -1709,7 +1804,8 @@ writeBackInferenceResults = do
       case unaryOperator of
         UnaryNegate => ignore (typeNegation operationSpan operandType)
         UnaryLogicalNot => ignore (typeLogicalNot operationSpan operandType)
-        UnaryBorrow _ => unreachable __FILE__ {function = "writeBackInferenceResults"} {reason = "a borrow is never a deferred type rule check"}
+        UnaryBorrow MutableBorrow => checkMutablyBorrowedTypeHoldsNoOwnedQbit operationSpan operandType
+        UnaryBorrow SharedBorrow => unreachable __FILE__ {function = "writeBackInferenceResults"} {reason = "a shared borrow is never a deferred type rule check"}
         UnaryDereference => ?checkDeferredDereferenceCheckHole
     checkDeferredTypeRuleCheck (DeferredBinaryOperatorCheck operationSpan binaryOperator leftType rightType) =
       if binaryOperator `elem` [BinaryAdd, BinarySubtract, BinaryMultiply, BinaryDivide, BinaryRemainder]

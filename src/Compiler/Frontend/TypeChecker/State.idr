@@ -563,7 +563,11 @@ resolvedTcTypeToLeafType tcType =
     TcArrayType elementType arrayLength => LeafArrayType (recur elementType) arrayLength
     TcSliceType elementType => LeafSliceType (recur elementType)
     TcRangeType rangeShape elementType => LeafRangeType rangeShape (recur elementType)
-    TcReferenceType borrowKind referencedType => LeafReferenceType borrowKind (recur referencedType)
+    -- A borrow drops the qualifiers of its referent's known type, but a part of that type
+    -- still unknown at the borrow may become a qualified qbit later, as the element type
+    -- of `e` in `let e = []; let r = &e; let b: [qbit; 0] = e;`. Dropping them here too
+    -- keeps every reference in the tables free of qualifiers.
+    TcReferenceType borrowKind referencedType => quantumUsageFreeReference borrowKind (recur referencedType)
     TcFunctionType functionEffect supportKinds parameterTypes resultType =>
       LeafFunctionType functionEffect supportKinds (map recur parameterTypes) (recur resultType)
     TcQuantumQualifiedType (KnownQuantumUsage quantumUsageQualifier) qualifiedType =>
