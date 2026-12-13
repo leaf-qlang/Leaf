@@ -1145,6 +1145,10 @@ sliceTests = Test.do
     signaturesAndBodiesOutcome "fn f(a: [i32; 5]) { let r = ..a[1..2]; }"
       `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 31))
 
+  test "a slice by value whose element type nothing fixes is reported where that type was created" $
+    signaturesAndBodiesOutcome "fn f() { let e = []; e[..]; }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 14))
+
   test "a range end cannot make an open start's type a slice" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 5], i: usize) { let e = []; let r = e[i]..a[1..2]; }"
       `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 35))
@@ -1291,6 +1295,69 @@ referenceTests = Test.do
   -- test "a shared reference is not accepted where a mutable one is expected" $
   --   signaturesAndBodiesOutcome "classical fn bump(x: &mut [i32]) { x[0] = 1; } fn f() { let a = [1, 2]; bump(&a); }"
   --     `shouldBe` rejectedWith (TypeMismatch (refMut (slice i32)) (ref (array i32 2)) (spanAt 1 78))
+
+-- Dereference
+dereferenceTests : List TestResult
+dereferenceTests = Test.do
+  test "a dereference of a shared or mutable reference reads its referent" $
+    signaturesAndBodiesOutcome "fn f(r: &i32, m: &mut i32) -> i32 { let x: i32 = *r; let y: i32 = *m; x + y }" `shouldBe` accepted
+
+  test "a double dereference reads through two references" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let x = 5; let r = &x; let rr = &r; **rr }" `shouldBe` accepted
+
+  test "a borrow of a dereference reborrows the referent" $
+    signaturesAndBodiesOutcome "fn f(r: &i32, m: &mut i32) { let s: &i32 = &*r; let t: &mut i32 = &mut *m; }" `shouldBe` accepted
+
+  test "a dereferenced slice reference can be indexed and sliced" $
+    signaturesAndBodiesOutcome "fn f(s: &[i32]) -> i32 { let t: &[i32] = &(*s)[1..]; (*s)[0] + t[0] }" `shouldBe` accepted
+
+  test "a dereferenced slice reference cannot be used by value" $
+    signaturesAndBodiesOutcome "fn f(s: &[i32]) { let t = *s; }"
+      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 27))
+
+  test "a value that is not a reference cannot be dereferenced" $
+    signaturesAndBodiesOutcome "fn f(x: i32) { let y = *x; }"
+      `shouldBe` rejectedWith (InvalidUnaryOperand "*" i32 (spanAt 1 24))
+
+  test "an unsuffixed integer literal cannot be dereferenced" $
+    signaturesAndBodiesOutcome "fn f() { let y = *5; }"
+      `shouldBe` rejectedWith (InvalidUnaryOperand "*" i32 (spanAt 1 18))
+
+  test "a dereference of a value whose type nothing fixes is reported where it was created" $
+    signaturesAndBodiesOutcome "fn f() { let x; let y = *x; }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 14))
+
+  test "a qbit reference cannot be dereferenced" $
+    signaturesAndBodiesOutcome "fn f(q: &qbit) { let x = *q; }"
+      `shouldBe` rejectedWith (DereferenceOfQbitReference (spanAt 1 26))
+
+  -- Waits for step 9 (calls).
+  -- test "a dereferenced qbit reference cannot be a gate argument" $
+  --   signaturesAndBodiesOutcome "fn f(q: &qbit) { H(*q); }"
+  --     `shouldBe` rejectedWith (DereferenceOfQbitReference (spanAt 1 20))
+
+  test "a reference to an aggregate holding a qubit cannot be dereferenced" $
+    signaturesAndBodiesOutcome "fn f(p: &(qbit, i32)) { let n = *p; }"
+      `shouldBe` rejectedWith (DereferenceOfQbitReference (spanAt 1 33))
+
+  test "a reference to a qbit reference cannot be dereferenced" $
+    signaturesAndBodiesOutcome "fn f(q: &qbit) { let r = &q; let s = *r; }"
+      `shouldBe` rejectedWith (DereferenceOfQbitReference (spanAt 1 38))
+
+  test "a dereference is rejected when an inferred referent type becomes a qubit" $
+    signaturesAndBodiesOutcome "fn f() { let e = []; let r = &e; let s = &*r; let b: [qbit; 0] = e; }"
+      `shouldBe` rejectedWith (DereferenceOfQbitReference (spanAt 1 43))
+
+  test "a dereference is accepted when an inferred referent type becomes classical" $
+    signaturesAndBodiesOutcome "fn f() { let e = []; let r = &e; let s = &*r; let b: [i32; 0] = e; }" `shouldBe` accepted
+
+  test "a dereferenced slice used by value is first checked for a qubit once its element type is known" $
+    signaturesAndBodiesOutcome "fn f() { let e = []; let r = &e[..]; *r; let b: [qbit; 0] = e; }"
+      `shouldBe` rejectedWith (DereferenceOfQbitReference (spanAt 1 38))
+
+  test "a dereferenced slice used by value is reported as unsized once its element type is known" $
+    signaturesAndBodiesOutcome "fn f() { let e = []; let r = &e[..]; *r; let b: [i32; 0] = e; }"
+      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 38))
 
 -- Named members
 memberTests : List TestResult
@@ -2732,6 +2799,7 @@ runBodyCheckTests =
     , constantInitializerTests
     , inferenceOccursCheckTests
     , referenceTests
+    , dereferenceTests
     -- The groups below wait for steps 6 to 11; restore them as those steps land.
     -- , compoundAssignmentTests
     -- , memberTests

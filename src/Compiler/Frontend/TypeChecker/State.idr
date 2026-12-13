@@ -42,6 +42,7 @@ data DeferredTypeRuleCheck
   | DeferredConditionCheck String SourceSpan NodeId TcType               -- construct name (if, while), condition span, condition node, condition type
   | DeferredRepeatedElementCheck SourceSpan Nat TcType                   -- element span, repeat count, element type
   | DeferredForRangeCheck SourceSpan TcType TcType                       -- iterable span, range type, range element type
+  | DeferredUnsizedValueCheck SourceSpan TcType                          -- value span, type of a value that holds a slice whose element type is still open
 
 public export
 record InferenceState where                                          -- per function or const initializer, emptied by writeback
@@ -55,7 +56,7 @@ record InferenceState where                                          -- per func
   scratchBinders             : List SymbolId                         -- list of the local bindings in the current body that were declared with let scratch
   uncomputeModeBinders       : List SymbolId                         -- list of the variables in the current function that were declared with :=
   integerLiterals            : List (SourceSpan, NodeId, Integer)    -- list of the integer literals in the current body whose range can't be checked yet
-  deferredTypeRuleChecks     : List DeferredTypeRuleCheck            -- info for type rules (operators, casts, conditions, repeat expressions)
+  deferredTypeRuleChecks     : List DeferredTypeRuleCheck            -- info for type rules (operators, casts, conditions, repeat expressions, unsized values)
                                                                      -- whose operand types were not yet resolved to be checked at writeback
   enclosingLoops             : List LoopContext                      -- stack of loops surrounding the code that pass B is checking right now, innermost first
   linearQualifiers           : List (SourceSpan, NodeId)             -- each remaining `let linear` qualifier's span and its pattern's NodeId, checked at writeback

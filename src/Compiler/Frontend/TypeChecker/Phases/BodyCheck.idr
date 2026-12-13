@@ -994,12 +994,21 @@ typeIndexing indexingSpan indexedType index indexType = do
 ||| A range index yields an unsized slice, which must be used through a reference. A value
 ||| stored in a local, a tuple, an array or a range, discarded by `;`, produced by a block
 ||| (so also by an `if` branch) or carried by a `break` out of a `loop` is held by value, so
-||| it may not be or hold such a slice.
+||| it may not be or hold such a slice. A slice whose element type still holds an open
+||| general variable cannot be shown yet, so the value is recorded and checked at
+||| writeback, once the element type is final. The diagnostic then does not depend on where
+||| a later annotation fixes the element type, and a check recorded earlier, such as a
+||| dereference that may yet find a qubit, still runs first.
 checkValueTypeHoldsNoSliceByValue : (valueSpan : SourceSpan) -> (valueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkValueTypeHoldsNoSliceByValue valueSpan valueType = do
   resolvedValueType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences valueType)
   case firstSliceTypeHeldByValue resolvedValueType of
-    Just sliceType => reportUnsizedValue valueSpan sliceType
+    Just sliceType => do
+      checkerState <- get
+      -- The conversion fails exactly when the type still holds an open general variable.
+      case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables sliceType of
+        Just sliceLeafType => liftTypeError (UnsizedValue sliceLeafType valueSpan)
+        Nothing => recordDeferredTypeRuleCheck (DeferredUnsizedValueCheck valueSpan valueType)
     Nothing => pure ()
 
 --------------------------------------------------------------------------------
@@ -1074,6 +1083,57 @@ typeBorrow borrowSpan borrowKind borrowedType = do
   when (borrowKind == MutableBorrow) $ checkMutablyBorrowedTypeHoldsNoOwnedQbit borrowSpan borrowedType
   resolvedBorrowedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences borrowedType)
   pure (TcReferenceType borrowKind (removeQuantumUsageFromResolvedType resolvedBorrowedType))
+
+--------------------------------------------------------------------------------
+-- Pass B: dereference
+--------------------------------------------------------------------------------
+
+||| Whether a resolved type holds a qubit anywhere, behind references too. A function type
+||| holds none: its parameter and result types describe its calls, not a value it holds.
+resolvedTypeHoldsQbitEvenBehindReferences : (resolvedType : TcType) -> Bool
+resolvedTypeHoldsQbitEvenBehindReferences resolvedType =
+  case resolvedType of
+    TcPrimitiveType TypPrimQbit => True
+    TcTupleType componentTypes => any recur (forget componentTypes)
+    TcArrayType elementType _ => recur elementType
+    TcSliceType elementType => recur elementType
+    TcRangeType _ elementType => recur elementType
+    TcReferenceType _ referencedType => recur referencedType
+    TcQuantumQualifiedType _ qualifiedType => recur qualifiedType
+    _ => False
+  where
+    recur : TcType -> Bool
+    recur componentType = resolvedTypeHoldsQbitEvenBehindReferences (assert_smaller resolvedType componentType)
+
+||| `*e` with `e: &T` or `e: &mut T` is a `T` place, and with `e: &[T]` an unsized `[T]`
+||| place, which the slice rules then govern. Every use of a dereferenced qubit would copy
+||| it or move it out of a borrow, and each meaningful use has a direct spelling (`H(q)`,
+||| `p.1`), so a referent that holds a qbit, directly or behind another reference, is
+||| DereferenceOfQbitReference at the dereference. Any other operand type is
+||| InvalidUnaryOperand, and an operand typed by an open general variable is CannotInferType
+||| at that variable's report span. A referent that still holds an open general variable
+||| may yet hold a qubit, so the dereference is recorded and checked at writeback, once
+||| the referent is final.
+typeDereference : (dereferenceSpan : SourceSpan) -> (operandType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
+typeDereference dereferenceSpan operandType = do
+  resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences operandType)
+  case resolvedOperandType of
+    TcReferenceType _ referencedType =>
+      if resolvedTypeHoldsQbitEvenBehindReferences referencedType
+        then liftTypeError (DereferenceOfQbitReference dereferenceSpan)
+        else do
+          checkerState <- get
+          -- The conversion fails exactly when the type still holds an open general variable.
+          case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables referencedType of
+            Just _ => pure ()
+            Nothing => recordDeferredTypeRuleCheck (DeferredUnaryOperatorCheck dereferenceSpan UnaryDereference operandType)
+          pure referencedType
+    TcVariable rootId => do
+      (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
+      case rootState of
+        OpenTypeVariable AnyTypeDomain _ => reportCouldNotInferOperandType rootId
+        _ => reportInvalidUnaryOperand UnaryDereference dereferenceSpan resolvedOperandType
+    _ => reportInvalidUnaryOperand UnaryDereference dereferenceSpan resolvedOperandType
 
 --------------------------------------------------------------------------------
 -- Pass B: conditionals
@@ -1432,7 +1492,9 @@ mutual
           (UnaryBorrow borrowKind, _) => do
             borrowedType <- inferNestedExpression operand
             typeBorrow expressionInfo.span borrowKind borrowedType
-          (UnaryDereference, _) => ?inferExpressionDereferenceHole
+          (UnaryDereference, _) => do
+            operandType <- inferNestedExpression operand
+            typeDereference expressionInfo.span operandType
       -- The right operand of `&&` and `||` may not run, so, as in Rust, the path after the
       -- operator has diverged only when it had diverged after the left operand.
       ExprBinary (MkAstNode _ _ binaryOperator) left right => do
@@ -1872,7 +1934,7 @@ writeBackInferenceResults = do
         UnaryLogicalNot => ignore (typeLogicalNot operationSpan operandType)
         UnaryBorrow MutableBorrow => checkMutablyBorrowedTypeHoldsNoOwnedQbit operationSpan operandType
         UnaryBorrow SharedBorrow => unreachable __FILE__ {function = "writeBackInferenceResults"} {reason = "a shared borrow is never a deferred type rule check"}
-        UnaryDereference => ?checkDeferredDereferenceCheckHole
+        UnaryDereference => ignore (typeDereference operationSpan operandType)
     checkDeferredTypeRuleCheck (DeferredBinaryOperatorCheck operationSpan binaryOperator leftType rightType) =
       if binaryOperator `elem` [BinaryAdd, BinarySubtract, BinaryMultiply, BinaryDivide, BinaryRemainder]
         then ignore (typeArithmeticOperation binaryOperator operationSpan leftType rightType)
@@ -1887,6 +1949,8 @@ writeBackInferenceResults = do
       checkRepeatedElementTypeIsCopyable elementSpan repeatCount elementType
     checkDeferredTypeRuleCheck (DeferredForRangeCheck iterableSpan rangeType elementType) =
       checkForRangeElementType iterableSpan rangeType elementType
+    checkDeferredTypeRuleCheck (DeferredUnsizedValueCheck valueSpan valueType) =
+      checkValueTypeHoldsNoSliceByValue valueSpan valueType
 
     -- The literal's variable has the {integer} domain, so its final type is an integer primitive or bit.
     rangeCheckRecordedIntegerLiteral : (SourceSpan, NodeId, Integer) -> StateT TypeCheckerState (Either CheckFailure) ()
