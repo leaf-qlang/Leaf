@@ -17,6 +17,7 @@ import DSL.Gates
 public export
 data Circuit : (ctx : ClassicalContext) -> (n, m : Nat) -> (t : ClassicalType) -> Type
 
+public export
 record SubroutineDefinition (params : ClassicalContext) (k : Nat) (t : ClassicalType) where
   constructor MkSubroutineDefinition
   name : String

@@ -113,6 +113,7 @@ mutual
       {auto 0 disjoint : Disjoint cs (snd (wiresUnitary inner))} ->
       UnitaryGate ctx n
 
+  public export
   record GateDefinition (q : Nat) (w : Nat) (k : Nat) where
     constructor MkGateDefinition
     name : String
