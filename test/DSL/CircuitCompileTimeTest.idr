@@ -277,8 +277,8 @@ inverseOfSGateIsSDaggerGate = Refl
 
 -- Inverting a concrete rotation evaluates its negated angle as well.
 inverseOfLiteralRotationReduces :
-  inv (SingleGate (RZ {n = 1} (angleFromFractionOfPi 32 1 7) 0))
-    = Just (SingleGate (RZ (angleFromFractionOfPi 32 (-1) 7) 0))
+  inv (SingleGate (RZ {ctx = []} {n = 1} (Const (angleFromFractionOfPi 32 1 7)) 0))
+    = Just (SingleGate (RZ (Const (angleFromFractionOfPi 32 (-1) 7)) 0))
 inverseOfLiteralRotationReduces = Refl
 
 -- Resetting a wire cannot be inverted.

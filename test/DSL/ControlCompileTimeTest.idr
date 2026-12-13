@@ -111,22 +111,22 @@ separateWiresAreDisjoint = [%search, %search]
 -- hint. Nonzero operands and permutations catch hints that prematurely choose FZ.
 
 -- Accepts CX on distinct nonzero wires in both operand orders.
-cxWithDistinctNonzeroWires : List (UnitaryGate 3)
+cxWithDistinctNonzeroWires : List (UnitaryGate [] 3)
 cxWithDistinctNonzeroWires = [CX 1 2, CX 2 1]
 
 -- Accepts SWAP of distinct high-index wires in both operand orders.
-swapWithDistinctNonzeroWires : List (UnitaryGate 5)
+swapWithDistinctNonzeroWires : List (UnitaryGate [] 5)
 swapWithDistinctNonzeroWires = [SWAP 3 4, SWAP 4 3]
 
 -- Accepts Toffoli gates in every wire order, with all three inequalities
 -- inferred automatically.
-toffoliWirePermutations : List (UnitaryGate 3)
+toffoliWirePermutations : List (UnitaryGate [] 3)
 toffoliWirePermutations =
   [CCX 0 1 2, CCX 0 2 1, CCX 1 0 2, CCX 1 2 0, CCX 2 0 1, CCX 2 1 0]
 
 -- Accepts Fredkin gates in every wire order, with all three inequalities
 -- inferred automatically.
-fredkinWirePermutations : List (UnitaryGate 3)
+fredkinWirePermutations : List (UnitaryGate [] 3)
 fredkinWirePermutations =
   [CSWAP 0 1 2, CSWAP 0 2 1, CSWAP 1 0 2, CSWAP 1 2 0, CSWAP 2 0 1, CSWAP 2 1 0]
 
@@ -150,7 +150,7 @@ measurementDecisions :
 measurementDecisions = (Refl, Refl, Refl)
 
 -- The separate positive decisions can be passed directly to a generic Controlled gate.
-checkedControl : {k : Nat} -> (controls : Vect k (Fin n)) -> Vect k QState -> UnitaryGate n -> Maybe (UnitaryGate n)
+checkedControl : {k : Nat} -> (controls : Vect k (Fin n)) -> Vect k QState -> UnitaryGate [] n -> Maybe (UnitaryGate [] n)
 checkedControl controls states gate = case isItSucc k of
   No _ => Nothing
   Yes hasControls => case decAllDistinct controls of
@@ -171,7 +171,7 @@ nestedControlDecisions = (Refl, Refl, Refl)
 -- and proof search finds the same for a measurement of all of them.
 measureOperandsOfFullRegisterGate : Circuit [] 4 4 (BitsTy 4)
 measureOperandsOfFullRegisterGate =
-  MeasureMany (snd (wiresUnitary (the (UnitaryGate 4) (Controlled [3] [One] (Controlled [1] [Zero] (CX 2 0))))))
+  MeasureMany (snd (wiresUnitary (the (UnitaryGate [] 4) (Controlled [3] [One] (Controlled [1] [Zero] (CX 2 0))))))
 
 -- deleteAtDistinctWires keeps the other entries in order, for wires listed in any order.
 

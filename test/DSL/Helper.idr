@@ -14,11 +14,11 @@ import DSL.Gates
 -- Keep them outside failing blocks so an invalid fixture cannot satisfy a
 -- rejection test intended to check an outer construction.
 public export
-singleWireGate : UnitaryGate 1
+singleWireGate : {0 ctx : ClassicalContext} -> UnitaryGate ctx 1
 singleWireGate = X 0
 
 public export
-innerCnot : UnitaryGate 2
+innerCnot : {0 ctx : ClassicalContext} -> UnitaryGate ctx 2
 innerCnot = CX 0 1
 
 public export
