@@ -8,6 +8,7 @@ import Compiler.Frontend.Token
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.Parser.Error
+import Compiler.Frontend.Parser.RuleTypes
 import Compiler.Frontend.Syntax.Attribute
 import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.Syntax.Common
@@ -16,7 +17,6 @@ import Compiler.Frontend.Syntax.Literal
 import Compiler.Frontend.Syntax.Name
 import Compiler.Frontend.Syntax.Operator
 import public Compiler.Frontend.Syntax.ParseRules
-import Compiler.Frontend.Syntax.Pattern
 import Compiler.Frontend.Syntax.Type
 
 %default total
@@ -273,6 +273,16 @@ makeName nameText bounds nodeId =
   let (nameNodeId, nextNodeId) = reserveNodeId nodeId
       surfaceName = surfaceAstNode (MkAstInfo nameNodeId (sourceSpan bounds)) (MkNameNode nameText)
    in (surfaceName, nextNodeId)
+
+||| Parses an identifier into a named AST node with source bounds.
+||| Tested by: `fn names() {value; result}`.
+export
+parseName : String -> Rule True SurfaceName
+parseName _ _ [] _ = Fail0 (B EOI NoBounds)
+parseName _ nodeId ((B (TokIdent name) bounds) :: remaining) _ =
+  Succ0 (makeName name bounds nodeId) remaining
+parseName expectedNameDescription _ ((B token bounds) :: _) _ =
+  Fail0 (B (Expected [expectedNameDescription] (describeToken token)) bounds)
 
 public export
 makeNameExpression : SourceFileName => String -> Bounds -> Nat -> (SurfaceExpr, Nat)
