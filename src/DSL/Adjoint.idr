@@ -4,6 +4,7 @@ import Data.Fin
 import Data.Vect
 import Data.Vect.Quantifiers
 import DSL.Angle
+import DSL.Classical
 import DSL.Control
 import DSL.Core
 import DSL.Gates
@@ -12,7 +13,7 @@ import DSL.Gates
 
 mutual
   public export
-  adjointUnitary : UnitaryGate n -> UnitaryGate n
+  adjointUnitary : {0 ctx : ClassicalContext} -> UnitaryGate ctx n -> UnitaryGate ctx n
 
   -- 1-qbit Clifford + T
   adjointUnitary (Id q)    = Id q
@@ -27,27 +28,27 @@ mutual
   adjointUnitary (SX q)    = SXDG q
   adjointUnitary (SXDG q)  = SX q
 
-  adjointUnitary (RX theta q) = RX (negateAngle theta) q
-  adjointUnitary (RY theta q) = RY (negateAngle theta) q
-  adjointUnitary (RZ theta q) = RZ (negateAngle theta) q
+  adjointUnitary (RX theta q) = RX (negateAngleExpr theta) q
+  adjointUnitary (RY theta q) = RY (negateAngleExpr theta) q
+  adjointUnitary (RZ theta q) = RZ (negateAngleExpr theta) q
 
   -- U-family
   adjointUnitary (U  theta phi lambda q) =
-    U (negateAngle theta) (negateAngle lambda) (negateAngle phi) q
+    U (negateAngleExpr theta) (negateAngleExpr lambda) (negateAngleExpr phi) q
 
   adjointUnitary (U1 lambda q) =
-    U1 (negateAngle lambda) q
+    U1 (negateAngleExpr lambda) q
 
   -- OpenQASM defines U2(φ, λ) as U3(π/2, φ, λ), including its phase.
   adjointUnitary (U2 phi lambda q) =
-    U3 (negateAngle (halfPiAngleWithBitWidthOf phi)) (negateAngle lambda) (negateAngle phi) q
+    U3 (negateAngleExpr (halfPiAngleExprWithBitWidthOf phi)) (negateAngleExpr lambda) (negateAngleExpr phi) q
 
   adjointUnitary (U3 theta phi lambda q) =
-    U3 (negateAngle theta) (negateAngle lambda) (negateAngle phi) q
+    U3 (negateAngleExpr theta) (negateAngleExpr lambda) (negateAngleExpr phi) q
 
-  adjointUnitary (GPHASE theta) = GPHASE (negateAngle theta)
+  adjointUnitary (GPHASE theta) = GPHASE (negateAngleExpr theta)
 
-  adjointUnitary (P lambda q) = P (negateAngle lambda) q
+  adjointUnitary (P lambda q) = P (negateAngleExpr lambda) q
 
   -- 2-qbit + 3-qbit: many of these are self-adjoint
   adjointUnitary (CX c t {neq})       = CX c t {neq = neq}
@@ -62,40 +63,43 @@ mutual
   adjointUnitary (CSXDG c t {neq})    = CSX c t {neq = neq}
 
   adjointUnitary (CRX theta c t {neq}) =
-    CRX (negateAngle theta) c t {neq = neq}
+    CRX (negateAngleExpr theta) c t {neq = neq}
   adjointUnitary (CRY theta c t {neq}) =
-    CRY (negateAngle theta) c t {neq = neq}
+    CRY (negateAngleExpr theta) c t {neq = neq}
   adjointUnitary (CRZ theta c t {neq}) =
-    CRZ (negateAngle theta) c t {neq = neq}
+    CRZ (negateAngleExpr theta) c t {neq = neq}
 
   adjointUnitary (CU1 lambda c t {neq}) =
-    CU1 (negateAngle lambda) c t {neq = neq}
+    CU1 (negateAngleExpr lambda) c t {neq = neq}
   adjointUnitary (CU2 phi lambda c t {neq}) =
-    CU3 (negateAngle (halfPiAngleWithBitWidthOf phi)) (negateAngle lambda) (negateAngle phi) c t {neq = neq}
+    CU3 (negateAngleExpr (halfPiAngleExprWithBitWidthOf phi)) (negateAngleExpr lambda) (negateAngleExpr phi) c t {neq = neq}
   adjointUnitary (CU3 theta phi lambda c t {neq}) =
-    CU3 (negateAngle theta) (negateAngle lambda) (negateAngle phi) c t {neq = neq}
+    CU3 (negateAngleExpr theta) (negateAngleExpr lambda) (negateAngleExpr phi) c t {neq = neq}
   -- Inverting p(γ-θ/2) on c and ctrl @ U(θ, φ, λ) gives p(-γ+θ/2) on c and
   -- ctrl @ U(-θ, -λ, -φ), which is CU(-θ, -λ, -φ, -γ).
   adjointUnitary (CU theta phi lambda gamma c t {neq}) =
-    CU (negateAngle theta) (negateAngle lambda) (negateAngle phi) (negateAngle gamma) c t {neq = neq}
+    CU (negateAngleExpr theta) (negateAngleExpr lambda) (negateAngleExpr phi) (negateAngleExpr gamma) c t {neq = neq}
   adjointUnitary (CP lambda c t {neq}) =
-    CP (negateAngle lambda) c t {neq = neq}
+    CP (negateAngleExpr lambda) c t {neq = neq}
 
   adjointUnitary (SWAP a b {neq})     = SWAP a b {neq = neq}
   adjointUnitary (RXX theta a b {neq}) =
-    RXX (negateAngle theta) a b {neq = neq}
+    RXX (negateAngleExpr theta) a b {neq = neq}
   adjointUnitary (RYY theta a b {neq}) =
-    RYY (negateAngle theta) a b {neq = neq}
+    RYY (negateAngleExpr theta) a b {neq = neq}
   adjointUnitary (RZZ theta a b {neq}) =
-    RZZ (negateAngle theta) a b {neq = neq}
+    RZZ (negateAngleExpr theta) a b {neq = neq}
   adjointUnitary (RZX theta a b {neq}) =
-    RZX (negateAngle theta) a b {neq = neq}
+    RZX (negateAngleExpr theta) a b {neq = neq}
 
   adjointUnitary (CCX c1 c2 t {d12} {d1t} {d2t}) =
     CCX c1 c2 t {d12 = d12} {d1t = d1t} {d2t = d2t}
 
   adjointUnitary (CSWAP c a b {ab} {ca} {cb}) =
     CSWAP c a b {ab = ab} {ca = ca} {cb = cb}
+
+  adjointUnitary (CallGate definition inverted arguments wires {distinct}) =
+    CallGate definition (not inverted) arguments wires {distinct = distinct}
 
   adjointUnitary (Controlled cs bs inner {hasControls} {distinct} {disjoint}) =
     Controlled cs bs (adjointUnitary inner)
@@ -105,7 +109,7 @@ mutual
 
   ||| Taking an adjoint preserves every operand, including nested controls.
   public export
-  0 adjointUnitaryPreservesWires : (gate : UnitaryGate n) ->
+  0 adjointUnitaryPreservesWires : {0 ctx : ClassicalContext} -> (gate : UnitaryGate ctx n) ->
     wiresUnitary (adjointUnitary gate) = wiresUnitary gate
   adjointUnitaryPreservesWires (Id q) = Refl
   adjointUnitaryPreservesWires (X q) = Refl
@@ -152,5 +156,6 @@ mutual
   adjointUnitaryPreservesWires (RZX theta a b {neq}) = Refl
   adjointUnitaryPreservesWires (CCX c1 c2 t {d12} {d1t} {d2t}) = Refl
   adjointUnitaryPreservesWires (CSWAP c a b {ab} {ca} {cb}) = Refl
+  adjointUnitaryPreservesWires (CallGate definition inverted arguments wires {distinct}) = Refl
   adjointUnitaryPreservesWires (Controlled cs bs inner) =
     cong (prependControlWiresToInnerWires cs) (adjointUnitaryPreservesWires inner)

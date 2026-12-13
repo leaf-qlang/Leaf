@@ -26,6 +26,33 @@ data AngleExpr : ClassicalContext -> Type where
   Add   : AngleExpr ctx -> AngleExpr ctx -> AngleExpr ctx
   Times : Integer -> AngleExpr ctx -> AngleExpr ctx
 
+public export
+negateAngleExpr : AngleExpr ctx -> AngleExpr ctx
+negateAngleExpr (Const theta) = Const (negateAngle theta)
+negateAngleExpr (Neg e)       = e
+negateAngleExpr e             = Neg e
+
+-- What a def parameter accepts from the caller.
+public export
+ClassicalArgument : ClassicalContext -> ClassicalType -> Type
+ClassicalArgument ctx (AngleTy _) = AngleExpr ctx   -- any angle expression
+ClassicalArgument ctx t           = Elem t ctx      -- a variable
+
+-- pi/2, as a constant with the bit width of the given angle expression, Add takes the width of its left operand.
+public export
+halfPiAngleExprWithBitWidthOf : AngleExpr ctx -> AngleExpr ctx
+halfPiAngleExprWithBitWidthOf (Const theta) = Const (halfPiAngleWithBitWidthOf theta)
+halfPiAngleExprWithBitWidthOf (Var {w} {validBitWidth} _) = Const (MkAngle 1 2 w Oh Oh Oh Oh validBitWidth)
+halfPiAngleExprWithBitWidthOf (Neg angle) = halfPiAngleExprWithBitWidthOf angle
+halfPiAngleExprWithBitWidthOf (Add left _) = halfPiAngleExprWithBitWidthOf left
+halfPiAngleExprWithBitWidthOf (Times _ angle) = halfPiAngleExprWithBitWidthOf angle
+
+-- The context of a gate body: q angle parameters of width w.
+public export
+AngleParameters : (q : Nat) -> (w : Nat) -> ClassicalContext
+AngleParameters 0     w = []
+AngleParameters (S q) w = AngleTy w :: AngleParameters q w
+
 -- `ContextExtension ctx extended` proves that `extended` is `ctx` with zero or
 -- more variables bound after it, innermost first. For given contexts there is
 -- at most one proof, so automatic search cannot pick a wrong one.

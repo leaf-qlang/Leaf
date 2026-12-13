@@ -2,6 +2,7 @@ module DSL.Circuit
 
 import Data.Fin
 import Data.Vect
+import public Data.List.Quantifiers
 import public Data.List.Elem
 
 import public DSL.Adjoint
@@ -16,6 +17,11 @@ import DSL.Gates
 public export
 data Circuit : (ctx : ClassicalContext) -> (n, m : Nat) -> (t : ClassicalType) -> Type
 
+record SubroutineDefinition (params : ClassicalContext) (k : Nat) (t : ClassicalType) where
+  constructor MkSubroutineDefinition
+  name : String
+  body : Circuit params k k t
+
 -- Quantum circuits with n inputs and m outputs
 data Circuit where
 
@@ -24,7 +30,7 @@ data Circuit where
                  Circuit ctx n n UnitTy
 
   -- A single unitary gate
-  SingleGate : {0 ctx : ClassicalContext} -> {0 n : Nat} -> UnitaryGate n ->
+  SingleGate : {0 ctx : ClassicalContext} -> {0 n : Nat} -> UnitaryGate ctx n ->
                Circuit ctx n n UnitTy
 
   -- Sequential composition
@@ -89,6 +95,14 @@ data Circuit where
                Vect k (Elem BitTy ctx) ->
                Circuit ctx n n (BitsTy k)
 
+  CallSubroutine : {0 ctx : ClassicalContext} -> {0 n : Nat} -> {k : Nat} ->
+                   {params : ClassicalContext} -> {0 t : ClassicalType} ->
+                   (definition : SubroutineDefinition params k t) ->
+                   (arguments : All (ClassicalArgument ctx) params) ->
+                   (wires : Vect k (Fin n)) ->
+                   {auto 0 distinct : AllDistinct wires} ->
+                   Circuit ctx n n t
+
 ||| An empty circuit between two widths proved equal.
 public export
 emptyCircuitAtEqualWidths : (0 equalWidths : n = m) -> Circuit ctx n m UnitTy
@@ -130,6 +144,10 @@ inv (Bind _ _) = Nothing
 
 -- Returning a variable has no quantum effect.
 inv (Return _) = Just EmptyCircuit
+
+-- A subroutine body may measure or reset, and OpenQASM applies inv @ only to
+-- gates, so this procedure rejects every subroutine call.
+inv (CallSubroutine _ _ _) = Nothing
 
 -- Repeated application of a circuit
 public export

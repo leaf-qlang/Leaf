@@ -140,10 +140,20 @@ copyBitVariablesIntoNewArray :
 copyBitVariablesIntoNewArray bitVariables variables =
   declareBitArray (map (\bitVariable => openQasmVariableOf bitVariable variables) bitVariables)
 
+-- TODO: the result of a subroutine call, until subroutine calls are written:
+-- no variable for a unit result, and a variable that no statement declares
+-- otherwise.
+todoCallSubroutineResultFor : (t : ClassicalType) -> OpenQasmVariableFor t
+todoCallSubroutineResultFor UnitTy      = ()
+todoCallSubroutineResultFor BitTy       = "TODO_CallSubroutine_result"
+todoCallSubroutineResultFor (BitsTy _)  = "TODO_CallSubroutine_result"
+todoCallSubroutineResultFor (AngleTy _) = "TODO_CallSubroutine_result"
+
 -- Emits the statements of a circuit whose input wires hold the given register
 -- qubits. Returns the register qubits of the output wires and the variable that
 -- holds the circuit's result.
 serializeCircuit :
+  {t : ClassicalType} ->
   (qubitRegisterName : String) ->
   Circuit ctx n m t ->
   (wireQubits : Vect n RegisterQubit) ->
@@ -199,6 +209,13 @@ serializeCircuit _ (Return variable) wireQubits variables =
 serializeCircuit _ (ReturnBits bitVariables) wireQubits variables = do
   arrayName <- copyBitVariablesIntoNewArray bitVariables variables
   pure (wireQubits, arrayName)
+
+-- TODO: write the def of the subroutine, once per definition, and a call of it
+-- with its arguments on the given wires, whose result goes into a new variable.
+serializeCircuit {t} qubitRegisterName (CallSubroutine definition arguments wires) wireQubits _ = do
+  let operands = toList (map (wireOperand qubitRegisterName wireQubits) wires)
+  emitStatements ["TODO_CallSubroutine \{joinBy ", " operands};"]
+  pure (wireQubits, todoCallSubroutineResultFor t)
 
 -- The declaration of the output variable that returns a circuit's result. A
 -- unit result is not returned.

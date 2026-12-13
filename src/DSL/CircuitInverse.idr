@@ -85,7 +85,7 @@ inverseSuccessImpliesSupport (Return _) _ = InvertUnitReturn
 public export
 data StructuralInverse : Circuit ctx n m UnitTy -> Circuit ctx m n UnitTy -> Type where
   EmptyIsItsInverse : StructuralInverse EmptyCircuit EmptyCircuit
-  GateInverseIsAdjoint : {0 gate : UnitaryGate n} ->
+  GateInverseIsAdjoint : {0 gate : UnitaryGate ctx n} ->
     StructuralInverse (SingleGate gate) (SingleGate (adjointUnitary gate))
   InverseReversesSequence : StructuralInverse first firstInverse -> StructuralInverse second secondInverse ->
     StructuralInverse (Sequence first second) (Sequence secondInverse firstInverse)
