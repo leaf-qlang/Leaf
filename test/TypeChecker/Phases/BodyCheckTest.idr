@@ -547,13 +547,58 @@ operatorTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let x = 1; let y = x << 2; let z: bit = x; }"
       `shouldBe` rejectedWith (InvalidBinaryOperands "<<" bit i32 (spanAt 1 29))
 
-  -- Waits for step 8 (references).
-  -- test "operators accept a shared reference to a primitive" $
-  --   signaturesAndBodiesOutcome "fn f() -> i32 { let x = 10; let r = &x; r + 1 }" `shouldBe` accepted
+  test "operators accept a shared reference to a primitive" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let x = 10; let r = &x; r + 1 }" `shouldBe` accepted
 
-  -- Waits for step 8 (references).
-  -- test "a comparison accepts two references of the same type" $
-  --   signaturesAndBodiesOutcome "fn f(a: &i32, b: &i32) -> bool { a == b }" `shouldBe` accepted
+  test "a comparison accepts two references of the same type" $
+    signaturesAndBodiesOutcome "fn f(a: &i32, b: &i32) -> bool { a == b }" `shouldBe` accepted
+
+  test "unary, shift, bitwise and arithmetic operators read through shared references to primitives" $
+    signaturesAndBodiesOutcome "fn f(a: &i32, b: &bool, s: &u32) { let x: i32 = -a; let y: bool = !b; let z: i32 = a << s; let w: i32 = a & 1; let v: i32 = 2 * a; }"
+      `shouldBe` accepted
+
+  test "a negated reference to an integer that becomes unsigned only after inference is rejected at the negation" $
+    signaturesAndBodiesOutcome "fn f() { let x = 5; let r = &x; let y = -r; let z: u8 = x; }"
+      `shouldBe` rejectedWith (InvalidUnaryOperand "-" u8 (spanAt 1 41))
+
+  test "an operator that reads through a reference reports the referenced type" $
+    signaturesAndBodiesOutcome "fn f(r: &i32) { let x = r + 1u8; }"
+      `shouldBe` rejectedWith (InvalidBinaryOperands "+" i32 u8 (spanAt 1 25))
+
+  test "an operator does not read through a qbit reference" $
+    signaturesAndBodiesOutcome "fn f(q: &qbit) { let x = q + 1; }"
+      `shouldBe` rejectedWith (InvalidBinaryOperands "+" qbitRef i32 (spanAt 1 26))
+
+  test "an operator cannot read through a reference to a type that is not yet known" $
+    signaturesAndBodiesOutcome "fn f(i: usize) { let a = []; let r = &a[i]; let y = r + 1; }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 22))
+
+  test "a comparison of a reference to a type not yet known with a value is reported where the type was created" $
+    signaturesAndBodiesOutcome "fn f(i: usize) { let a = []; let r = &a[i]; let b = r == 1; }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 22))
+
+  test "a comparison of a reference to a type not yet known with a mutable reference is reported where the type was created" $
+    signaturesAndBodiesOutcome "fn f(i: usize, m: &mut i32) { let a = []; let r = &a[i]; let b = r == m; }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 35))
+
+  test "arithmetic on a mutable reference to a type not yet known is reported where the type was created" $
+    signaturesAndBodiesOutcome "fn f(i: usize) { let mut a = []; let r = &mut a[i]; let y = r + 1; }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 22))
+
+  test "a negated mutable reference to a type not yet known is reported where the type was created" $
+    signaturesAndBodiesOutcome "fn f(i: usize) { let mut a = []; let r = &mut a[i]; let y = -r; }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 22))
+
+  test "a comparison accepts two mutable references of the same type" $
+    signaturesAndBodiesOutcome "fn f(a: &mut i32, b: &mut i32) -> bool { a == b }" `shouldBe` accepted
+
+  test "a comparison does not read through a reference compared with a value" $
+    signaturesAndBodiesOutcome "fn f(a: &i32, b: i32) -> bool { a == b }"
+      `shouldBe` rejectedWith (InvalidBinaryOperands "==" (ref i32) i32 (spanAt 1 33))
+
+  test "a comparison does not read through references of different borrow kinds" $
+    signaturesAndBodiesOutcome "fn f(a: &i32, b: &mut i32) -> bool { a == b }"
+      `shouldBe` rejectedWith (InvalidBinaryOperands "==" (ref i32) (refMut i32) (spanAt 1 38))
 
   test "negation applies to angles" $
     signaturesAndBodiesOutcome "fn f(a: angle64) { let x = -a; }" `shouldBe` accepted
@@ -740,6 +785,10 @@ castTests = Test.do
   test "an affine qualifier in a cast target is unsupported in stage 1" $
     signaturesAndBodiesOutcome "fn f(q: qbit) { let r = q as affine qbit; }"
       `shouldBe` rejectedWith (UnsupportedFeature "affine" (spanAt 1 30))
+
+  test "a cast from a reference to a type not yet known is reported where the type was created" $
+    signaturesAndBodiesOutcome "fn f(i: usize) { let a = []; let r = &a[i]; let y = r as i32; }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 22))
 
 -- Tuples
 tupleTests : List TestResult
@@ -1368,6 +1417,10 @@ conditionalTests = Test.do
   test "an unsuffixed integer literal that defaults to i32 is not a condition" $
     signaturesAndBodiesOutcome "fn f() { if 1 { } }"
       `shouldBe` rejectedWith (InvalidConditionType "if" i32 (spanAt 1 13))
+
+  test "a condition that is a reference to a type not yet known is reported where the type was created" $
+    signaturesAndBodiesOutcome "fn f(i: usize) { let a = []; let r = &a[i]; if r { } }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 22))
 
   test "an unsuffixed integer condition that later becomes a bit is accepted" $
     signaturesAndBodiesOutcome "fn f() { let x = 1; if x { }; let b: bit = x; }" `shouldBe` accepted
