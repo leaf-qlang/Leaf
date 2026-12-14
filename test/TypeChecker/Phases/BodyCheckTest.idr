@@ -1279,6 +1279,10 @@ referenceTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let a = []; let r = &a; let b: [qbit; 0] = a; let s: &[i32; 0] = r; }"
       `shouldBe` rejectedWith (TypeMismatch (ref (array i32 0)) (ref (array (LeafPrimitiveType TypPrimQbit) 0)) (spanAt 1 75))
 
+  test "a borrow of a range drops the qualifier of its qubit endpoint" $
+    signaturesAndBodiesOutcome "fn f(q: qbit) { let a = q..; let r: &i32 = &a; }"
+      `shouldBe` rejectedWith (TypeMismatch (ref i32) (ref (LeafRangeType FromRange (LeafPrimitiveType TypPrimQbit))) (spanAt 1 44))
+
   test "a mutable borrow is rejected when an inferred element type becomes a qubit" $
     signaturesAndBodiesOutcome "fn f() { let mut e = []; let r = &mut e; let b: [qbit; 0] = e; }"
       `shouldBe` rejectedWith (InvalidQbitReference (spanAt 1 34))
@@ -1724,15 +1728,20 @@ forLoopTests = Test.do
   --   signaturesAndBodiesOutcome "fn f(xs: &[i32]) -> i32 { let mut s = 0; for x in xs { s += x; } s }"
   --     `shouldBe` accepted
 
-  -- Waits for step 8 (references).
-  -- test "a for loop over a mutable array reference binds mutable element references" $
-  --   signaturesAndBodiesOutcome "fn f() { let mut a = [1, 2]; for x in &mut a { let r: &mut i32 = x; } }"
-  --     `shouldBe` accepted
+  test "a for loop over a mutable array reference binds mutable element references" $
+    signaturesAndBodiesOutcome "fn f() { let mut a = [1, 2]; for x in &mut a { let r: &mut i32 = x; } }"
+      `shouldBe` accepted
 
-  -- Waits for step 8 (references).
-  -- test "a for loop over a shared array reference does not bind mutable references" $
-  --   signaturesAndBodiesOutcome "fn f() { let a = [1, 2]; for x in &a { let r: &mut i32 = x; } }"
-  --     `shouldBe` rejectedWith (TypeMismatch (refMut i32) (ref i32) (spanAt 1 58))
+  test "a for loop over a shared array reference does not bind mutable references" $
+    signaturesAndBodiesOutcome "fn f() { let a = [1, 2]; for x in &a { let r: &mut i32 = x; } }"
+      `shouldBe` rejectedWith (TypeMismatch (refMut i32) (ref i32) (spanAt 1 58))
+
+  test "a for loop over a qbit slice reference binds qbit references" $
+    signaturesAndBodiesOutcome "fn f(qs: &[qbit]) { for q in qs { let r: &qbit = q; } }" `shouldBe` accepted
+
+  test "a for loop over a reference to an array of qubit ranges binds unqualified range references" $
+    signaturesAndBodiesOutcome "fn f(q: qbit) { let a = [q..]; for x in &a { let r: &i32 = x; } }"
+      `shouldBe` rejectedWith (TypeMismatch (ref i32) (ref (LeafRangeType FromRange (LeafPrimitiveType TypPrimQbit))) (spanAt 1 60))
 
   test "a unit constant-named for variable is an irrefutable pattern" $
     signaturesAndBodiesOutcome "const UNIT: () = (); fn f() { for UNIT in [(), ()] { } }" `shouldBe` accepted

@@ -77,8 +77,8 @@ implementation Show LeafType where
 --------------------------------------------------------------------------------
 -- A reference borrows its referent without owning it, so the referent of a
 -- LeafReferenceType holds no LeafQuantumQualifiedType at an owned position: its
--- qbits, found through tuples, arrays and slices but not inside function
--- types or nested references (as in "Owned positions" in
+-- qbits, found through tuples, arrays, slices and range endpoints but not inside
+-- function types or nested references (as in "Owned positions" in
 -- Compiler.Frontend.Syntax.Type). A borrow of a linear qbit and a borrow of an affine
 -- qbit then both have type `&qbit`, and compare equal structurally.
 --------------------------------------------------------------------------------
@@ -91,6 +91,7 @@ removeQuantumUsage leafType =
     LeafTupleType elementTypes => LeafTupleType (map recur elementTypes)
     LeafArrayType elementType arrayLength => LeafArrayType (recur elementType) arrayLength
     LeafSliceType elementType => LeafSliceType (recur elementType)
+    LeafRangeType rangeShape elementType => LeafRangeType rangeShape (recur elementType)
     _ => leafType
   where
     recur : LeafType -> LeafType

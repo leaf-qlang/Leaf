@@ -282,6 +282,7 @@ addUnknownQuantumUsageToBareOwnedQbits resolvedType =
     TcTupleType componentTypes => TcTupleType <$> traverse recur componentTypes
     TcArrayType elementType arrayLength => (\qualifiedElementType => TcArrayType qualifiedElementType arrayLength) <$> recur elementType
     TcSliceType elementType => TcSliceType <$> recur elementType
+    TcRangeType rangeShape elementType => TcRangeType rangeShape <$> recur elementType
     _ => pure resolvedType
   where
     recur : TcType -> StateT InferenceState (Either TypeError) TcType
@@ -1092,6 +1093,7 @@ removeQuantumUsageFromResolvedType resolvedType =
     TcTupleType componentTypes => TcTupleType (map recur componentTypes)
     TcArrayType elementType arrayLength => TcArrayType (recur elementType) arrayLength
     TcSliceType elementType => TcSliceType (recur elementType)
+    TcRangeType rangeShape elementType => TcRangeType rangeShape (recur elementType)
     _ => resolvedType
   where
     recur : TcType -> TcType
@@ -1256,9 +1258,12 @@ checkForRangeElementType iterableSpan rangeType elementType = do
     _ => reportNotIterable iterableSpan rangeType
 
 ||| The type a `for` binder takes from the value it iterates. A range with a start gives its
-||| integer elements, and an owned array its elements, which the loop takes over. A range
-||| without a start is MissingRangeEndpoint "for", and any other type is NotIterable at the
-||| iterable expression. A value of type `!` never exists, so the binder gets `!`.
+||| integer elements, and an owned array its elements, which the loop takes over. A reference
+||| to an array or a slice gives references of the same kind to its elements: `&T`, or
+||| `&mut T` through a mutable reference, which is always classical; qbit elements give
+||| Leaf's exclusive `&qbit`. A range without a start is MissingRangeEndpoint "for", and any
+||| other type is NotIterable at the iterable expression. A value of type `!` never exists,
+||| so the binder gets `!`.
 forLoopElementType : (iterableSpan : SourceSpan) -> (iterableType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
 forLoopElementType iterableSpan iterableType = do
   resolvedIterableType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences iterableType)
@@ -1273,7 +1278,16 @@ forLoopElementType iterableSpan iterableType = do
     TcRangeType FullRange _ => liftTypeError (MissingRangeEndpoint "for" iterableSpan)
     TcArrayType elementType _ => pure elementType
     TcNeverType => pure TcNeverType
-    TcReferenceType _ _ => notImplemented __FILE__ {function = "forLoopElementType"} {feature = "for over references (step 8)"}
+    TcReferenceType borrowKind referencedType =>
+      case referencedType of
+        TcArrayType elementType _ => pure (TcReferenceType borrowKind (removeQuantumUsageFromResolvedType elementType))
+        TcSliceType elementType => pure (TcReferenceType borrowKind (removeQuantumUsageFromResolvedType elementType))
+        TcVariable rootId => do
+          (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
+          case rootState of
+            OpenTypeVariable AnyTypeDomain _ => reportCouldNotInferOperandType rootId
+            _ => reportNotIterable iterableSpan resolvedIterableType
+        _ => reportNotIterable iterableSpan resolvedIterableType
     TcVariable rootId => do
       (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
       case rootState of
