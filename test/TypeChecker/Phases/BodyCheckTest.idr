@@ -2398,30 +2398,49 @@ functionJoinTests = Test.do
 
 
 -- Directional coercions at checked boundaries (spec §9, §51, §61)
+mutableArrayBorrowRecordsBothReferenceCoercionsInOrder : TypeTables -> Bool
+mutableArrayBorrowRecordsBothReferenceCoercionsInOrder typeTables =
+  case Data.SortedMap.toList typeTables.coercions of
+    [(coercedNodeId, [MutableToSharedReference, ArrayToSlice 2])] =>
+      map show (lookup coercedNodeId typeTables.expressionTypes) == Just (show (refMut (array i32 2)))
+    _ => False
+
 coercionBoundaryTests : List TestResult
 coercionBoundaryTests = Test.do
   test "a returned array reference coerces to a slice reference" $
     signaturesAndBodiesOutcome "fn f(xs: &[i32; 3]) -> &[i32] { xs }"
       `shouldBe` accepted
 
-  test "a mutable array reference can reborrow as a shared slice argument" $
-    signaturesAndBodiesOutcome "fn first(xs: &[i32]) -> i32 { xs[0] } fn f() -> i32 { let mut xs = [1, 2]; first(&mut xs) }"
-      `shouldBe` accepted
+  -- Waits for step 9 (calls).
+  -- test "a mutable array reference can reborrow as a shared slice argument" $
+  --   signaturesAndBodiesOutcome "fn first(xs: &[i32]) -> i32 { xs[0] } fn f() -> i32 { let mut xs = [1, 2]; first(&mut xs) }"
+  --     `shouldBe` accepted
 
-  test "a mutable array reference coerces to a mutable slice argument" $
-    signaturesAndBodiesOutcome "fn replace(xs: &mut [i32]) { xs[0] = 7; } fn f() -> i32 { let mut xs = [1, 2]; replace(&mut xs); xs[0] }"
-      `shouldBe` accepted
+  -- Waits for step 9 (calls).
+  -- test "a mutable array reference coerces to a mutable slice argument" $
+  --   signaturesAndBodiesOutcome "fn replace(xs: &mut [i32]) { xs[0] = 7; } fn f() -> i32 { let mut xs = [1, 2]; replace(&mut xs); xs[0] }"
+  --     `shouldBe` accepted
 
-  test "a gate specializes to a borrowed function-typed parameter" $
-    signaturesAndBodiesOutcome "fn apply_gate(g: unitary fn(q: &qbit), q: &qbit) { g(q); } fn f(q: &qbit) { apply_gate(H, q); }"
-      `shouldBe` accepted
+  -- Waits for step 9 (calls).
+  -- test "a gate specializes to a borrowed function-typed parameter" $
+  --   signaturesAndBodiesOutcome "fn apply_gate(g: unitary fn(q: &qbit), q: &qbit) { g(q); } fn f(q: &qbit) { apply_gate(H, q); }"
+  --     `shouldBe` accepted
 
-  test "an ordinary call cannot widen a concrete f32 to f64" $
-    signaturesAndBodiesOutcome "fn take(x: f64) {} fn f(x: f32) { take(x); }"
-      `shouldBe` rejectedWith (TypeMismatch f64 f32 (spanAt 1 40))
+  -- Waits for step 9 (calls).
+  -- test "an ordinary call cannot widen a concrete f32 to f64" $
+  --   signaturesAndBodiesOutcome "fn take(x: f64) {} fn f(x: f32) { take(x); }"
+  --     `shouldBe` rejectedWith (TypeMismatch f64 f32 (spanAt 1 40))
 
   test "an expected tuple type coerces an array reference component to a slice" $
     signaturesAndBodiesOutcome "fn f(a: &[i32; 2]) -> i32 { let t: (&[i32], i32) = (a, 1); t.1 }" `shouldBe` accepted
+
+  test "a mutable array reference coerces to a shared slice reference, recording both coercions in order" $
+    bimap show mutableArrayBorrowRecordsBothReferenceCoercionsInOrder (signaturesAndBodiesTables "fn f() { let mut a = [1, 2]; let s: &[i32] = &mut a; }")
+      `shouldBe` Right True
+
+  test "a shared array reference does not coerce to a mutable slice reference" $
+    signaturesAndBodiesOutcome "fn f() { let a = [1, 2]; let s: &mut [i32] = &a; }"
+      `shouldBe` rejectedWith (TypeMismatch (refMut (slice i32)) (ref (array i32 2)) (spanAt 1 46))
 
 
 -- Runtime prelude overloads (spec §6, §14, §65)
@@ -2800,6 +2819,7 @@ runBodyCheckTests =
     , inferenceOccursCheckTests
     , referenceTests
     , dereferenceTests
+    , coercionBoundaryTests
     -- The groups below wait for steps 6 to 11; restore them as those steps land.
     -- , compoundAssignmentTests
     -- , memberTests
@@ -2812,7 +2832,6 @@ runBodyCheckTests =
     -- , gateAliasTests
     -- , contextualInferenceTests
     -- , functionJoinTests
-    -- , coercionBoundaryTests
     -- , mathPreludeTests
     -- , effectOrderTests
     -- , callableComponentTests

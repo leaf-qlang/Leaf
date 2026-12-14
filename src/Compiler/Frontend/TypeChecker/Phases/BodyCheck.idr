@@ -403,8 +403,14 @@ unify sourceSpan expectedType actualType = do
   typesMatch <- unifyAndReturnWhetherTypesMatch sourceSpan False expectedType actualType
   unless typesMatch $ reportTypeMismatch sourceSpan expectedType actualType
 
-isAssignableTo : SourceSpan -> (actual : TcType) -> (expected : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
-isAssignableTo sourceSpan actualType expectedType = do
+||| Checks that a value of the actual type may be used where the expected type is required.
+||| Besides what `unify` accepts, a `!` fits any type, and a function value fits a function
+||| type whose effect is at least its own when it provides every support kind that type
+||| requires. A reference coerces as in Rust: `&mut T` to `&T`, and `&[T; n]` or `&mut [T; n]`
+||| to a slice reference. The coercions are recorded at the value's node, in the order they
+||| apply: `&mut [T; n]` passed as `&[T]` records `MutableToSharedReference`, then `ArrayToSlice n`.
+isAssignableTo : SourceSpan -> (valueNodeId : NodeId) -> (actual : TcType) -> (expected : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+isAssignableTo sourceSpan valueNodeId actualType expectedType = do
   let resolveAssignedValueType = resolveTcTypeThroughParentReferences actualType
   let resolveExpectedType = resolveTcTypeThroughParentReferences expectedType
   resolvedAssignedValueType <- liftInferenceOperationIntoTypeChecker resolveAssignedValueType
@@ -423,6 +429,26 @@ isAssignableTo sourceSpan actualType expectedType = do
               (TcFunctionType expectedEffect expectedSupportKinds actualParameterTypes actualResultType)
           unless parameterAndResultTypesMatch $ reportTypeMismatch sourceSpan expectedType actualType
         else reportTypeMismatch sourceSpan expectedType actualType
+    (TcReferenceType actualBorrowKind actualReferencedType, TcReferenceType expectedBorrowKind expectedReferencedType) => do
+      let (borrowKindCoercions, coercedBorrowKind) =
+            case (actualBorrowKind, expectedBorrowKind) of
+              (MutableBorrow, SharedBorrow) => ([MutableToSharedReference], SharedBorrow)
+              _ => ([], actualBorrowKind)
+      let (referencedTypeCoercions, coercedReferencedType) =
+            case (actualReferencedType, expectedReferencedType) of
+              (TcArrayType elementType arrayLength, TcSliceType _) => ([ArrayToSlice arrayLength], TcSliceType elementType)
+              _ => ([], actualReferencedType)
+      let coercions = borrowKindCoercions ++ referencedTypeCoercions
+      if null coercions
+        then unify sourceSpan expectedType actualType
+        else do
+          -- The coerced type must still match the expected one: `&[T; n]` keeps its kind, so it does not fit `&mut [T]`
+          coercedTypeMatches <-
+            unifyAndReturnWhetherTypesMatch sourceSpan False
+              resolvedExpectedType
+              (TcReferenceType coercedBorrowKind coercedReferencedType)
+          unless coercedTypeMatches $ reportTypeMismatch sourceSpan expectedType actualType
+          traverse_ (recordCoercion valueNodeId) coercions
     _ => unify sourceSpan expectedType actualType
 
 joinTypesAndReturnNothingIfIncompatible : SourceSpan -> (firstAlternative : TcType) -> (secondAlternative : TcType) -> StateT TypeCheckerState (Either CheckFailure) (Maybe TcType)
@@ -977,13 +1003,13 @@ typeIndexing indexingSpan indexedType index indexType = do
   resolvedIndexType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences indexType)
   case resolvedIndexType of
     TcRangeType rangeShape _ => do
-      isAssignableTo index.astInfo.span resolvedIndexType (TcRangeType rangeShape (TcPrimitiveType TypPrimUsize))
+      isAssignableTo index.astInfo.span index.astInfo.nodeId resolvedIndexType (TcRangeType rangeShape (TcPrimitiveType TypPrimUsize))
       case knownArrayLength of
         Just arrayLength => checkLiteralSliceRangeBounds arrayLength index
         Nothing => pure ()
       pure (TcSliceType elementType)
     _ => do
-      isAssignableTo index.astInfo.span resolvedIndexType (TcPrimitiveType TypPrimUsize)
+      isAssignableTo index.astInfo.span index.astInfo.nodeId resolvedIndexType (TcPrimitiveType TypPrimUsize)
       case (knownArrayLength, integerLiteralIndexValue index) of
         (Just arrayLength, Just indexValue) =>
           when (indexValue >= arrayLength) $
@@ -1174,6 +1200,13 @@ blockTailSpanOrBlockSpan (MkAstNode blockInfo _ (MkBlockNode _ _ finalExpression
   case finalExpression of
     Just (MkAstNode tailInfo _ _) => tailInfo.span
     Nothing => blockInfo.span
+
+||| The node of a block's value, where a coercion of that value is recorded: its tail expression, or the whole block when it has no tail.
+blockTailNodeIdOrBlockNodeId : Block ResolvedAstPhase -> NodeId
+blockTailNodeIdOrBlockNodeId (MkAstNode blockInfo _ (MkBlockNode _ _ finalExpression)) =
+  case finalExpression of
+    Just (MkAstNode tailInfo _ _) => tailInfo.nodeId
+    Nothing => blockInfo.nodeId
 
 ||| Where an else branch's value comes from: the else block's tail or block, or the chained `if`.
 elseBranchValueSpan : ClassicalElseNode ResolvedAstPhase -> SourceSpan
@@ -1572,7 +1605,7 @@ mutual
         let pathDivergedBeforeLoop = checkerStateBeforeLoop.inferenceState.currentPathDiverges
         pushEnclosingLoop (ValueLoop Nothing)
         bodyType <- inferBlockType loopBody
-        isAssignableTo (blockTailSpanOrBlockSpan loopBody) bodyType TcUnitType
+        isAssignableTo (blockTailSpanOrBlockSpan loopBody) (blockTailNodeIdOrBlockNodeId loopBody) bodyType TcUnitType
         checkerStateAfterBody <- get
         popEnclosingLoop
         case checkerStateAfterBody.inferenceState.enclosingLoops of
@@ -1591,7 +1624,7 @@ mutual
         let pathDivergedAfterCondition = checkerStateAfterCondition.inferenceState.currentPathDiverges
         pushEnclosingLoop UnitLoop
         bodyType <- inferBlockType whileBody
-        isAssignableTo (blockTailSpanOrBlockSpan whileBody) bodyType TcUnitType
+        isAssignableTo (blockTailSpanOrBlockSpan whileBody) (blockTailNodeIdOrBlockNodeId whileBody) bodyType TcUnitType
         popEnclosingLoop
         setCurrentPathDiverges pathDivergedAfterCondition
         pure TcUnitType
@@ -1606,7 +1639,7 @@ mutual
         recordLetPatternType forPattern elementType
         pushEnclosingLoop UnitLoop
         bodyType <- inferBlockType forBody
-        isAssignableTo (blockTailSpanOrBlockSpan forBody) bodyType TcUnitType
+        isAssignableTo (blockTailSpanOrBlockSpan forBody) (blockTailNodeIdOrBlockNodeId forBody) bodyType TcUnitType
         popEnclosingLoop
         setCurrentPathDiverges pathDivergedAfterIterable
         pure TcUnitType
@@ -1652,7 +1685,7 @@ mutual
                 if isUnitValueOfDesugaredReturn value && checkerState.inferenceState.currentPathDiverges
                   then ignore (inferNestedExpression value)
                   else checkNestedExpression returnType value
-              Nothing => isAssignableTo expressionInfo.span TcUnitType returnType
+              Nothing => isAssignableTo expressionInfo.span expressionInfo.nodeId TcUnitType returnType
             pure TcNeverType
       ExprCtrl control => ?inferExpressionCtrlHole
       ExprAdjoint adjoint => ?inferExpressionAdjointHole
@@ -1734,7 +1767,7 @@ mutual
       Nothing => unreachable __FILE__ {function = "inferClassicalIfType"} {reason = "desugaring gives every if without else an else { () } block"}
       Just (ElseBlock desugaredElseBlock@(MkAstNode _ (MkProvenanceMetadata DesugaredElseBlock) _)) => do
         ignore (inferBlockType desugaredElseBlock)
-        isAssignableTo (blockTailSpanOrBlockSpan ifThenBlock) thenType TcUnitType
+        isAssignableTo (blockTailSpanOrBlockSpan ifThenBlock) (blockTailNodeIdOrBlockNodeId ifThenBlock) thenType TcUnitType
         setCurrentPathDiverges pathDivergedAfterCondition
         pure TcUnitType
       Just elseBranch => do
@@ -1762,24 +1795,24 @@ mutual
         expectedPrimitive <- resolvedExpectedPrimitive expectedType
         literalType <- typeIntegerLiteral False expressionInfo rawLiteralText expectedPrimitive
         recordExpressionType expressionInfo.nodeId literalType
-        isAssignableTo expressionInfo.span literalType expectedType
+        isAssignableTo expressionInfo.span expressionInfo.nodeId literalType expectedType
       ExprLiteral (MkAstNode _ _ (LiteralFloatRaw rawLiteralText)) => do
         expectedPrimitive <- resolvedExpectedPrimitive expectedType
         literalType <- typeFloatLiteral expressionInfo.span rawLiteralText expectedPrimitive
         recordExpressionType expressionInfo.nodeId literalType
-        isAssignableTo expressionInfo.span literalType expectedType
+        isAssignableTo expressionInfo.span expressionInfo.nodeId literalType expectedType
       ExprUnary (MkAstNode _ _ UnaryNegate) (MkAstNode operandInfo _ (ExprLiteral (MkAstNode _ _ (LiteralIntegerRaw rawLiteralText)))) => do
         expectedPrimitive <- resolvedExpectedPrimitive expectedType
         negatedLiteralType <- typeIntegerLiteral True expressionInfo rawLiteralText expectedPrimitive
         recordExpressionType expressionInfo.nodeId negatedLiteralType
         recordExpressionType operandInfo.nodeId negatedLiteralType
-        isAssignableTo expressionInfo.span negatedLiteralType expectedType
+        isAssignableTo expressionInfo.span expressionInfo.nodeId negatedLiteralType expectedType
       ExprUnary (MkAstNode _ _ UnaryNegate) (MkAstNode operandInfo _ (ExprLiteral (MkAstNode _ _ (LiteralFloatRaw rawLiteralText)))) => do
         expectedPrimitive <- resolvedExpectedPrimitive expectedType
         negatedLiteralType <- typeFloatLiteral expressionInfo.span rawLiteralText expectedPrimitive
         recordExpressionType expressionInfo.nodeId negatedLiteralType
         recordExpressionType operandInfo.nodeId negatedLiteralType
-        isAssignableTo expressionInfo.span negatedLiteralType expectedType
+        isAssignableTo expressionInfo.span expressionInfo.nodeId negatedLiteralType expectedType
       ExprTuple elements => do
         resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences expectedType)
         case resolvedExpectedType of
@@ -1792,10 +1825,10 @@ mutual
                 recordExpressionType expressionInfo.nodeId resolvedExpectedType
               else do
                 inferredType <- inferExpression resolvedExpression
-                isAssignableTo expressionInfo.span inferredType expectedType
+                isAssignableTo expressionInfo.span expressionInfo.nodeId inferredType expectedType
           _ => do
             inferredType <- inferExpression resolvedExpression
-            isAssignableTo expressionInfo.span inferredType expectedType
+            isAssignableTo expressionInfo.span expressionInfo.nodeId inferredType expectedType
       ExprArray elements => do
         resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences expectedType)
         case resolvedExpectedType of
@@ -1806,10 +1839,10 @@ mutual
                 recordExpressionType expressionInfo.nodeId resolvedExpectedType
               else do
                 inferredType <- inferExpression resolvedExpression
-                isAssignableTo expressionInfo.span inferredType expectedType
+                isAssignableTo expressionInfo.span expressionInfo.nodeId inferredType expectedType
           _ => do
             inferredType <- inferExpression resolvedExpression
-            isAssignableTo expressionInfo.span inferredType expectedType
+            isAssignableTo expressionInfo.span expressionInfo.nodeId inferredType expectedType
       ExprRepeatedArray element count => do
         resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences expectedType)
         case resolvedExpectedType of
@@ -1820,13 +1853,13 @@ mutual
             checkRepeatedElementTypeIsCopyable element.astInfo.span repeatCount expectedElementType
             let repeatedArrayType = TcArrayType expectedElementType repeatCount
             recordExpressionType expressionInfo.nodeId repeatedArrayType
-            isAssignableTo expressionInfo.span repeatedArrayType expectedType
+            isAssignableTo expressionInfo.span expressionInfo.nodeId repeatedArrayType expectedType
           _ => do
             inferredType <- inferExpression resolvedExpression
-            isAssignableTo expressionInfo.span inferredType expectedType
+            isAssignableTo expressionInfo.span expressionInfo.nodeId inferredType expectedType
       _ => do
         inferredType <- inferExpression resolvedExpression
-        isAssignableTo expressionInfo.span inferredType expectedType
+        isAssignableTo expressionInfo.span expressionInfo.nodeId inferredType expectedType
 
   ||| The qualifiers and the initializer marker are checked before the initializer. With an
   ||| annotation, the initializer is checked against it; without one, the initializer's type

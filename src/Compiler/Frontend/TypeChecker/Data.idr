@@ -50,6 +50,7 @@ public export
 data Coercion
   = FloatToAngle TypPrimName               -- an f32/f64 gate angle argument becomes this angle32/angle64
   | ArrayToSlice Nat                       -- &[T; N] passed as &[T]; N kept so lowering can specialize
+  | MutableToSharedReference               -- &mut T passed as &T
   | BitToBool                              -- a bit condition: `if b` means `if b == 1`
 
 public export
