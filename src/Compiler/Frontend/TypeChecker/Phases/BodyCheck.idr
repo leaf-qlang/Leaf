@@ -703,15 +703,16 @@ typeLogicalNot logicalNotSpan operandType = do
 -- Pass B: binary operators
 --------------------------------------------------------------------------------
 
-reportInvalidBinaryOperands : BinaryOperator -> (operationSpan : SourceSpan) -> (leftType : TcType) -> (rightType : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
-reportInvalidBinaryOperands binaryOperator operationSpan leftType rightType = do
+||| The diagnostic shows the operator as written: `+` for `a + b`, `+=` for `x += b`.
+reportInvalidBinaryOperands : (writtenOperator : String) -> (operationSpan : SourceSpan) -> (leftType : TcType) -> (rightType : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
+reportInvalidBinaryOperands writtenOperator operationSpan leftType rightType = do
   resolvedLeftType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences leftType)
   resolvedRightType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences rightType)
   checkerState <- get
   let inferenceVariables = checkerState.inferenceState.inferenceVariables
   case (resolvedTcTypeToDiagnosticLeafType inferenceVariables resolvedLeftType,
         resolvedTcTypeToDiagnosticLeafType inferenceVariables resolvedRightType) of
-    (Just leftLeafType, Just rightLeafType) => liftTypeError (InvalidBinaryOperands (show binaryOperator) leftLeafType rightLeafType operationSpan)
+    (Just leftLeafType, Just rightLeafType) => liftTypeError (InvalidBinaryOperands writtenOperator leftLeafType rightLeafType operationSpan)
     _ => liftTypeError (CannotInferType operationSpan)
 
 ||| `a + b`, `a - b`, `a * b`, `a / b` and `a % b` need operands of one type, the result's
@@ -721,14 +722,14 @@ reportInvalidBinaryOperands binaryOperator operationSpan leftType rightType = do
 ||| variable may still become `bit`, and a {float} variable under `*`, `/` or `%` may still
 ||| become an angle, so those operations are recorded and checked at writeback. Each
 ||| operand reads through a shared reference to a primitive.
-typeArithmeticOperation : BinaryOperator -> (operationSpan : SourceSpan) -> (leftType : TcType) -> (rightType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
-typeArithmeticOperation arithmeticOperator operationSpan leftType rightType = do
+typeArithmeticOperation : (writtenOperator : String) -> BinaryOperator -> (operationSpan : SourceSpan) -> (leftType : TcType) -> (rightType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
+typeArithmeticOperation writtenOperator arithmeticOperator operationSpan leftType rightType = do
   checkOperandTypeCanBeInferred leftType
   checkOperandTypeCanBeInferred rightType
   leftValueType <- operandTypeReadThroughSharedReference leftType
   rightValueType <- operandTypeReadThroughSharedReference rightType
   operandTypesMatch <- unifyAndReturnWhetherTypesMatch operationSpan False leftValueType rightValueType
-  unless operandTypesMatch $ reportInvalidBinaryOperands arithmeticOperator operationSpan leftValueType rightValueType
+  unless operandTypesMatch $ reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
   resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences leftValueType)
   case resolvedOperandType of
     TcPrimitiveType operandPrimitive =>
@@ -736,45 +737,45 @@ typeArithmeticOperation arithmeticOperator operationSpan leftType rightType = do
            || (operandPrimitive `elem` [TypPrimF32, TypPrimF64])
            || ((operandPrimitive `elem` [TypPrimAngle32, TypPrimAngle64]) && (arithmeticOperator `elem` [BinaryAdd, BinarySubtract]))
         then pure resolvedOperandType
-        else reportInvalidBinaryOperands arithmeticOperator operationSpan leftValueType rightValueType
+        else reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
     TcVariable rootId => do
       (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
       case rootState of
         OpenTypeVariable IntegerLiteralDomain _ => do
-          recordDeferredTypeRuleCheck (DeferredBinaryOperatorCheck operationSpan arithmeticOperator leftValueType rightValueType)
+          recordDeferredTypeRuleCheck (DeferredBinaryOperatorCheck operationSpan writtenOperator arithmeticOperator leftValueType rightValueType)
           pure resolvedOperandType
         OpenTypeVariable FloatLiteralDomain _ => do
           unless (arithmeticOperator `elem` [BinaryAdd, BinarySubtract]) $
-            recordDeferredTypeRuleCheck (DeferredBinaryOperatorCheck operationSpan arithmeticOperator leftValueType rightValueType)
+            recordDeferredTypeRuleCheck (DeferredBinaryOperatorCheck operationSpan writtenOperator arithmeticOperator leftValueType rightValueType)
           pure resolvedOperandType
         _ => unreachable __FILE__ {function = "typeArithmeticOperation"} {reason = "type variable " ++ show rootId ++ " is not an open literal root after the operand checks"}
-    _ => reportInvalidBinaryOperands arithmeticOperator operationSpan leftValueType rightValueType
+    _ => reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
 
 ||| `a & b`, `a | b` and `a ^ b` need operands of one type, the result's type, which must
 ||| be an integer, `bool` or `bit`. Every type an {integer} variable can take accepts them,
 ||| and no type a {float} variable can take does, so nothing is deferred. Each operand
 ||| reads through a shared reference to a primitive.
-typeBitwiseOperation : BinaryOperator -> (operationSpan : SourceSpan) -> (leftType : TcType) -> (rightType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
-typeBitwiseOperation bitwiseOperator operationSpan leftType rightType = do
+typeBitwiseOperation : (writtenOperator : String) -> BinaryOperator -> (operationSpan : SourceSpan) -> (leftType : TcType) -> (rightType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
+typeBitwiseOperation writtenOperator bitwiseOperator operationSpan leftType rightType = do
   checkOperandTypeCanBeInferred leftType
   checkOperandTypeCanBeInferred rightType
   leftValueType <- operandTypeReadThroughSharedReference leftType
   rightValueType <- operandTypeReadThroughSharedReference rightType
   operandTypesMatch <- unifyAndReturnWhetherTypesMatch operationSpan False leftValueType rightValueType
-  unless operandTypesMatch $ reportInvalidBinaryOperands bitwiseOperator operationSpan leftValueType rightValueType
+  unless operandTypesMatch $ reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
   resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences leftValueType)
   case resolvedOperandType of
     TcPrimitiveType operandPrimitive =>
       if isJust (integerBitWidth operandPrimitive) || (operandPrimitive `elem` [TypPrimBool, TypPrimBit])
         then pure resolvedOperandType
-        else reportInvalidBinaryOperands bitwiseOperator operationSpan leftValueType rightValueType
+        else reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
     TcVariable rootId => do
       (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
       case rootState of
         OpenTypeVariable IntegerLiteralDomain _ => pure resolvedOperandType
-        OpenTypeVariable FloatLiteralDomain _ => reportInvalidBinaryOperands bitwiseOperator operationSpan leftValueType rightValueType
+        OpenTypeVariable FloatLiteralDomain _ => reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
         _ => unreachable __FILE__ {function = "typeBitwiseOperation"} {reason = "type variable " ++ show rootId ++ " is not an open literal root after the operand checks"}
-    _ => reportInvalidBinaryOperands bitwiseOperator operationSpan leftValueType rightValueType
+    _ => reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
 
 ||| `a && b` and `a || b` need two `bool` operands and are `bool`; `bit` is not accepted.
 ||| As in Rust, an operand of type `!` is accepted: it never produces a value, so it fits
@@ -793,7 +794,7 @@ typeLogicalOperation logicalOperator operationSpan leftType rightType = do
           _ => False
   if isBoolOrNever resolvedLeftType && isBoolOrNever resolvedRightType
     then pure (TcPrimitiveType TypPrimBool)
-    else reportInvalidBinaryOperands logicalOperator operationSpan leftType rightType
+    else reportInvalidBinaryOperands (show logicalOperator) operationSpan leftType rightType
 
 ||| Following Rust's comparison implementations for references, a comparison reads through
 ||| two references of one type, shared or mutable, to a primitive: `a == b` with `a, b:
@@ -824,29 +825,29 @@ typeComparisonOperation comparisonOperator operationSpan leftType rightType = do
   checkOperandTypeCanBeInferred rightType
   (leftValueType, rightValueType) <- comparisonOperandTypesReadThroughReferences leftType rightType
   operandTypesMatch <- unifyAndReturnWhetherTypesMatch operationSpan False leftValueType rightValueType
-  unless operandTypesMatch $ reportInvalidBinaryOperands comparisonOperator operationSpan leftValueType rightValueType
+  unless operandTypesMatch $ reportInvalidBinaryOperands (show comparisonOperator) operationSpan leftValueType rightValueType
   resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences leftValueType)
   case resolvedOperandType of
     TcPrimitiveType operandPrimitive =>
       if isJust (integerBitWidth operandPrimitive)
            || (operandPrimitive `elem` [TypPrimF32, TypPrimF64, TypPrimAngle32, TypPrimAngle64, TypPrimBool, TypPrimBit])
         then pure (TcPrimitiveType TypPrimBool)
-        else reportInvalidBinaryOperands comparisonOperator operationSpan leftValueType rightValueType
+        else reportInvalidBinaryOperands (show comparisonOperator) operationSpan leftValueType rightValueType
     TcVariable rootId => do
       (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
       case rootState of
         OpenTypeVariable IntegerLiteralDomain _ => pure (TcPrimitiveType TypPrimBool)
         OpenTypeVariable FloatLiteralDomain _ => pure (TcPrimitiveType TypPrimBool)
         _ => unreachable __FILE__ {function = "typeComparisonOperation"} {reason = "type variable " ++ show rootId ++ " is not an open literal root after the operand checks"}
-    _ => reportInvalidBinaryOperands comparisonOperator operationSpan leftValueType rightValueType
+    _ => reportInvalidBinaryOperands (show comparisonOperator) operationSpan leftValueType rightValueType
 
 ||| `a << b` and `a >> b` take integer operands whose widths and signedness may differ, and
 ||| have the left operand's type; `bit` is accepted on neither side. An {integer} variable
 ||| on either side may still become `bit`, so such a shift is recorded and checked at
 ||| writeback; no type a {float} variable can take is an integer. Each operand reads
 ||| through a shared reference to a primitive.
-typeShiftOperation : BinaryOperator -> (operationSpan : SourceSpan) -> (leftType : TcType) -> (rightType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
-typeShiftOperation shiftOperator operationSpan leftType rightType = do
+typeShiftOperation : (writtenOperator : String) -> BinaryOperator -> (operationSpan : SourceSpan) -> (leftType : TcType) -> (rightType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
+typeShiftOperation writtenOperator shiftOperator operationSpan leftType rightType = do
   checkOperandTypeCanBeInferred leftType
   checkOperandTypeCanBeInferred rightType
   leftValueType <- operandTypeReadThroughSharedReference leftType
@@ -859,18 +860,18 @@ typeShiftOperation shiftOperator operationSpan leftType rightType = do
           TcPrimitiveType operandPrimitive =>
             if isJust (integerBitWidth operandPrimitive)
               then pure False
-              else reportInvalidBinaryOperands shiftOperator operationSpan leftValueType rightValueType
+              else reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
           TcVariable rootId => do
             (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
             case rootState of
               OpenTypeVariable IntegerLiteralDomain _ => pure True
-              OpenTypeVariable FloatLiteralDomain _ => reportInvalidBinaryOperands shiftOperator operationSpan leftValueType rightValueType
+              OpenTypeVariable FloatLiteralDomain _ => reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
               _ => unreachable __FILE__ {function = "typeShiftOperation"} {reason = "type variable " ++ show rootId ++ " is not an open literal root after the operand checks"}
-          _ => reportInvalidBinaryOperands shiftOperator operationSpan leftValueType rightValueType
+          _ => reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
   leftOperandIsIntegerVariable <- checkShiftOperandAndReturnWhetherItIsIntegerVariable leftValueType
   rightOperandIsIntegerVariable <- checkShiftOperandAndReturnWhetherItIsIntegerVariable rightValueType
   when (leftOperandIsIntegerVariable || rightOperandIsIntegerVariable) $
-    recordDeferredTypeRuleCheck (DeferredBinaryOperatorCheck operationSpan shiftOperator leftValueType rightValueType)
+    recordDeferredTypeRuleCheck (DeferredBinaryOperatorCheck operationSpan writtenOperator shiftOperator leftValueType rightValueType)
   liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences leftValueType)
 
 --------------------------------------------------------------------------------
@@ -1025,6 +1026,38 @@ typeIndexing indexingSpan indexedType index indexType = do
             liftTypeError (IndexOutOfBounds (cast indexValue) arrayLength index.astInfo.span)
         _ => pure ()
       pure elementType
+
+||| A tuple index is written as a decimal integer without leading zeros: `t.0` and `t.12`,
+||| but not `t.01`.
+tupleComponentIndex : (tupleSpan : SourceSpan) -> (indexText : String) -> StateT TypeCheckerState (Either CheckFailure) Nat
+tupleComponentIndex tupleSpan indexText =
+  if isNonNegativeDecimal indexText
+    then pure (cast indexText)
+    else liftTypeError (DecimalLiteralExpected indexText tupleSpan)
+  where
+    isNonNegativeDecimal : String -> Bool
+    isNonNegativeDecimal text =
+      case unpack text of
+        [] => False
+        ['0'] => True
+        firstDigit :: otherDigits => firstDigit /= '0' && all isDigit (firstDigit :: otherDigits)
+
+||| `t.k` is component `k` of a tuple, behind any number of references. A component past
+||| the tuple's last one is IndexOutOfBounds.
+typeTupleIndexing : (tupleIndexingSpan : SourceSpan) -> (tupleType : TcType) -> (componentIndex : Nat) -> StateT TypeCheckerState (Either CheckFailure) TcType
+typeTupleIndexing tupleIndexingSpan tupleType componentIndex = do
+  resolvedTupleType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences tupleType)
+  case typeBehindAllReferences resolvedTupleType of
+    TcTupleType componentTypes =>
+      case getAt componentIndex (forget componentTypes) of
+        Just componentType => pure componentType
+        Nothing => liftTypeError (IndexOutOfBounds (cast componentIndex) (length componentTypes) tupleIndexingSpan)
+    TcVariable rootId => do
+      (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
+      case rootState of
+        OpenTypeVariable AnyTypeDomain _ => reportCouldNotInferOperandType rootId
+        _ => reportNotIndexable tupleIndexingSpan resolvedTupleType
+    _ => reportNotIndexable tupleIndexingSpan resolvedTupleType
 
 ||| A range index yields an unsized slice, which must be used through a reference. A value
 ||| stored in a local, a tuple, an array or a range, discarded by `;`, produced by a block
@@ -1410,6 +1443,66 @@ checkStageOneInitializerMarker (MkLetInitializerNode (MkAstNode markerInfo marke
     InitializerAutoUncompute => liftTypeError (UnsupportedFeature ":=" markerInfo.span)
 
 --------------------------------------------------------------------------------
+-- Pass B: assignment
+--------------------------------------------------------------------------------
+
+||| Each reference around a resolved type, outermost first: `&&mut [i32]` gives `&&mut [i32]`
+||| and `&mut [i32]`.
+referenceTypesAround : (resolvedType : TcType) -> List TcType
+referenceTypesAround resolvedType =
+  case resolvedType of
+    TcReferenceType _ referencedType => resolvedType :: referenceTypesAround referencedType
+    _ => []
+
+||| The type pass B recorded for an expression it has already typed, resolved.
+recordedResolvedExpressionType : (typedExpression : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
+recordedResolvedExpressionType typedExpression = do
+  checkerState <- get
+  case lookup typedExpression.astInfo.nodeId checkerState.inferenceState.expressionTypes of
+    Just expressionType => liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences expressionType)
+    Nothing => unreachable __FILE__ {function = "recordedResolvedExpressionType"} {reason = "an expression on an assignment target's path was not typed before the path"}
+
+mutual
+  ||| The reference types a write to an element or a component of `placeObject` goes
+  ||| through: every reference around the object, which indexing and tuple indexing read
+  ||| through, then the references the object's own place is reached through.
+  referenceTypesWrittenThroughToReachPartOf : (placeObject : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) (List TcType)
+  referenceTypesWrittenThroughToReachPartOf placeObject = do
+    objectType <- recordedResolvedExpressionType placeObject
+    referenceTypesToReachObject <- referenceTypesWrittenThroughToReachPlace placeObject
+    pure (referenceTypesAround objectType ++ referenceTypesToReachObject)
+
+  ||| The reference types a write to the place an expression names goes through, as in
+  ||| Rust's place expressions: an index or a tuple index reaches its place through its
+  ||| object, and a dereference through the one reference it dereferences. Any other
+  ||| expression, such as a local's name or a call, starts the path, so the references in
+  ||| its own type are not written through: `r = s;` writes `r` itself.
+  referenceTypesWrittenThroughToReachPlace : (placeExpression : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) (List TcType)
+  referenceTypesWrittenThroughToReachPlace (MkAstNode _ _ placeNode) =
+    case placeNode of
+      ExprIndex indexedObject _ => referenceTypesWrittenThroughToReachPartOf indexedObject
+      ExprTupleIndex tupleObject _ => referenceTypesWrittenThroughToReachPartOf tupleObject
+      ExprUnary (MkAstNode _ _ UnaryDereference) dereferencedReference => do
+        referenceType <- recordedResolvedExpressionType dereferencedReference
+        referenceTypesToReachReference <- referenceTypesWrittenThroughToReachPlace dereferencedReference
+        pure (referenceType :: referenceTypesToReachReference)
+      _ => pure []
+
+||| The reference types a write to an assignment target goes through, once the target and
+||| the assigned value are typed.
+referenceTypesWrittenThroughToReachAssignmentTarget : AssignmentTargetNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) (List TcType)
+referenceTypesWrittenThroughToReachAssignmentTarget targetNode =
+  case targetNode of
+    AssignTargetName _ => pure []
+    AssignTargetIndex indexedObject _ => referenceTypesWrittenThroughToReachPartOf indexedObject
+    AssignTargetTupleIndex tupleObject _ => referenceTypesWrittenThroughToReachPartOf tupleObject
+    AssignTargetField _ _ => unreachable __FILE__ {function = "referenceTypesWrittenThroughToReachAssignmentTarget"} {reason = "typing a field target never succeeds"}
+    AssignTargetDereference dereferencedReference => do
+      referenceType <- recordedResolvedExpressionType dereferencedReference
+      referenceTypesToReachReference <- referenceTypesWrittenThroughToReachPlace dereferencedReference
+      pure (referenceType :: referenceTypesToReachReference)
+
+--------------------------------------------------------------------------------
 -- Pass B: expressions and statements
 --------------------------------------------------------------------------------
 
@@ -1501,29 +1594,9 @@ mutual
       ExprMethodCall receiver name arguments => ?inferExpressionMethodCallHole
       ExprField object name => ?inferExpressionFieldHole
       ExprTupleIndex tuple indexText => do
-        let isNonNegativeDecimal : String -> Bool
-            isNonNegativeDecimal text =
-              case unpack text of
-                [] => False
-                ['0'] => True
-                firstDigit :: otherDigits => firstDigit /= '0' && all isDigit (firstDigit :: otherDigits)
-        if not (isNonNegativeDecimal indexText)
-         then liftTypeError (DecimalLiteralExpected indexText tuple.astInfo.span)
-         else do
-           let index = cast {to = Nat} indexText
-           tupleType <- inferNestedExpression tuple
-           resolvedTupleType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences tupleType)
-           case typeBehindAllReferences resolvedTupleType of
-             TcTupleType componentTypes =>
-               case getAt index (forget componentTypes) of
-                 Just componentType => pure componentType
-                 Nothing => liftTypeError (IndexOutOfBounds (cast index) (length componentTypes) expressionInfo.span)
-             TcVariable rootId => do
-               (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
-               case rootState of
-                 OpenTypeVariable AnyTypeDomain _ => reportCouldNotInferOperandType rootId
-                 _ => reportNotIndexable expressionInfo.span resolvedTupleType
-             _ => reportNotIndexable expressionInfo.span resolvedTupleType
+        componentIndex <- tupleComponentIndex tuple.astInfo.span indexText
+        tupleType <- inferNestedExpression tuple
+        typeTupleIndexing expressionInfo.span tupleType componentIndex
       ExprIndex indexedObject index => do
         indexedType <- inferNestedExpression indexedObject
         indexType <- inferNestedExpression index
@@ -1560,14 +1633,14 @@ mutual
         when (binaryOperator `elem` [BinaryLogicalAnd, BinaryLogicalOr]) $
           setCurrentPathDiverges pathDivergedAfterLeftOperand
         case binaryOperator of
-          BinaryAdd => typeArithmeticOperation binaryOperator expressionInfo.span leftType rightType
-          BinarySubtract => typeArithmeticOperation binaryOperator expressionInfo.span leftType rightType
-          BinaryMultiply => typeArithmeticOperation binaryOperator expressionInfo.span leftType rightType
-          BinaryDivide => typeArithmeticOperation binaryOperator expressionInfo.span leftType rightType
-          BinaryRemainder => typeArithmeticOperation binaryOperator expressionInfo.span leftType rightType
-          BinaryBitAnd => typeBitwiseOperation binaryOperator expressionInfo.span leftType rightType
-          BinaryBitOr => typeBitwiseOperation binaryOperator expressionInfo.span leftType rightType
-          BinaryBitXor => typeBitwiseOperation binaryOperator expressionInfo.span leftType rightType
+          BinaryAdd => typeArithmeticOperation (show binaryOperator) binaryOperator expressionInfo.span leftType rightType
+          BinarySubtract => typeArithmeticOperation (show binaryOperator) binaryOperator expressionInfo.span leftType rightType
+          BinaryMultiply => typeArithmeticOperation (show binaryOperator) binaryOperator expressionInfo.span leftType rightType
+          BinaryDivide => typeArithmeticOperation (show binaryOperator) binaryOperator expressionInfo.span leftType rightType
+          BinaryRemainder => typeArithmeticOperation (show binaryOperator) binaryOperator expressionInfo.span leftType rightType
+          BinaryBitAnd => typeBitwiseOperation (show binaryOperator) binaryOperator expressionInfo.span leftType rightType
+          BinaryBitOr => typeBitwiseOperation (show binaryOperator) binaryOperator expressionInfo.span leftType rightType
+          BinaryBitXor => typeBitwiseOperation (show binaryOperator) binaryOperator expressionInfo.span leftType rightType
           BinaryLogicalAnd => typeLogicalOperation binaryOperator expressionInfo.span leftType rightType
           BinaryLogicalOr => typeLogicalOperation binaryOperator expressionInfo.span leftType rightType
           BinaryEqual => typeComparisonOperation binaryOperator expressionInfo.span leftType rightType
@@ -1576,8 +1649,8 @@ mutual
           BinaryGreaterEqual => typeComparisonOperation binaryOperator expressionInfo.span leftType rightType
           BinaryLess => typeComparisonOperation binaryOperator expressionInfo.span leftType rightType
           BinaryLessEqual => typeComparisonOperation binaryOperator expressionInfo.span leftType rightType
-          BinaryShiftLeft => typeShiftOperation binaryOperator expressionInfo.span leftType rightType
-          BinaryShiftRight => typeShiftOperation binaryOperator expressionInfo.span leftType rightType
+          BinaryShiftLeft => typeShiftOperation (show binaryOperator) binaryOperator expressionInfo.span leftType rightType
+          BinaryShiftRight => typeShiftOperation (show binaryOperator) binaryOperator expressionInfo.span leftType rightType
       -- As in Rust, both endpoints have one type, the range's element type: the end is
       -- checked against the start's type. Endpoints may have any type; `for` and
       -- indexing constrain it where the range is used. The parser rejects `a..=` and
@@ -2068,11 +2141,95 @@ mutual
     recordLetPatternType letPattern bindingType
     liftInferenceOperationIntoTypeChecker (moveOpenAnyTypeDomainVariableSpansToLetPattern letPattern.astInfo.span bindingType)
 
+  ||| The type of the place an assignment target names. Each of the target's components is
+  ||| typed once, so an indexed target is never duplicated.
+  typeAssignmentTargetPlace : (targetSpan : SourceSpan) -> AssignmentTargetNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) TcType
+  typeAssignmentTargetPlace targetSpan targetNode =
+    case targetNode of
+      AssignTargetName (MkAstNode _ _ resolvedName) => inferNameType targetSpan resolvedName.nameNodeSymbolId
+      AssignTargetIndex indexedObject index => do
+        indexedType <- inferExpression indexedObject
+        indexType <- inferExpression index
+        typeIndexing targetSpan indexedType index indexType
+      AssignTargetTupleIndex tupleObject indexText => do
+        componentIndex <- tupleComponentIndex tupleObject.astInfo.span indexText
+        tupleType <- inferExpression tupleObject
+        typeTupleIndexing targetSpan tupleType componentIndex
+      AssignTargetField targetObject fieldName => ?checkAssignmentFieldTargetHole
+      AssignTargetDereference targetReference => ?checkAssignmentDereferenceTargetHole
+
+  ||| `target = value` checks the value against the place's type, so the value may be
+  ||| coerced; as in Rust, the place may not be an unsized slice, since the value is stored
+  ||| in it. `target op= value` reads and writes one place: the operator's rule applies to
+  ||| the place's type and the value, which may be a shared reference to a primitive. The
+  ||| rule's result is never a reference, so a place that is a shared reference to a
+  ||| primitive cannot take it: `r += 1` with `r: &i32` is InvalidBinaryOperands on `&i32`.
+  ||| The value runs before the target, as in Rust, so it is reached from the path before
+  ||| the assignment. The target is typed first so that the value can be checked against
+  ||| the place's type, and a break in it still counts as reached when the value diverges:
+  ||| both break values join, as every break value does in Rust. A write through a shared
+  ||| reference whose referent holds no owned qubit is then AssignmentThroughSharedReference
+  ||| at the target; a reference whose referent holds an owned qubit is exclusive, not
+  ||| shared. Whether the place is initialized, mutable or holds an unconsumed qubit is pass
+  ||| C's check.
+  checkAssignmentStatement : (statementSpan : SourceSpan) -> AssignmentNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) ()
+  checkAssignmentStatement statementSpan (MkAssignmentNode (MkAstNode targetInfo _ targetNode) (MkAstNode _ _ assignmentOperator) assignmentValue) = do
+    checkerStateBeforeAssignment <- get
+    let pathDivergedBeforeAssignment = checkerStateBeforeAssignment.inferenceState.currentPathDiverges
+    placeType <- typeAssignmentTargetPlace targetInfo.span targetNode
+    checkerStateAfterTarget <- get
+    let pathDivergedAfterTarget = checkerStateAfterTarget.inferenceState.currentPathDiverges
+    setCurrentPathDiverges pathDivergedBeforeAssignment
+    case assignmentOperator of
+      AssignValue => do
+        checkValueTypeHoldsNoSliceByValue targetInfo.span placeType
+        checkExpression placeType assignmentValue
+      AssignAdd => checkCompoundAssignment typeArithmeticOperation BinaryAdd placeType
+      AssignSubtract => checkCompoundAssignment typeArithmeticOperation BinarySubtract placeType
+      AssignMultiply => checkCompoundAssignment typeArithmeticOperation BinaryMultiply placeType
+      AssignDivide => checkCompoundAssignment typeArithmeticOperation BinaryDivide placeType
+      AssignRemainder => checkCompoundAssignment typeArithmeticOperation BinaryRemainder placeType
+      AssignBitAnd => checkCompoundAssignment typeBitwiseOperation BinaryBitAnd placeType
+      AssignBitOr => checkCompoundAssignment typeBitwiseOperation BinaryBitOr placeType
+      AssignBitXor => checkCompoundAssignment typeBitwiseOperation BinaryBitXor placeType
+      AssignShiftLeft => checkCompoundAssignment typeShiftOperation BinaryShiftLeft placeType
+      AssignShiftRight => checkCompoundAssignment typeShiftOperation BinaryShiftRight placeType
+    checkerStateAfterValue <- get
+    setCurrentPathDiverges (pathDivergedAfterTarget || checkerStateAfterValue.inferenceState.currentPathDiverges)
+    referenceTypesWrittenThrough <- referenceTypesWrittenThroughToReachAssignmentTarget targetNode
+    let isSharedReferenceWhoseReferentHoldsNoOwnedQbit : TcType -> Bool
+        isSharedReferenceWhoseReferentHoldsNoOwnedQbit referenceType =
+          case referenceType of
+            TcReferenceType SharedBorrow referencedType => not (resolvedTypeHoldsOwnedQbit referencedType)
+            _ => False
+    when (any isSharedReferenceWhoseReferentHoldsNoOwnedQbit referenceTypesWrittenThrough) $
+      liftTypeError (AssignmentThroughSharedReference targetInfo.span)
+    where
+      -- The operand checks come first, so an open variable is reported at its binding, as
+      -- the rule would report it. The rule's result is the place's own type unless the
+      -- rule reads through the place, so rejecting such a place is enough for it to fit.
+      checkCompoundAssignment :
+           (operatorRule : String -> BinaryOperator -> SourceSpan -> TcType -> TcType -> StateT TypeCheckerState (Either CheckFailure) TcType)
+        -> BinaryOperator
+        -> (placeType : TcType)
+        -> StateT TypeCheckerState (Either CheckFailure) ()
+      checkCompoundAssignment operatorRule binaryOperator placeType = do
+        valueType <- inferExpression assignmentValue
+        checkOperandTypeCanBeInferred placeType
+        checkOperandTypeCanBeInferred valueType
+        resolvedPlaceType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences placeType)
+        case resolvedPlaceType of
+          TcReferenceType SharedBorrow referencedType =>
+            when (isJust (primitiveReadThroughReference referencedType)) $
+              reportInvalidBinaryOperands (show assignmentOperator) statementSpan placeType valueType
+          _ => pure ()
+        ignore (operatorRule (show assignmentOperator) binaryOperator statementSpan placeType valueType)
+
   checkStatement : Statement ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) ()
   checkStatement (MkAstNode statementAstInfo (MkProvenanceMetadata provenance) statementNode) = do
     case statementNode of
       StatementLet letBinding => checkLetStatement letBinding
-      StatementAssignment (MkAssignmentNode assignmentTarget assignmentOperator assignmentValue) => ?checkStatementAssignmentHole
+      StatementAssignment assignment => checkAssignmentStatement statementAstInfo.span assignment
       -- A value discarded by `;` is still held by value until it is dropped, so it may not be
       -- an unsized slice: `a[1..3];` is rejected.
       StatementSemiExpression statementExpression => do
@@ -2148,11 +2305,11 @@ writeBackInferenceResults = do
         UnaryBorrow MutableBorrow => checkMutablyBorrowedTypeHoldsNoOwnedQbit operationSpan operandType
         UnaryBorrow SharedBorrow => unreachable __FILE__ {function = "writeBackInferenceResults"} {reason = "a shared borrow is never a deferred type rule check"}
         UnaryDereference => ignore (typeDereference operationSpan operandType)
-    checkDeferredTypeRuleCheck (DeferredBinaryOperatorCheck operationSpan binaryOperator leftType rightType) =
+    checkDeferredTypeRuleCheck (DeferredBinaryOperatorCheck operationSpan writtenOperator binaryOperator leftType rightType) =
       if binaryOperator `elem` [BinaryAdd, BinarySubtract, BinaryMultiply, BinaryDivide, BinaryRemainder]
-        then ignore (typeArithmeticOperation binaryOperator operationSpan leftType rightType)
+        then ignore (typeArithmeticOperation writtenOperator binaryOperator operationSpan leftType rightType)
         else if binaryOperator `elem` [BinaryShiftLeft, BinaryShiftRight]
-          then ignore (typeShiftOperation binaryOperator operationSpan leftType rightType)
+          then ignore (typeShiftOperation writtenOperator binaryOperator operationSpan leftType rightType)
           else unreachable __FILE__ {function = "writeBackInferenceResults"} {reason = "only arithmetic operators and shifts record a deferred binary operator check"}
     checkDeferredTypeRuleCheck (DeferredCastCheck castSpan sourceType targetLeafType) =
       ignore (typeCast castSpan sourceType targetLeafType)

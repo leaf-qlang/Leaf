@@ -50,9 +50,8 @@ functionSignatureTests = Test.do
   test "a parameter may be a qubit reference or a qubit slice" $
     signaturesAndBodiesOutcome "fn f(q: &qbit, qs: &[qbit]) {}" `shouldBe` accepted
 
-  -- Waits for step 8 (assignment).
-  -- test "a mut parameter has its declared type" $
-  --   signaturesAndBodiesOutcome "fn f(mut x: i32) -> i32 { x += 1; x }" `shouldBe` accepted
+  test "a mut parameter has its declared type" $
+    signaturesAndBodiesOutcome "fn f(mut x: i32) -> i32 { x += 1; x }" `shouldBe` accepted
 
   -- Waits for step 9 (calls).
   -- test "a function-typed parameter records its effect, parameters and result" $

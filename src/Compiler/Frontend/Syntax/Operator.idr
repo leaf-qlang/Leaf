@@ -15,7 +15,7 @@ import Language.Reflection
 -- wrappers here. If a diagnostic needs to point at the operator itself
 -- ("cannot apply `+` to operands of type `qbit`"), the owning expression
 -- node should carry the operator's SourceSpan alongside the operator value --
--- that decision belongs to Expr.idr / Stmt.idr, not here.
+-- that decision belongs to AST.idr, not here.
 --
 -- Each enum comes with a `show...Leaf` function giving the exact source
 -- spelling, following the Token.idr convention, so diagnostics can quote the
@@ -81,7 +81,7 @@ implementation Show UnaryOperator where
 --                               optional (a.., ..5, ..), which no ordinary
 --                               binary node can express
 --   * `as` casts             -- right operand is a TYPE, not an expression;
---                               Expr.idr gives casts their own node
+--                               AST.idr gives casts their own node
 --   * `.tensor(...)` etc.    -- method-call syntax, not an operator
 --
 -- Note `+`, `-`, `*` also build qstate expressions
@@ -169,11 +169,12 @@ binaryOperatorPrecedence binaryOperator =
 -- Assignment operators
 --------------------------------------------------------------------------------
 -- Operators of assignment STATEMENTS (x = 5; x += 1; x <<= 1; ...), used
--- together with an assignment-target node in Stmt.idr.
+-- together with an assignment-target node in AST.idr.
 --
--- Compound assignments are preserved as themselves in the surface AST; the
--- rewrite of `x += e` into `x = x + e` is canonical-phase desugaring
--- (CompoundAssignmentDesugar in Common.idr), not a parsing step.
+-- Compound assignments keep their operator through the whole frontend:
+-- desugaring does not rewrite `x += e` into `x = x + e`, since copying the
+-- target would evaluate it twice (`xs[i()] += 1`). They are expanded only
+-- when lowering to the core IR, once types and places are known.
 --------------------------------------------------------------------------------
 
 public export
@@ -225,7 +226,7 @@ implementation Show AssignmentOperator where
 -- bindings, never in assignment statements (there is no `x := e;`), and it
 -- changes the binding's semantics rather than performing a different
 -- operation. Keeping it in a separate two-value enum lets the Let node in
--- Stmt.idr require exactly one of these two markers, and makes `x := 5;`
+-- AST.idr require exactly one of these two markers, and makes `x := 5;`
 -- unrepresentable as an assignment statement by construction.
 --------------------------------------------------------------------------------
 
@@ -252,7 +253,7 @@ implementation Show LetBindingOperator where
 --------------------------------------------------------------------------------
 -- Distinguishes only inclusive vs. exclusive. The optionality of the
 -- endpoints (a..b, a.., ..b, ..=b, ..) is represented on the range
--- EXPRESSION node in Expr.idr as `Maybe` start / `Maybe` end -- the operator
+-- EXPRESSION node in AST.idr as `Maybe` start / `Maybe` end -- the operator
 -- itself is the same `..` in `1..6` and in a bare `..`.
 --
 -- (`..= ` with no end, i.e. `a..=`, is not valid source; that is a parser

@@ -384,11 +384,10 @@ letBindingTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let x; }"
       `shouldBe` rejectedWith (CannotInferType (spanAt 1 14))
 
-  -- Waits for step 8 (assignment).
-  -- test "a let without a type or an initializer is typed by a later assignment" $
-  --   bimap show (localBindingTypes "x")
-  --     (signaturesAndBodiesTables "fn f() { let x; x = 5u8; }")
-  --     `shouldBe` Right [u8]
+  test "a let without a type or an initializer is typed by a later assignment" $
+    bimap show (localBindingTypes "x")
+      (signaturesAndBodiesTables "fn f() { let x; x = 5u8; }")
+      `shouldBe` Right [u8]
 
 -- Type comparisons: function effects and capabilities, borrow kinds, and branch joins
 typeComparisonTests : List TestResult
@@ -698,6 +697,18 @@ compoundAssignmentTests = Test.do
   test "a compound assignment through a shared slice is rejected" $
     signaturesAndBodiesOutcome "fn f(xs: &[i32]) { xs[0] += 1; }"
       `shouldBe` rejectedWith (AssignmentThroughSharedReference (spanAt 1 20))
+
+  test "a compound assignment result must fit its place, which is not read through" $
+    signaturesAndBodiesOutcome "fn f(a: &i32) { let mut r = a; r += 1; }"
+      `shouldBe` rejectedWith (InvalidBinaryOperands "+=" (ref i32) i32 (spanAt 1 32))
+
+  test "a compound assignment reports a place it would read through as written" $
+    signaturesAndBodiesOutcome "fn f(a: &i32) { let mut r = a; r += 1u8; }"
+      `shouldBe` rejectedWith (InvalidBinaryOperands "+=" (ref i32) u8 (spanAt 1 32))
+
+  test "a deferred compound assignment check reports the compound operator" $
+    signaturesAndBodiesOutcome "fn f() { let mut x = 0; x += 1; let b: bit = x; }"
+      `shouldBe` rejectedWith (InvalidBinaryOperands "+=" bit bit (spanAt 1 25))
 
 -- Casts
 castTests : List TestResult
@@ -1039,10 +1050,9 @@ arrayTests = Test.do
   test "an array index has type usize" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 3], i: usize) -> i32 { a[i] }" `shouldBe` accepted
 
-  -- Waits for step 8 (compound assignment).
-  -- test "an index position fixes a loop variable to usize" $
-  --   signaturesAndBodiesOutcome "fn f(a: [i32; 4]) -> i32 { let mut s = 0; for i in 0..4 { s += a[i]; } s }"
-  --     `shouldBe` accepted
+  test "an index position fixes a loop variable to usize" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 4]) -> i32 { let mut s = 0; for i in 0..4 { s += a[i]; } s }"
+      `shouldBe` accepted
 
   test "an index must be usize" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 3], i: i32) -> i32 { a[i] }"
@@ -1078,9 +1088,8 @@ arrayTests = Test.do
   test "nested arrays can be indexed and sliced" $
     signaturesAndBodiesOutcome "fn f(a: [[i32; 2]; 3]) -> i32 { a[2][1] + a[1..][0][0] }" `shouldBe` accepted
 
-  -- Waits for step 8 (assignment).
-  -- test "an element can be written through a mutable array reference" $
-  --   signaturesAndBodiesOutcome "fn f(a: &mut [i32; 3]) { a[0] = 1; }" `shouldBe` accepted
+  test "an element can be written through a mutable array reference" $
+    signaturesAndBodiesOutcome "fn f(a: &mut [i32; 3]) { a[0] = 1; }" `shouldBe` accepted
 
   test "an unsuffixed length literal is inferred as usize" $
     signaturesAndBodiesOutcome "fn f() { let a: [bool; 3000000000]; }" `shouldBe` accepted
@@ -1103,15 +1112,17 @@ sliceTests = Test.do
     signaturesAndBodiesOutcome "fn f(s: &[i32]) -> i32 { let x = s[0]; let mid: &[i32] = &s[1..3]; x + mid[0] }"
       `shouldBe` accepted
 
-  -- Waits for step 8 (references and assignment).
-  -- test "a mutable slice of a mutable array can be written" $
-  --   signaturesAndBodiesOutcome "fn f() { let mut m: [i32; 5] = [10, 20, 30, 40, 50]; let w: &mut [i32] = &mut m[1..4]; w[0] = 99; }"
-  --     `shouldBe` accepted
+  test "a mutable slice of a mutable array can be written" $
+    signaturesAndBodiesOutcome "fn f() { let mut m: [i32; 5] = [10, 20, 30, 40, 50]; let w: &mut [i32] = &mut m[1..4]; w[0] = 99; }"
+      `shouldBe` accepted
 
-  -- Waits for step 8 (references and assignment).
-  -- test "a write through a shared slice is rejected" $
-  --   signaturesAndBodiesOutcome "fn f() { let mut m: [i32; 5] = [10, 20, 30, 40, 50]; let r: &[i32] = &m[..]; r[0] = 0; }"
-  --     `shouldBe` rejectedWith (AssignmentThroughSharedReference (spanAt 1 78))
+  test "a write through a shared slice is rejected" $
+    signaturesAndBodiesOutcome "fn f() { let mut m: [i32; 5] = [10, 20, 30, 40, 50]; let r: &[i32] = &m[..]; r[0] = 0; }"
+      `shouldBe` rejectedWith (AssignmentThroughSharedReference (spanAt 1 78))
+
+  test "an unsized slice place cannot be assigned" $
+    signaturesAndBodiesOutcome "fn f(a: &mut [i32], s: &[i32]) { a[0..2] = *s; }"
+      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 34))
 
   test "a range index must be used through a reference" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 5]) { let s = a[1..3]; }"
@@ -1289,6 +1300,21 @@ referenceTests = Test.do
 
   test "a mutable borrow is accepted when an inferred element type becomes classical" $
     signaturesAndBodiesOutcome "fn f() { let mut e = []; let r = &mut e; let b: [i32; 0] = e; }" `shouldBe` accepted
+
+  test "a write reached through a tuple component of a shared reference is rejected" $
+    signaturesAndBodiesOutcome "fn f(p: &([i32; 2], i32)) { p.0[1] = 5; }"
+      `shouldBe` rejectedWith (AssignmentThroughSharedReference (spanAt 1 29))
+
+  test "a write through a dereferenced shared reference is rejected" $
+    signaturesAndBodiesOutcome "fn f(r: & &mut [i32]) { (*r)[0] = 1; }"
+      `shouldBe` rejectedWith (AssignmentThroughSharedReference (spanAt 1 25))
+
+  test "a slot of a shared slice of qubit references cannot be replaced" $
+    signaturesAndBodiesOutcome "fn f(a: &[&qbit], q: &qbit) { a[0] = q; }"
+      `shouldBe` rejectedWith (AssignmentThroughSharedReference (spanAt 1 31))
+
+  test "a slot of a mutable slice of qubit references can be replaced" $
+    signaturesAndBodiesOutcome "fn f(a: &mut [&qbit], q: &qbit) { a[0] = q; }" `shouldBe` accepted
 
   -- Waits for step 9 (calls).
   -- test "a mutable reference is accepted where a shared one is expected" $
@@ -1536,10 +1562,9 @@ conditionalTests = Test.do
 -- Loops
 loopTests : List TestResult
 loopTests = Test.do
-  -- Waits for step 8 (assignment).
-  -- test "a while condition may be a bool or a bit" $
-  --   signaturesAndBodiesOutcome "fn f(b: bit) { let mut count = 0; while count <= 5 { count += 1; } while b { } }"
-  --     `shouldBe` accepted
+  test "a while condition may be a bool or a bit" $
+    signaturesAndBodiesOutcome "fn f(b: bit) { let mut count = 0; while count <= 5 { count += 1; } while b { } }"
+      `shouldBe` accepted
 
   test "while conditions may be bools and bits" $
     signaturesAndBodiesOutcome "fn f(b: bit, c: bool) { while c { } while b { } }" `shouldBe` accepted
@@ -1555,10 +1580,9 @@ loopTests = Test.do
     signaturesAndBodiesOutcome "fn f(c: bool) { while c { 5 } }"
       `shouldBe` rejectedWith (TypeMismatch unit i32 (spanAt 1 27))
 
-  -- Waits for step 8 (assignment).
-  -- test "a loop has the type of its break values" $
-  --   signaturesAndBodiesOutcome "fn f() -> i32 { let mut count = 0; let result = loop { if count == 3 { break count; } count += 1; }; result }"
-  --     `shouldBe` accepted
+  test "a loop has the type of its break values" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let mut count = 0; let result = loop { if count == 3 { break count; } count += 1; }; result }"
+      `shouldBe` accepted
 
   test "a loop has the type of its reachable break value" $
     signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { let result = loop { if c { break 3; } }; result }" `shouldBe` accepted
@@ -1616,33 +1640,29 @@ loopTests = Test.do
 -- for loops (spec §32)
 forLoopTests : List TestResult
 forLoopTests = Test.do
-  -- Waits for step 8 (assignment).
-  -- test "a for loop over a range binds integers" $
-  --   signaturesAndBodiesOutcome "fn f() -> u32 { let mut s: u32 = 0; for i in 1..6 { s += i; } s }" `shouldBe` accepted
+  test "a for loop over a range binds integers" $
+    signaturesAndBodiesOutcome "fn f() -> u32 { let mut s: u32 = 0; for i in 1..6 { s += i; } s }" `shouldBe` accepted
 
   -- Waits for step 11 (rev).
   -- test "a for loop over a reversed range binds integers" $
   --   signaturesAndBodiesOutcome "fn f() -> u32 { let mut s: u32 = 0; for i in rev(1..6) { s += i; } s }"
   --     `shouldBe` accepted
 
-  -- Waits for step 8 (assignment).
-  -- test "a for loop over an owned array binds its elements" $
-  --   signaturesAndBodiesOutcome "fn f() -> i32 { let a = [1, 2, 3]; let mut s = 0; for x in a { s += x; } s }"
-  --     `shouldBe` accepted
+  test "a for loop over an owned array binds its elements" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let a = [1, 2, 3]; let mut s = 0; for x in a { s += x; } s }"
+      `shouldBe` accepted
 
-  -- Waits for step 8 (references).
-  -- test "a for loop over a borrowed array binds element references" $
-  --   signaturesAndBodiesOutcome "fn f() -> i32 { let a = [1, 2, 3]; let mut s = 0; for x in &a { s += x; } s }"
-  --     `shouldBe` accepted
+  test "a for loop over a borrowed array binds element references" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let a = [1, 2, 3]; let mut s = 0; for x in &a { s += x; } s }"
+      `shouldBe` accepted
 
   -- Waits for step 11 (qalloc).
   -- test "a for loop over borrowed qubits binds qubit references" $
   --   signaturesAndBodiesOutcome "fn f() { let qs = qalloc(4); for q in &qs { H(q); } discard(qs); }" `shouldBe` accepted
 
-  -- Waits for step 8 (assignment).
-  -- test "a constant loop bound written in parentheses before a block" $
-  --   signaturesAndBodiesOutcome "const N: u32 = 3; fn f() -> u32 { let mut s: u32 = 0; for i in 0..(N) { s += i; } s }"
-  --     `shouldBe` accepted
+  test "a constant loop bound written in parentheses before a block" $
+    signaturesAndBodiesOutcome "const N: u32 = 3; fn f() -> u32 { let mut s: u32 = 0; for i in 0..(N) { s += i; } s }"
+      `shouldBe` accepted
 
   test "a for binder over a range takes the range's element type" $
     bimap show (\typeTables => (localBindingTypes "i" typeTables, localBindingTypes "j" typeTables))
@@ -1723,10 +1743,9 @@ forLoopTests = Test.do
   test "an open-ended range can drive a for loop" $
     signaturesAndBodiesOutcome "fn f() { let r = 0..; for i in r { if i == 3 { break; } } }" `shouldBe` accepted
 
-  -- Waits for step 8 (references).
-  -- test "a for loop over a slice reference binds element references" $
-  --   signaturesAndBodiesOutcome "fn f(xs: &[i32]) -> i32 { let mut s = 0; for x in xs { s += x; } s }"
-  --     `shouldBe` accepted
+  test "a for loop over a slice reference binds element references" $
+    signaturesAndBodiesOutcome "fn f(xs: &[i32]) -> i32 { let mut s = 0; for x in xs { s += x; } s }"
+      `shouldBe` accepted
 
   test "a for loop over a mutable array reference binds mutable element references" $
     signaturesAndBodiesOutcome "fn f() { let mut a = [1, 2]; for x in &mut a { let r: &mut i32 = x; } }"
@@ -2437,6 +2456,10 @@ coercionBoundaryTests = Test.do
     signaturesAndBodiesOutcome "fn f(xs: &[i32; 3]) -> &[i32] { xs }"
       `shouldBe` accepted
 
+  test "an assigned array reference coerces to a slice reference" $
+    signaturesAndBodiesOutcome "fn f(a: &[i32; 2], s: &[i32]) { let mut t = s; t = a; }"
+      `shouldBe` accepted
+
   -- Waits for step 9 (calls).
   -- test "a mutable array reference can reborrow as a shared slice argument" $
   --   signaturesAndBodiesOutcome "fn first(xs: &[i32]) -> i32 { xs[0] } fn f() -> i32 { let mut xs = [1, 2]; first(&mut xs) }"
@@ -2617,10 +2640,9 @@ effectOrderTests = Test.do
 -- frontend fixture failures still propagate from signaturesAndBodiesOutcome.
 inferenceOccursCheckTests : List TestResult
 inferenceOccursCheckTests = Test.do
-  -- Waits for step 8 (assignment).
-  -- test "an inferred array element type cannot contain itself" $
-  --   rejected (signaturesAndBodiesOutcome "fn f() { let mut x = []; x = [x; 0]; }")
-  --     `shouldBe` True
+  test "an inferred array element type cannot contain itself" $
+    rejected (signaturesAndBodiesOutcome "fn f() { let mut x = []; x = [x; 0]; }")
+      `shouldBe` True
 
   -- `e[i]` has e's open element type, and `e` has the type [that element; 0], so the
   -- element type would contain itself. The occurs check reports it where the two
@@ -2693,6 +2715,14 @@ unreachableBreakTests = Test.do
 
   test "a break in a block after continue does not determine an expected loop result" $
     signaturesAndBodiesOutcome "fn f() -> i32 { loop { continue; let x: () = { break false; }; } }" `shouldBe` accepted
+
+  test "an assigned value runs before its target, so its break is reached" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let mut a = [0]; loop { a[return 0] = break true; } }"
+      `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 61))
+
+  test "a compound assigned value runs before its target, so its break is reached" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let mut a = [0]; loop { a[return 0] += { break true; 0 }; } }"
+      `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 64))
 
 -- Indexing uses a range value, not only the range expression's syntax, and
 -- an exclusive slice endpoint may equal the array length (spec §9).
@@ -2838,6 +2868,7 @@ runBodyCheckTests =
     , blockTests
     , quantumUsageTests
     , operatorTests
+    , compoundAssignmentTests
     , castTests
     , conditionalTests
     , loopTests
@@ -2856,7 +2887,6 @@ runBodyCheckTests =
     , dereferenceTests
     , coercionBoundaryTests
     -- The groups below wait for steps 6 to 11; restore them as those steps land.
-    -- , compoundAssignmentTests
     -- , memberTests
     -- , callTests
     -- , functionValueTests

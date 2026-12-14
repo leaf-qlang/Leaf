@@ -39,13 +39,13 @@ data LoopContext
 
 public export
 data DeferredTypeRuleCheck
-  = DeferredUnaryOperatorCheck SourceSpan UnaryOperator TcType           -- operation span, operator, operand type
-  | DeferredBinaryOperatorCheck SourceSpan BinaryOperator TcType TcType  -- operation span, operator, left and right operand types
-  | DeferredCastCheck SourceSpan TcType LeafType                         -- cast span, source type, target type
-  | DeferredConditionCheck String SourceSpan NodeId TcType               -- construct name (if, while), condition span, condition node, condition type
-  | DeferredRepeatedElementCheck SourceSpan Nat TcType                   -- element span, repeat count, element type
-  | DeferredForRangeCheck SourceSpan TcType TcType                       -- iterable span, range type, range element type
-  | DeferredUnsizedValueCheck SourceSpan TcType                          -- value span, type of a value that holds a slice whose element type is still open
+  = DeferredUnaryOperatorCheck SourceSpan UnaryOperator TcType                  -- operation span, operator, operand type
+  | DeferredBinaryOperatorCheck SourceSpan String BinaryOperator TcType TcType  -- operation span, operator as written (`+` or `+=`), operator, left and right operand types
+  | DeferredCastCheck SourceSpan TcType LeafType                                -- cast span, source type, target type
+  | DeferredConditionCheck String SourceSpan NodeId TcType                      -- construct name (if, while), condition span, condition node, condition type
+  | DeferredRepeatedElementCheck SourceSpan Nat TcType                          -- element span, repeat count, element type
+  | DeferredForRangeCheck SourceSpan TcType TcType                              -- iterable span, range type, range element type
+  | DeferredUnsizedValueCheck SourceSpan TcType                                 -- value span, type of a value that holds a slice whose element type is still open
 
 public export
 record InferenceState where                                          -- per function or const initializer, emptied by writeback
