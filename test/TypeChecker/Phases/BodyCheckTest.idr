@@ -1519,10 +1519,15 @@ conditionalTests = Test.do
     signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { let x: bool = { if c { return 1; }; }; 3 }"
       `shouldBe` rejectedWith (TypeMismatch bool unit (spanAt 1 38))
 
-  -- Waits for step 8 (coercions).
-  -- test "an expected slice type reaches both branches" $
-  --   signaturesAndBodiesOutcome "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let r: &[i32] = if c { a } else { s }; }"
-  --     `shouldBe` accepted
+  test "an expected slice type reaches both branches" $
+    signaturesAndBodiesOutcome "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let r: &[i32] = if c { a } else { s }; }"
+      `shouldBe` accepted
+
+  test "branches join when the expected type has an open part, with the classical branch first" $
+    signaturesAndBodiesOutcome "fn f(c: bool, a: classical fn(), b: fn()) { let r = []..(if c { [a; 0] } else { [b; 0] }); }" `shouldBe` accepted
+
+  test "branches join when the expected type has an open part, with the general branch first" $
+    signaturesAndBodiesOutcome "fn f(c: bool, a: classical fn(), b: fn()) { let r = []..(if c { [b; 0] } else { [a; 0] }); }" `shouldBe` accepted
 
 -- Loops
 loopTests : List TestResult
@@ -1554,10 +1559,12 @@ loopTests = Test.do
   test "a loop has the type of its reachable break value" $
     signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { let result = loop { if c { break 3; } }; result }" `shouldBe` accepted
 
-  -- Waits for step 8 (expected types reach breaks).
-  -- test "a bare break contributes unit to its loop's type" $
-  --   signaturesAndBodiesOutcome "fn f() -> i32 { loop { break; } }"
-  --     `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 24))
+  test "a bare break contributes unit to its loop's type" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { loop { break; } }"
+      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 24))
+
+  test "an expected slice type reaches a loop's break values" $
+    signaturesAndBodiesOutcome "fn f(c: bool, a: &[i32; 2], s: &[i32]) -> &[i32] { loop { if c { break a; } break s; } }" `shouldBe` accepted
 
   test "a loop with only a bare break has unit type" $
     signaturesAndBodiesOutcome "fn f() { let x = loop { break; }; let y: i32 = x; }"
@@ -1594,6 +1601,13 @@ loopTests = Test.do
   test "a for loop cannot break with a value" $
     signaturesAndBodiesOutcome "fn f() { for i in 0..3 { break 1; } }"
       `shouldBe` rejectedWith (BreakValueInUnitLoop (spanAt 1 26))
+
+  test "break values join when the expected type has an open part" $
+    signaturesAndBodiesOutcome "fn f(c: bool, a: classical fn(), b: fn()) { let r = []..loop { if c { break [a; 0]; } break [b; 0]; }; }" `shouldBe` accepted
+
+  test "an unreachable loop still has its own type" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { return 1; let x: bool = loop { break 5; }; 3 }"
+      `shouldBe` rejectedWith (TypeMismatch bool i32 (spanAt 1 54))
 
 -- for loops (spec §32)
 forLoopTests : List TestResult
@@ -1813,6 +1827,9 @@ blockTests = Test.do
   test "a block has the value of its tail expression" $
     signaturesAndBodiesOutcome "fn f() -> i32 { let x = { let a = 1; let b = 2; a + b }; x }" `shouldBe` accepted
 
+  test "an expected slice type reaches a block's tail" $
+    signaturesAndBodiesOutcome "fn f(a: &[i32; 2]) { let r: &[i32] = { let t = 1; a }; }" `shouldBe` accepted
+
   test "a block without a tail has unit type" $
     signaturesAndBodiesOutcome "fn f() { let unit: () = { let a = 1; }; }" `shouldBe` accepted
 
@@ -1825,7 +1842,7 @@ blockTests = Test.do
 
   test "an unreachable tail still gives the block its type" $
     signaturesAndBodiesOutcome "fn f() -> i32 { let x: bool = { return 1; 2 }; 3 }"
-      `shouldBe` rejectedWith (TypeMismatch bool i32 (spanAt 1 31))
+      `shouldBe` rejectedWith (TypeMismatch bool i32 (spanAt 1 43))
 
   test "a block diverges when a let initializer diverges" $
     signaturesAndBodiesOutcome "fn f() -> i32 { let x: bool = { let y: i32 = return 1; }; 3 }" `shouldBe` accepted
@@ -1835,7 +1852,7 @@ blockTests = Test.do
 
   test "an unreachable block still has its own type" $
     signaturesAndBodiesOutcome "fn f() -> i32 { return 1; let x: bool = { 2 }; 3 }"
-      `shouldBe` rejectedWith (TypeMismatch bool i32 (spanAt 1 41))
+      `shouldBe` rejectedWith (TypeMismatch bool i32 (spanAt 1 43))
 
   test "an unreachable block that does not diverge keeps the enclosing path diverged" $
     signaturesAndBodiesOutcome "fn f() -> i32 { let x: bool = { return 1; { 2 }; }; 4 }" `shouldBe` accepted
@@ -1881,7 +1898,7 @@ blockTests = Test.do
 
   test "a block-like statement without a semicolon must be unit" $
     signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { if c { 1 } else { 2 } 3 }"
-      `shouldBe` rejectedWith (TypeMismatch unit i32 (spanAt 1 24))
+      `shouldBe` rejectedWith (TypeMismatch unit i32 (spanAt 1 31))
 
   test "a unit block-like statement without a semicolon is accepted" $
     signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { if c { } 3 }" `shouldBe` accepted
@@ -1891,7 +1908,7 @@ blockTests = Test.do
 
   test "a block statement without a semicolon must be unit" $
     signaturesAndBodiesOutcome "fn f() -> i32 { { true } 2 }"
-      `shouldBe` rejectedWith (TypeMismatch unit bool (spanAt 1 17))
+      `shouldBe` rejectedWith (TypeMismatch unit bool (spanAt 1 19))
 
   test "a while loop does not diverge even when its body returns" $
     signaturesAndBodiesOutcome "fn f() -> i32 { while true { return 1; }; }"
@@ -2358,7 +2375,7 @@ contextualInferenceTests = Test.do
 
   test "an unreachable tail still gives a diverging block its type" $
     signaturesAndBodiesOutcome "fn f() -> i32 { { return 1; true } }"
-      `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 17))
+      `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 29))
 
   test "nested loops keep their break-value types separate" $
     signaturesAndBodiesOutcome "fn f() -> i32 { loop { let done: bool = loop { break true; }; if done { break 7; } } }"
@@ -2658,6 +2675,15 @@ unreachableBreakTests = Test.do
   test "an unreachable break still checks its operand's operators" $
     signaturesAndBodiesOutcome "fn f() -> i32 { loop { return 1; break true + false; } }"
       `shouldBe` rejectedWith (InvalidBinaryOperands "+" bool bool (spanAt 1 40))
+
+  test "a break whose value never finishes does not determine an expected loop result" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { loop { break (break 1, true); } }" `shouldBe` accepted
+
+  test "a break in a block after continue does not determine the loop result" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let r = loop { continue; { break false; }; }; r }" `shouldBe` accepted
+
+  test "a break in a block after continue does not determine an expected loop result" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { loop { continue; let x: () = { break false; }; } }" `shouldBe` accepted
 
 -- Indexing uses a range value, not only the range expression's syntax, and
 -- an exclusive slice endpoint may equal the array length (spec §9).

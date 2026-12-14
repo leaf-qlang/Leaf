@@ -201,6 +201,14 @@ resolvedTcTypeToDiagnosticLeafType inferenceVariables tcType =
     recur : TcType -> Maybe LeafType
     recur componentType = resolvedTcTypeToDiagnosticLeafType inferenceVariables (assert_smaller tcType componentType)
 
+||| Whether a type, once resolved, holds no open general variable, so that every part of it is known
+||| (an open `{integer}` or `{float}` variable counts as known).
+typeHoldsNoOpenGeneralVariable : TcType -> StateT TypeCheckerState (Either CheckFailure) Bool
+typeHoldsNoOpenGeneralVariable tcType = do
+  resolvedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences tcType)
+  checkerState <- get
+  pure (isJust (resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables resolvedType))
+
 reportTypeMismatch : SourceSpan -> (expected : TcType) -> (actual : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
 reportTypeMismatch sourceSpan expectedType actualType = do
   resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences expectedType)
@@ -1599,15 +1607,20 @@ mutual
       ExprSMatch matchNode => notImplemented __FILE__ {function = "inferExpression"} {feature = "smatch"}
       -- A `loop` has the join of the values of its reachable breaks, `()` for a bare `break`.
       -- With no reachable break it never finishes: it is `!` and the path after it has
-      -- diverged. Its body must be `()` or `!`, as in Rust.
+      -- diverged. Its body must be `()` or `!`, as in Rust. Reachability is measured from the
+      -- loop's start, so an unreachable loop still has its own type, as an unreachable block does.
       ExprLoop loopBody => do
         checkerStateBeforeLoop <- get
         let pathDivergedBeforeLoop = checkerStateBeforeLoop.inferenceState.currentPathDiverges
+        let enclosingBlockStartedOnDivergedPathBeforeLoop = checkerStateBeforeLoop.inferenceState.enclosingBlockStartedOnDivergedPath
+        setEnclosingBlockStartedOnDivergedPath False
+        setCurrentPathDiverges False
         pushEnclosingLoop (ValueLoop Nothing)
         bodyType <- inferBlockType loopBody
         isAssignableTo (blockTailSpanOrBlockSpan loopBody) (blockTailNodeIdOrBlockNodeId loopBody) bodyType TcUnitType
         checkerStateAfterBody <- get
         popEnclosingLoop
+        setEnclosingBlockStartedOnDivergedPath enclosingBlockStartedOnDivergedPathBeforeLoop
         case checkerStateAfterBody.inferenceState.enclosingLoops of
           ValueLoop (Just joinedBreakValueType) :: _ => do
             setCurrentPathDiverges pathDivergedBeforeLoop
@@ -1643,23 +1656,44 @@ mutual
         popEnclosingLoop
         setCurrentPathDiverges pathDivergedAfterIterable
         pure TcUnitType
-      -- A `break` never finishes, so it is `!`. Its value, `()` when it has none, joins the
-      -- innermost loop's break values only when the break is reachable; an unreachable
-      -- break is still checked. A `while` or `for` takes no break value.
+      -- A `break` never finishes, so it is `!`. It is reached when the path to it has not
+      -- diverged, a block around it inside the loop included, and its value finishes. Only
+      -- a reached break's value, `()` when it has none, joins the innermost loop's break
+      -- values; an unreachable break is still checked. A `while` or `for` takes no break
+      -- value. In a `loop` checked against an expected type, a break whose path has not
+      -- diverged has its value checked against that type instead, and a bare one has `()`
+      -- checked against it at the `break`, as in Rust; an unreachable one is only typed.
       ExprBreak breakValue => do
         checkerStateBeforeBreak <- get
+        let breakValueSpan = maybe expressionInfo.span (\value => value.astInfo.span) breakValue
+        let pathDivergedBeforeBreak =
+              checkerStateBeforeBreak.inferenceState.currentPathDiverges
+                || checkerStateBeforeBreak.inferenceState.enclosingBlockStartedOnDivergedPath
         case checkerStateBeforeBreak.inferenceState.enclosingLoops of
           [] => unreachable __FILE__ {function = "inferExpression"} {reason = "post-parse validation rejects a break outside a loop"}
           UnitLoop :: _ =>
             case breakValue of
               Nothing => pure TcNeverType
               Just _ => liftTypeError (BreakValueInUnitLoop expressionInfo.span)
+          ValueLoopWithExpectedType expectedBreakValueType _ :: _ => do
+            if pathDivergedBeforeBreak
+              then do
+                breakValueType <- maybe (pure TcUnitType) inferNestedExpression breakValue
+                checkValueTypeHoldsNoSliceByValue breakValueSpan breakValueType
+              else do
+                case breakValue of
+                  Just value => checkBreakValueAgainstLoopTypeUnlessItNeverFinishes expectedBreakValueType value
+                  Nothing => isAssignableTo expressionInfo.span expressionInfo.nodeId TcUnitType expectedBreakValueType
+                checkerStateAfterBreakValue <- get
+                unless checkerStateAfterBreakValue.inferenceState.currentPathDiverges $ do
+                  popEnclosingLoop
+                  pushEnclosingLoop (ValueLoopWithExpectedType expectedBreakValueType True)
+            pure TcNeverType
           ValueLoop _ :: _ => do
             breakValueType <- maybe (pure TcUnitType) inferNestedExpression breakValue
-            let breakValueSpan = maybe expressionInfo.span (\value => value.astInfo.span) breakValue
             checkValueTypeHoldsNoSliceByValue breakValueSpan breakValueType
             checkerStateAfterBreakValue <- get
-            unless checkerStateAfterBreakValue.inferenceState.currentPathDiverges $
+            unless (pathDivergedBeforeBreak || checkerStateAfterBreakValue.inferenceState.currentPathDiverges) $
               case checkerStateAfterBreakValue.inferenceState.enclosingLoops of
                 ValueLoop Nothing :: _ => do
                   popEnclosingLoop
@@ -1696,6 +1730,26 @@ mutual
       checkNestedExpression : TcType -> ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) ()
       checkNestedExpression expectedType nestedExpression = checkExpression expectedType (assert_smaller expressionNode nestedExpression)
 
+      -- A break is reached only when its value finishes. The value is checked against the
+      -- loop's expected type, so that it may be coerced. When that check fails, the value is
+      -- typed again from the state before it, without the expected type: if it then never
+      -- finishes, the break is not reached and constrains nothing, as a join leaves out such
+      -- a value, so the failure is dropped. Otherwise the failure is reported.
+      checkBreakValueAgainstLoopTypeUnlessItNeverFinishes : TcType -> ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) ()
+      checkBreakValueAgainstLoopTypeUnlessItNeverFinishes expectedBreakValueType breakValue = do
+        checkerStateBeforeValue <- get
+        case runStateT checkerStateBeforeValue (checkNestedExpression expectedBreakValueType breakValue) of
+          Right (checkerStateAfterCheckedValue, ()) => put checkerStateAfterCheckedValue
+          Left checkFailure =>
+            case runStateT checkerStateBeforeValue (inferNestedExpression breakValue) of
+              Right (checkerStateAfterInferredValue, inferredBreakValueType) =>
+                if checkerStateAfterInferredValue.inferenceState.currentPathDiverges
+                  then do
+                    put checkerStateAfterInferredValue
+                    checkValueTypeHoldsNoSliceByValue breakValue.astInfo.span inferredBreakValueType
+                  else lift (Left checkFailure)
+              Left _ => lift (Left checkFailure)
+
       -- A tuple or array element, a repeated element and a range endpoint are held by value.
       inferSizedNestedExpression : ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) TcType
       inferSizedNestedExpression nestedExpression = do
@@ -1723,12 +1777,16 @@ mutual
 
   ||| As in Rust, a block with a tail has the tail's type, even when the tail is unreachable.
   ||| A block without a tail is `!` when its path has diverged, and `()` otherwise. A block
-  ||| starts on a path that has not diverged, so an unreachable block still has its own type.
-  ||| The block produces its tail's value, so the tail may not be an unsized slice.
+  ||| starts on a path that has not diverged, so an unreachable block still has its own type;
+  ||| a block that starts on a diverged path sets enclosingBlockStartedOnDivergedPath until it
+  ||| ends, so the breaks inside it stay unreachable. The block produces its tail's value, so
+  ||| the tail may not be an unsized slice.
   inferBlockType : Block ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) TcType
   inferBlockType block@(MkAstNode _ _ (MkBlockNode _ blockStatements finalExpression)) = do
     checkerStateBeforeBlock <- get
     let pathDivergedBeforeBlock = checkerStateBeforeBlock.inferenceState.currentPathDiverges
+    let enclosingBlockStartedOnDivergedPathBeforeBlock = checkerStateBeforeBlock.inferenceState.enclosingBlockStartedOnDivergedPath
+    setEnclosingBlockStartedOnDivergedPath (enclosingBlockStartedOnDivergedPathBeforeBlock || pathDivergedBeforeBlock)
     setCurrentPathDiverges False
     traverse_ (\statement => checkStatement (assert_smaller block statement)) blockStatements
     blockType <-
@@ -1742,6 +1800,7 @@ mutual
           pure (if checkerStateAfterStatements.inferenceState.currentPathDiverges then TcNeverType else TcUnitType)
     checkerStateAfterBlock <- get
     let blockDiverged = checkerStateAfterBlock.inferenceState.currentPathDiverges
+    setEnclosingBlockStartedOnDivergedPath enclosingBlockStartedOnDivergedPathBeforeBlock
     setCurrentPathDiverges (pathDivergedBeforeBlock || blockDiverged)
     pure blockType
 
@@ -1781,13 +1840,75 @@ mutual
         setCurrentPathDiverges (pathDivergedAfterCondition || (pathDivergedAfterThenBlock && pathDivergedAfterElseBranch))
         joinTypes (elseBranchValueSpan elseBranch) thenType elseType
 
+  ||| Checks a block against an expected type, as in Rust: the tail is checked against it, so
+  ||| its value may be coerced and a mismatch is reported at the tail. A block without a tail
+  ||| is `!` when its path has diverged and `()` otherwise, and that type is checked against
+  ||| the expected one at the block. Returns the block's type: the expected type when the
+  ||| block has a tail. The path is tracked as in inferBlockType.
+  checkBlockAgainstExpectedType : (expected : TcType) -> Block ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) TcType
+  checkBlockAgainstExpectedType expectedType block@(MkAstNode blockInfo _ (MkBlockNode _ blockStatements finalExpression)) = do
+    checkerStateBeforeBlock <- get
+    let pathDivergedBeforeBlock = checkerStateBeforeBlock.inferenceState.currentPathDiverges
+    let enclosingBlockStartedOnDivergedPathBeforeBlock = checkerStateBeforeBlock.inferenceState.enclosingBlockStartedOnDivergedPath
+    setEnclosingBlockStartedOnDivergedPath (enclosingBlockStartedOnDivergedPathBeforeBlock || pathDivergedBeforeBlock)
+    setCurrentPathDiverges False
+    traverse_ (\statement => checkStatement (assert_smaller block statement)) blockStatements
+    blockType <-
+      case finalExpression of
+        Just tailExpression => do
+          checkExpression expectedType (assert_smaller block tailExpression)
+          pure expectedType
+        Nothing => do
+          checkerStateAfterStatements <- get
+          let blockTypeWithoutTail = if checkerStateAfterStatements.inferenceState.currentPathDiverges then TcNeverType else TcUnitType
+          isAssignableTo blockInfo.span blockInfo.nodeId blockTypeWithoutTail expectedType
+          pure blockTypeWithoutTail
+    checkerStateAfterBlock <- get
+    let blockDiverged = checkerStateAfterBlock.inferenceState.currentPathDiverges
+    setEnclosingBlockStartedOnDivergedPath enclosingBlockStartedOnDivergedPathBeforeBlock
+    setCurrentPathDiverges (pathDivergedBeforeBlock || blockDiverged)
+    pure blockType
+
+  ||| Checks an `if` against an expected type, which reaches each branch's block and each
+  ||| chained `if`, as in Rust, instead of joining the branch types. An `if` without `else`
+  ||| has type `()` whatever is expected, so it is typed as by inferClassicalIfType and its
+  ||| `()` is then checked against the expected type at the `if`. The path is tracked as in
+  ||| inferClassicalIfType. Returns the `if`'s type: the expected type when it has an `else`.
+  checkClassicalIfAgainstExpectedType : (expected : TcType) -> (ifInfo : AstInfo) -> ClassicalIfNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) TcType
+  checkClassicalIfAgainstExpectedType expectedType ifInfo ifNode@(MkClassicalIfNode ifCondition ifThenBlock ifElseBranch) =
+    case ifElseBranch of
+      Nothing => unreachable __FILE__ {function = "checkClassicalIfAgainstExpectedType"} {reason = "desugaring gives every if without else an else { () } block"}
+      Just (ElseBlock (MkAstNode _ (MkProvenanceMetadata DesugaredElseBlock) _)) => do
+        ifType <- inferClassicalIfType ifNode
+        isAssignableTo ifInfo.span ifInfo.nodeId ifType expectedType
+        pure ifType
+      Just elseBranch => do
+        checkCondition "if" ifCondition
+        checkerStateAfterCondition <- get
+        let pathDivergedAfterCondition = checkerStateAfterCondition.inferenceState.currentPathDiverges
+        ignore (checkBlockAgainstExpectedType expectedType ifThenBlock)
+        checkerStateAfterThenBlock <- get
+        let pathDivergedAfterThenBlock = checkerStateAfterThenBlock.inferenceState.currentPathDiverges
+        setCurrentPathDiverges pathDivergedAfterCondition
+        case elseBranch of
+          ElseBlock elseBlock => ignore (checkBlockAgainstExpectedType expectedType elseBlock)
+          ElseChainedIf (MkAstNode chainedIfInfo _ chainedIfNode) => ignore (checkClassicalIfAgainstExpectedType expectedType chainedIfInfo chainedIfNode)
+        checkerStateAfterElseBranch <- get
+        let pathDivergedAfterElseBranch = checkerStateAfterElseBranch.inferenceState.currentPathDiverges
+        setCurrentPathDiverges (pathDivergedAfterCondition || (pathDivergedAfterThenBlock && pathDivergedAfterElseBranch))
+        pure expectedType
+
   ||| Checks an expression against an expected type and records the expression's own
   ||| type. A literal, possibly under a unary minus, takes the expected primitive when
   ||| it can. A tuple checked against a tuple type of the same arity checks each element
   ||| against its component type, and has the expected type; an array checked against an
   ||| array type of the same length does the same with the element type. A repetition
-  ||| checked against an array type checks its element against the element type. Every
-  ||| other construct is inferred and then checked with isAssignableTo.
+  ||| checked against an array type checks its element against the element type. A block,
+  ||| an `if` and a `loop` pass the expected type into each block's tail, each branch and
+  ||| each reachable `break` value, as in Rust, so that each of them may be coerced; their
+  ||| types are not joined. An `if` and a `loop` do so only when the expected type holds no
+  ||| open general variable. Every other construct is inferred and then checked with
+  ||| isAssignableTo.
   checkExpression : (expected : TcType) -> ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) ()
   checkExpression expectedType resolvedExpression@(MkAstNode expressionInfo expressionMetadata expressionNode) =
     case expressionNode of
@@ -1855,6 +1976,51 @@ mutual
             recordExpressionType expressionInfo.nodeId repeatedArrayType
             isAssignableTo expressionInfo.span expressionInfo.nodeId repeatedArrayType expectedType
           _ => do
+            inferredType <- inferExpression resolvedExpression
+            isAssignableTo expressionInfo.span expressionInfo.nodeId inferredType expectedType
+      ExprBlock block => do
+        blockType <- checkBlockAgainstExpectedType expectedType block
+        recordExpressionType expressionInfo.nodeId blockType
+      -- An expected type that still holds an open general variable is not passed into the
+      -- branches: checking them in turn would fix that variable to the first branch's type,
+      -- where a join finds the type they share (with a function type, the weaker effect).
+      ExprIf ifNode => do
+        expectedTypeIsKnown <- typeHoldsNoOpenGeneralVariable expectedType
+        if expectedTypeIsKnown
+          then do
+            ifType <- checkClassicalIfAgainstExpectedType expectedType expressionInfo ifNode
+            recordExpressionType expressionInfo.nodeId ifType
+          else do
+            inferredType <- inferExpression resolvedExpression
+            isAssignableTo expressionInfo.span expressionInfo.nodeId inferredType expectedType
+      -- As without an expected type, the body must be `()` or `!`, a loop without a reachable
+      -- break never finishes, so it is `!` and the path after it has diverged, and reachability
+      -- is measured from the loop's start. As for an `if`, an expected type that still holds
+      -- an open general variable is not passed into the break values, which are then joined.
+      ExprLoop loopBody => do
+        expectedTypeIsKnown <- typeHoldsNoOpenGeneralVariable expectedType
+        if expectedTypeIsKnown
+          then do
+            checkerStateBeforeLoop <- get
+            let pathDivergedBeforeLoop = checkerStateBeforeLoop.inferenceState.currentPathDiverges
+            let enclosingBlockStartedOnDivergedPathBeforeLoop = checkerStateBeforeLoop.inferenceState.enclosingBlockStartedOnDivergedPath
+            setEnclosingBlockStartedOnDivergedPath False
+            setCurrentPathDiverges False
+            pushEnclosingLoop (ValueLoopWithExpectedType expectedType False)
+            bodyType <- inferBlockType loopBody
+            isAssignableTo (blockTailSpanOrBlockSpan loopBody) (blockTailNodeIdOrBlockNodeId loopBody) bodyType TcUnitType
+            checkerStateAfterBody <- get
+            popEnclosingLoop
+            setEnclosingBlockStartedOnDivergedPath enclosingBlockStartedOnDivergedPathBeforeLoop
+            case checkerStateAfterBody.inferenceState.enclosingLoops of
+              ValueLoopWithExpectedType _ True :: _ => do
+                setCurrentPathDiverges pathDivergedBeforeLoop
+                recordExpressionType expressionInfo.nodeId expectedType
+              ValueLoopWithExpectedType _ False :: _ => do
+                setCurrentPathDiverges True
+                recordExpressionType expressionInfo.nodeId TcNeverType
+              _ => unreachable __FILE__ {function = "checkExpression"} {reason = "the loop's own ValueLoopWithExpectedType is not the innermost enclosing loop after its body"}
+          else do
             inferredType <- inferExpression resolvedExpression
             isAssignableTo expressionInfo.span expressionInfo.nodeId inferredType expectedType
       _ => do

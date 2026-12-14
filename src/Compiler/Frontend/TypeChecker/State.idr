@@ -32,8 +32,10 @@ import Compiler.Frontend.Token
 
 public export
 data LoopContext
-  = ValueLoop (Maybe TcType)     -- `loop`: the type its break values combine to so far
-  | UnitLoop                     -- while / for: break takes no value
+  = ValueLoop (Maybe TcType)                  -- `loop`: the type its break values combine to so far
+  | ValueLoopWithExpectedType TcType Bool     -- `loop` checked against a type: each reachable break value is checked
+                                              -- against it; True once a reachable break has been seen
+  | UnitLoop                                  -- while / for: break takes no value
 
 public export
 data DeferredTypeRuleCheck
@@ -50,6 +52,8 @@ record InferenceState where                                          -- per func
   constructor MkInferenceState
   nextInferenceVariableId    : Nat                                   -- identifier of the next fresh inference variable
   currentPathDiverges        : Bool                                  -- whether the path reaching the code that pass B is checking right now has already diverged
+  enclosingBlockStartedOnDivergedPath : Bool                         -- a block between the innermost loop and the code being checked started on a diverged path,
+                                                                     -- so a break there is unreachable, although the block cleared currentPathDiverges
   inferenceVariables         : SortedMap Nat InferenceVariableState  -- inference variables by their Nat identifier: placeholders for something the type checker doesn't know yet.
   expressionTypes            : SortedMap NodeId TcType               -- type of every expression in the body being checked
   patternTypes               : SortedMap NodeId TcType               -- type of each pattern node in the body being checked
@@ -67,7 +71,7 @@ record InferenceState where                                          -- per func
  
 public export
 emptyInferenceState : InferenceState
-emptyInferenceState = MkInferenceState 0 False empty empty empty empty [] [] [] [] []  [] empty Data.SortedSet.empty
+emptyInferenceState = MkInferenceState 0 False False empty empty empty empty [] [] [] [] [] [] empty Data.SortedSet.empty
 
 public export
 record TypeCheckerState where
@@ -168,6 +172,11 @@ export
 setCurrentPathDiverges : (pathDiverges : Bool) -> StateT TypeCheckerState (Either CheckFailure) ()
 setCurrentPathDiverges pathDiverges =
   modify $ \currentState => { inferenceState.currentPathDiverges := pathDiverges } currentState
+
+export
+setEnclosingBlockStartedOnDivergedPath : (blockStartedOnDivergedPath : Bool) -> StateT TypeCheckerState (Either CheckFailure) ()
+setEnclosingBlockStartedOnDivergedPath blockStartedOnDivergedPath =
+  modify $ \currentState => { inferenceState.enclosingBlockStartedOnDivergedPath := blockStartedOnDivergedPath } currentState
 
 export
 pushEnclosingLoop : LoopContext -> StateT TypeCheckerState (Either CheckFailure) ()
