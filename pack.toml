@@ -1,4 +1,4 @@
-collection = "nightly-261123"
+collection = "nightly-261214"
 
 [custom.all.leaf]
 type = "local"
