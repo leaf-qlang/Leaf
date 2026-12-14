@@ -1,0 +1,84 @@
+module Compiler.Frontend.TypeChecker.Phases.BodyCheck.CastRules
+
+import Compiler.Helper
+import Data.Maybe
+
+import Control.Monad.State
+import Compiler.Frontend.TypeChecker.Data
+import Compiler.Frontend.TypeChecker.Numeric
+import Compiler.Frontend.TypeChecker.State
+import Compiler.Frontend.TypeChecker.Type
+import Compiler.Frontend.Source
+import Compiler.Frontend.TypeChecker.TcType
+import Compiler.Frontend.Token
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Unification
+
+%default total
+
+--------------------------------------------------------------------------------
+-- Pass B: casts
+--------------------------------------------------------------------------------
+
+castIsPermitted : (sourcePrimitive : TypPrimName) -> (targetPrimitive : TypPrimName) -> Bool
+castIsPermitted sourcePrimitive targetPrimitive =
+  let sourceIsInteger = isJust (integerBitWidth sourcePrimitive)
+      sourceIsFloat = sourcePrimitive `elem` [TypPrimF32, TypPrimF64]
+      targetIsInteger = isJust (integerBitWidth targetPrimitive)
+      targetIsFloat = targetPrimitive `elem` [TypPrimF32, TypPrimF64]
+      targetIsAngle = targetPrimitive `elem` [TypPrimAngle32, TypPrimAngle64]
+  in (sourcePrimitive == targetPrimitive)
+       || ((sourceIsInteger || sourceIsFloat) && (targetIsInteger || targetIsFloat || targetIsAngle))
+       || ((sourcePrimitive `elem` [TypPrimBool, TypPrimBit]) && targetIsInteger)
+
+reportInvalidCast : (castSpan : SourceSpan) -> (sourceType : TcType) -> (targetType : LeafType) -> StateT TypeCheckerState (Either CheckFailure) a
+reportInvalidCast castSpan sourceType targetLeafType = do
+  resolvedSourceType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences sourceType)
+  checkerState <- get
+  case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables resolvedSourceType of
+    Just sourceLeafType => liftTypeError (InvalidCast sourceLeafType targetLeafType castSpan)
+    Nothing => liftTypeError (CannotInferType castSpan)
+
+||| `e as T` has the type `T` when castIsPermitted allows the conversion, and is
+||| InvalidCast otherwise; no cast is implicit. A source typed by an open literal variable
+||| is rejected when no type of its domain may be cast to `T`. A cast to an integer is
+||| accepted for every type of the {integer} domain. Every other accepted cast from an open
+||| literal variable is a deferred type rule check, since the variable may still become a
+||| type that does not cast to `T`: an {integer} source may become `bit`, and a {float}
+||| source an angle. As in Rust, a source of type `!` never produces a value, so it casts
+||| to every primitive type, as in `(return 1) as i32`.
+export
+typeCast : (castSpan : SourceSpan) -> (sourceType : TcType) -> (targetType : LeafType) -> StateT TypeCheckerState (Either CheckFailure) TcType
+typeCast castSpan sourceType targetLeafType = do
+  checkOperandTypeCanBeInferred sourceType
+  resolvedSourceType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences sourceType)
+  case (resolvedSourceType, targetLeafType) of
+    (TcPrimitiveType sourcePrimitive, LeafPrimitiveType targetPrimitive) =>
+      if castIsPermitted sourcePrimitive targetPrimitive
+        then pure (leafTypeToTcType targetLeafType)
+        else reportInvalidCast castSpan sourceType targetLeafType
+    (TcQuantumQualifiedType sourceQuantumUsage (TcPrimitiveType TypPrimQbit), LeafQuantumQualifiedType targetQualifier (LeafPrimitiveType TypPrimQbit)) => do
+      quantumUsagesMatch <- unifyQuantumUsagesAndReturnWhetherTheyMatch (KnownQuantumUsage targetQualifier) sourceQuantumUsage
+      if quantumUsagesMatch
+        then pure (leafTypeToTcType targetLeafType)
+        else reportInvalidCast castSpan sourceType targetLeafType
+    (TcVariable rootId, LeafPrimitiveType targetPrimitive) => do
+      (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
+      case rootState of
+        OpenTypeVariable IntegerLiteralDomain _ =>
+          if isJust (integerBitWidth targetPrimitive)
+            then pure (leafTypeToTcType targetLeafType)
+            else if castIsPermitted TypPrimI32 targetPrimitive || targetPrimitive == TypPrimBit
+              then do
+                recordDeferredTypeRuleCheck (DeferredCastCheck castSpan sourceType targetLeafType)
+                pure (leafTypeToTcType targetLeafType)
+              else reportInvalidCast castSpan sourceType targetLeafType
+        OpenTypeVariable FloatLiteralDomain _ =>
+          if castIsPermitted TypPrimF64 targetPrimitive
+            then do
+              recordDeferredTypeRuleCheck (DeferredCastCheck castSpan sourceType targetLeafType)
+              pure (leafTypeToTcType targetLeafType)
+            else reportInvalidCast castSpan sourceType targetLeafType
+        _ => unreachable __FILE__ {function = "typeCast"} {reason = "type variable " ++ show rootId ++ " is not an open literal root after the operand check"}
+    (TcNeverType, LeafPrimitiveType _) => pure (leafTypeToTcType targetLeafType)
+    (TcNeverType, LeafQuantumQualifiedType _ (LeafPrimitiveType TypPrimQbit)) => pure (leafTypeToTcType targetLeafType)
+    _ => reportInvalidCast castSpan sourceType targetLeafType

@@ -9,7 +9,7 @@ import TestFramework
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.TypeChecker.Data
-import Compiler.Frontend.TypeChecker.Phases.BodyCheck
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Unification
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.TcType
 import Compiler.Frontend.TypeChecker.Type

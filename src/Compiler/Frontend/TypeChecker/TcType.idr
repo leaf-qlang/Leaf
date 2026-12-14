@@ -1,6 +1,8 @@
 module Compiler.Frontend.TypeChecker.TcType
 
+import Compiler.Helper
 import Data.List1
+import Data.SortedMap
 
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.ASTData
@@ -62,3 +64,123 @@ data InferenceVariableState                         -- An inference variable is 
   | ParentReference Nat                             -- parent variable ID; follow it to the shared inference state
                                                     -- Both variables represent types, or both quantum usage qualifiers.
 
+--------------------------------------------------------------------------------
+-- Functions over resolved checker-internal types
+--------------------------------------------------------------------------------
+-- Pure functions over a TcType already resolved with
+-- resolveTcTypeThroughParentReferences. removeQuantumUsageFromResolvedType and
+-- resolvedTypeHoldsOwnedQbit are the TcType counterparts of removeQuantumUsage and
+-- hasOwnedQbit in Compiler.Frontend.TypeChecker.Type. resolvedTcTypeToDiagnosticLeafType
+-- gives the LeafType a diagnostic shows: an open {integer} variable shows as i32 and an
+-- open {float} one as f64, and a type holding an open general variable has none.
+--------------------------------------------------------------------------------
+
+export
+removeQuantumUsageFromResolvedType : (resolvedType : TcType) -> TcType
+removeQuantumUsageFromResolvedType resolvedType =
+  case resolvedType of
+    TcQuantumQualifiedType _ qualifiedType => qualifiedType
+    TcTupleType componentTypes => TcTupleType (map recur componentTypes)
+    TcArrayType elementType arrayLength => TcArrayType (recur elementType) arrayLength
+    TcSliceType elementType => TcSliceType (recur elementType)
+    TcRangeType rangeShape elementType => TcRangeType rangeShape (recur elementType)
+    _ => resolvedType
+  where
+    recur : TcType -> TcType
+    recur componentType = removeQuantumUsageFromResolvedType (assert_smaller resolvedType componentType)
+
+||| Whether a resolved type holds an owned qubit, one that is not behind a reference.
+export
+resolvedTypeHoldsOwnedQbit : (resolvedType : TcType) -> Bool
+resolvedTypeHoldsOwnedQbit resolvedType =
+  case resolvedType of
+    TcPrimitiveType TypPrimQbit => True
+    TcTupleType componentTypes => any recur (forget componentTypes)
+    TcArrayType elementType _ => recur elementType
+    TcSliceType elementType => recur elementType
+    TcRangeType _ elementType => recur elementType
+    TcQuantumQualifiedType _ qualifiedType => recur qualifiedType
+    _ => False
+  where
+    recur : TcType -> Bool
+    recur componentType = resolvedTypeHoldsOwnedQbit (assert_smaller resolvedType componentType)
+
+||| Whether a resolved type holds a qubit anywhere, behind references too. A function type
+||| holds none: its parameter and result types describe its calls, not a value it holds.
+export
+resolvedTypeHoldsQbitEvenBehindReferences : (resolvedType : TcType) -> Bool
+resolvedTypeHoldsQbitEvenBehindReferences resolvedType =
+  case resolvedType of
+    TcPrimitiveType TypPrimQbit => True
+    TcTupleType componentTypes => any recur (forget componentTypes)
+    TcArrayType elementType _ => recur elementType
+    TcSliceType elementType => recur elementType
+    TcRangeType _ elementType => recur elementType
+    TcReferenceType _ referencedType => recur referencedType
+    TcQuantumQualifiedType _ qualifiedType => recur qualifiedType
+    _ => False
+  where
+    recur : TcType -> Bool
+    recur componentType = resolvedTypeHoldsQbitEvenBehindReferences (assert_smaller resolvedType componentType)
+
+||| Held by value means the resolved type is not behind a reference
+export
+firstSliceTypeHeldByValue : (resolvedType : TcType) -> Maybe TcType
+firstSliceTypeHeldByValue resolvedType =
+  case resolvedType of
+    TcSliceType _ => Just resolvedType
+    TcTupleType componentTypes => choiceMap recur (forget componentTypes)
+    TcArrayType elementType _ => recur elementType
+    TcRangeType _ elementType => recur elementType
+    TcQuantumQualifiedType _ qualifiedType => recur qualifiedType
+    _ => Nothing
+  where
+    recur : TcType -> Maybe TcType
+    recur componentType = firstSliceTypeHeldByValue (assert_smaller resolvedType componentType)
+
+export
+typeBehindAllReferences : (resolvedType : TcType) -> TcType
+typeBehindAllReferences (TcReferenceType _ referencedType) = typeBehindAllReferences referencedType
+typeBehindAllReferences resolvedType = resolvedType
+
+||| Each reference around a resolved type, outermost first: `&&mut [i32]` gives `&&mut [i32]`
+||| and `&mut [i32]`.
+export
+referenceTypesAround : (resolvedType : TcType) -> List TcType
+referenceTypesAround resolvedType =
+  case resolvedType of
+    TcReferenceType _ referencedType => resolvedType :: referenceTypesAround referencedType
+    _ => []
+
+export
+resolvedTcTypeToDiagnosticLeafType : SortedMap Nat InferenceVariableState -> TcType -> Maybe LeafType
+resolvedTcTypeToDiagnosticLeafType inferenceVariables tcType =
+  case tcType of
+    TcPrimitiveType primitiveName => Just (LeafPrimitiveType primitiveName)
+    TcNamedType symbolId => Just (LeafNamedType symbolId)
+    TcUnitType => Just LeafUnitType
+    TcTupleType elementTypes => LeafTupleType <$> traverse recur elementTypes
+    TcArrayType elementType arrayLength => (\elementLeafType => LeafArrayType elementLeafType arrayLength) <$> recur elementType
+    TcSliceType elementType => LeafSliceType <$> recur elementType
+    TcRangeType rangeShape elementType => LeafRangeType rangeShape <$> recur elementType
+    TcReferenceType borrowKind referencedType => quantumUsageFreeReference borrowKind <$> recur referencedType
+    TcFunctionType functionEffect supportKinds parameterTypes resultType =>
+      LeafFunctionType functionEffect supportKinds <$> traverse recur parameterTypes <*> recur resultType
+    TcQuantumQualifiedType (KnownQuantumUsage quantumUsageQualifier) qualifiedType =>
+      LeafQuantumQualifiedType quantumUsageQualifier <$> recur qualifiedType
+    TcQuantumQualifiedType (UnknownQuantumUsage _) qualifiedType =>
+      LeafQuantumQualifiedType QuantumUsageLinear <$> recur qualifiedType
+    TcNeverType => Just LeafNeverType
+    TcStringLiteralType => Just LeafStringLiteralType
+    TcVariable rootId =>
+      case lookup rootId inferenceVariables of
+        Just (OpenTypeVariable IntegerLiteralDomain _) => Just (LeafPrimitiveType TypPrimI32)
+        Just (OpenTypeVariable FloatLiteralDomain _) => Just (LeafPrimitiveType TypPrimF64)
+        Just (OpenTypeVariable AnyTypeDomain _) => Nothing
+        _ =>
+          unreachable __FILE__
+            {function = "resolvedTcTypeToDiagnosticLeafType"}
+            {reason = "type variable " ++ show rootId ++ " is not an open root after resolution"}
+  where
+    recur : TcType -> Maybe LeafType
+    recur componentType = resolvedTcTypeToDiagnosticLeafType inferenceVariables (assert_smaller tcType componentType)
