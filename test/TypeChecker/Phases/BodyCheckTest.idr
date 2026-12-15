@@ -1449,14 +1449,14 @@ dereferenceTests = Test.do
     signaturesAndBodiesOutcome "fn f(q: &qbit) { let x = *q; }"
       `shouldBe` rejectedWith (DereferenceOfQbitReference (spanAt 1 26))
 
-  -- Waits for step 9 (calls).
+  -- Waits for step 11 (gates).
   -- test "a dereferenced qbit reference cannot be a gate argument" $
   --   signaturesAndBodiesOutcome "fn f(q: &qbit) { H(*q); }"
   --     `shouldBe` rejectedWith (DereferenceOfQbitReference (spanAt 1 20))
 
   test "a dereferenced qbit reference cannot be assigned" $
-    signaturesAndBodiesOutcome "fn f(q: &qbit, p: qbit) { *q = p; }"
-      `shouldBe` rejectedWith (DereferenceOfQbitReference (spanAt 1 27))
+    signaturesAndBodiesOutcome "fn f(q: &qbit) { *q = qalloc(); }"
+      `shouldBe` rejectedWith (DereferenceOfQbitReference (spanAt 1 18))
 
   test "a reference to an aggregate holding a qubit cannot be dereferenced" $
     signaturesAndBodiesOutcome "fn f(p: &(qbit, i32)) { let n = *p; }"
