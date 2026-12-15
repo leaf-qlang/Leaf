@@ -224,6 +224,7 @@ data TypeError
   | QuantumUsageMismatch QuantumUsageQualifier QuantumUsageQualifier SourceSpan  -- required, actual, ex: let affine r = H(q); with q linear
   | BreakValueInUnitLoop SourceSpan                            -- break with a value inside while or for
   | AssignmentThroughSharedReference SourceSpan                -- ex: r[0] = 0; where r: &[i32]
+  | MutableBorrowThroughSharedReference SourceSpan             -- ex: &mut r.0 where r: &(i32, i32), or &mut *r where r: &i32
   | AssignmentThroughQbitReference SourceSpan                  -- ex: p.1 = 5; where p: &(qbit, i32), or qs[0] = q; where qs: &[qbit]
   | DereferenceOfQbitReference SourceSpan                      -- ex: *q where q: &qbit, or *p where p: &(qbit, i32)
   -- Effects and attributes
@@ -326,6 +327,8 @@ showTypeError typeError =
       at sourceSpan "A 'while' or 'for' loop cannot break with a value."
     AssignmentThroughSharedReference sourceSpan =>
       at sourceSpan "Cannot assign through a shared reference."
+    MutableBorrowThroughSharedReference sourceSpan =>
+      at sourceSpan "Cannot borrow mutably through a shared reference."
     AssignmentThroughQbitReference sourceSpan =>
       at sourceSpan "Nothing behind a qbit reference can be assigned; apply quantum operations through the reference, or take the value owned and return it instead."
     DereferenceOfQbitReference sourceSpan =>

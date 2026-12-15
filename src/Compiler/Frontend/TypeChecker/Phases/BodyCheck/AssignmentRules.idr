@@ -79,6 +79,12 @@ isQbitReference resolvedReferenceType =
     TcReferenceType _ referencedType => resolvedTypeHoldsOwnedQbit referencedType
     _ => False
 
+isSharedReference : (resolvedReferenceType : TcType) -> Bool
+isSharedReference resolvedReferenceType =
+  case resolvedReferenceType of
+    TcReferenceType SharedBorrow _ => True
+    _ => False
+
 ||| Runs once the target is typed, before the assigned value is checked, and returns
 ||| whether it recorded the write check for writeback. A write through a qbit reference
 ||| that is already known is AssignmentThroughQbitReference at the target: the place behind
@@ -119,19 +125,17 @@ checkWriteThroughReferences targetSpan referenceTypesWrittenThrough = do
     then liftTypeError (AssignmentThroughQbitReference targetSpan)
     else when (any isSharedReference resolvedReferenceTypes) $
       liftTypeError (AssignmentThroughSharedReference targetSpan)
-  where
-    isSharedReference : TcType -> Bool
-    isSharedReference resolvedReferenceType =
-      case resolvedReferenceType of
-        TcReferenceType SharedBorrow _ => True
-        _ => False
 
 ||| A mutable borrow of a place reached through a qbit reference would let the place
 ||| change, so it is AssignmentThroughQbitReference at the borrow, as a write would be
-||| (`&mut p.1` with `p: &(qbit, i32)`). Whether the place may otherwise be borrowed
-||| mutably is pass C's check. A referent that still holds an open general variable may
-||| yet hold an owned qbit, so while no qbit reference is known, the check is recorded and
-||| repeated at writeback, once every referent is final.
+||| (`&mut p.1` with `p: &(qbit, i32)`). Through any other shared reference it is
+||| MutableBorrowThroughSharedReference at the borrow, as in Rust (`&mut r.0` with `r:
+||| &(i32, i32)`, `&mut *r` with `r: &i32`). A borrow that goes through both kinds is
+||| AssignmentThroughQbitReference. Whether a place reached only through mutable
+||| references, or through none, may be borrowed mutably is pass C's check. A referent that
+||| still holds an open general variable may yet hold an owned qbit, so while no qbit
+||| reference is known, the check is recorded and repeated at writeback, once every
+||| referent is final.
 export
 checkMutableBorrowThroughReferences : (borrowSpan : SourceSpan) -> (referenceTypesBorrowedThrough : List TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkMutableBorrowThroughReferences borrowSpan referenceTypesBorrowedThrough = do
@@ -140,5 +144,7 @@ checkMutableBorrowThroughReferences borrowSpan referenceTypesBorrowedThrough = d
     then liftTypeError (AssignmentThroughQbitReference borrowSpan)
     else do
       referenceTypesHoldNoOpenGeneralVariable <- traverse typeHoldsNoOpenGeneralVariable resolvedReferenceTypes
-      unless (all id referenceTypesHoldNoOpenGeneralVariable) $
-        recordDeferredTypeRuleCheck (DeferredMutableBorrowThroughReferencesCheck borrowSpan referenceTypesBorrowedThrough)
+      if all id referenceTypesHoldNoOpenGeneralVariable
+        then when (any isSharedReference resolvedReferenceTypes) $
+          liftTypeError (MutableBorrowThroughSharedReference borrowSpan)
+        else recordDeferredTypeRuleCheck (DeferredMutableBorrowThroughReferencesCheck borrowSpan referenceTypesBorrowedThrough)

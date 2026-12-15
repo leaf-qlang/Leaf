@@ -1390,6 +1390,25 @@ referenceTests = Test.do
     signaturesAndBodiesOutcome "fn f(q: qbit) { let mut x; let e = (x, 1); let r = &e; let m = &mut r.1; x = q; }"
       `shouldBe` rejectedWith (AssignmentThroughQbitReference (spanAt 1 64))
 
+  test "a component behind a shared reference cannot be borrowed mutably" $
+    signaturesAndBodiesOutcome "fn f(r: &(i32, i32)) { let m = &mut r.0; }"
+      `shouldBe` rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 32))
+
+  test "an element of a shared slice cannot be borrowed mutably" $
+    signaturesAndBodiesOutcome "fn f(s: &[i32]) { let m = &mut s[0]; }"
+      `shouldBe` rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 27))
+
+  test "a place behind a mutable reference reached through a shared one cannot be borrowed mutably" $
+    signaturesAndBodiesOutcome "fn f(rr: & &mut i32) { let m = &mut **rr; }"
+      `shouldBe` rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 32))
+
+  test "places reached through mutable references can be borrowed mutably" $
+    signaturesAndBodiesOutcome "fn f(r: &mut (i32, i32), rr: &mut &mut i32) { let m = &mut r.0; let n = &mut **rr; }" `shouldBe` accepted
+
+  test "a mutable borrow through a shared reference is reported once an inferred referent type becomes classical" $
+    signaturesAndBodiesOutcome "fn f(i: usize) { let e = []; let r = &e; let m = &mut r[i]; let b: [i32; 0] = e; }"
+      `shouldBe` rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 50))
+
   -- Waits for step 9 (calls).
   -- test "a mutable reference is accepted where a shared one is expected" $
   --   signaturesAndBodiesOutcome "classical fn read(x: &i32) -> i32 { x + 0 } fn f() -> i32 { let mut v = 5; let r = &mut v; read(r) }"
@@ -1425,6 +1444,10 @@ dereferenceTests = Test.do
 
   test "a borrow of a dereference reborrows the referent" $
     signaturesAndBodiesOutcome "fn f(r: &i32, m: &mut i32) { let s: &i32 = &*r; let t: &mut i32 = &mut *m; }" `shouldBe` accepted
+
+  test "a dereferenced shared reference cannot be reborrowed mutably" $
+    signaturesAndBodiesOutcome "fn f(r: &i32) { let m = &mut *r; }"
+      `shouldBe` rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 25))
 
   test "a dereferenced slice reference can be indexed and sliced" $
     signaturesAndBodiesOutcome "fn f(s: &[i32]) -> i32 { let t: &[i32] = &(*s)[1..]; (*s)[0] + t[0] }" `shouldBe` accepted
