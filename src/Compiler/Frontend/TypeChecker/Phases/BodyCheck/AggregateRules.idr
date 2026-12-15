@@ -141,9 +141,11 @@ typeTupleIndexing tupleIndexingSpan tupleType componentIndex = do
 
 ||| `[e; n]` copies the value of `e` into each of its `n` elements. As in Rust, where `e`
 ||| must then be `Copy`, a value that cannot be copied may fill at most one element. A
-||| qubit cannot be copied, so with more than one element the element type may not hold an
-||| owned qubit. An element type that still holds an open general variable may yet become
-||| a qubit, so it is recorded and checked at writeback, once it is final.
+||| qubit cannot be copied, and neither can an exclusive reference, a `&mut T` or a qbit
+||| reference, so with more than one element the element type may hold neither an owned
+||| qubit nor an exclusive reference (`[r; 3]` with `r: &qbit`). An element type that still
+||| holds an open general variable may yet become a qubit or reach one, so it is recorded
+||| and checked at writeback, once it is final.
 export
 checkRepeatedElementTypeIsCopyable : (elementSpan : SourceSpan) -> (repeatCount : Nat) -> (elementType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkRepeatedElementTypeIsCopyable elementSpan repeatCount elementType =
@@ -153,6 +155,6 @@ checkRepeatedElementTypeIsCopyable elementSpan repeatCount elementType =
     -- The conversion fails exactly when the type still holds an open general variable.
     case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables resolvedElementType of
       Just elementLeafType =>
-        when (resolvedTypeHoldsOwnedQbit resolvedElementType) $
+        when (resolvedTypeHoldsOwnedQbit resolvedElementType || resolvedTypeHoldsExclusiveReference resolvedElementType) $
           liftTypeError (RepeatedElementNotCopyable elementLeafType elementSpan)
       Nothing => recordDeferredTypeRuleCheck (DeferredRepeatedElementCheck elementSpan repeatCount elementType)

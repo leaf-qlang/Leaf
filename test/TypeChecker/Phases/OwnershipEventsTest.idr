@@ -194,21 +194,21 @@ iterationExitTests = Test.do
 
 
 -- Repetition evaluates its operand once and copies it. Owned
--- qubits and exclusive references are not Copy, and no diagnostic is
--- defined for duplicating them, so those tests require only a reported error.
+-- qubits and exclusive references are not Copy, so pass B already rejects
+-- repeating them into more than one element (RepeatedElementNotCopyable).
 repetitionCopyTests : List TestResult
 repetitionCopyTests = Test.do
   test "repeating a linear qubit more than once is rejected" $
-    rejected (typeCheckOutcome "fn f() { let qs = [qalloc(); 2]; discard(qs); }")
-      `shouldBe` True
+    typeCheckOutcome "fn f() { let qs = [qalloc(); 2]; discard(qs); }"
+      `shouldBe` rejectedWith (RepeatedElementNotCopyable linearQbit (spanAt 1 20))
 
   test "repeating a qubit reference more than once is rejected" $
-    rejected (typeCheckOutcome "fn f(q: &qbit) { let rs = [q; 2]; }")
-      `shouldBe` True
+    typeCheckOutcome "fn f(q: &qbit) { let rs = [q; 2]; }"
+      `shouldBe` rejectedWith (RepeatedElementNotCopyable qbitRef (spanAt 1 28))
 
   test "repeating a mutable classical reference more than once is rejected" $
-    rejected (typeCheckOutcome "fn f() { let mut x = 1; let rs = [&mut x; 2]; }")
-      `shouldBe` True
+    typeCheckOutcome "fn f() { let mut x = 1; let rs = [&mut x; 2]; }"
+      `shouldBe` rejectedWith (RepeatedElementNotCopyable (refMut i32) (spanAt 1 35))
 
   test "repeating a shared classical reference copies it" $
     typeCheckOutcome "fn f() -> i32 { let x = 1; let rs = [&x; 2]; rs[0] + rs[1] }" `shouldBe` accepted

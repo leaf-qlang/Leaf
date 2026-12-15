@@ -964,6 +964,28 @@ arrayTests = Test.do
     signaturesAndBodiesOutcome "fn f(q: qbit, i: usize) { let e = []; let a = [(e[i], q); 3]; let b: [i32; 0] = e; }"
       `shouldBe` rejectedWith (RepeatedElementNotCopyable (tuple [i32, linearQbit]) (spanAt 1 48))
 
+  test "a qubit reference cannot be copied into a repeat expression" $
+    signaturesAndBodiesOutcome "fn f(q: &qbit) { let rs = [q; 3]; }"
+      `shouldBe` rejectedWith (RepeatedElementNotCopyable qbitRef (spanAt 1 28))
+
+  test "a mutable reference cannot be copied into a repeat expression" $
+    signaturesAndBodiesOutcome "fn f(r: &mut i32) { let rs = [r; 2]; }"
+      `shouldBe` rejectedWith (RepeatedElementNotCopyable (refMut i32) (spanAt 1 31))
+
+  test "a repeated element holding a reference to a value with a qubit cannot be copied" $
+    signaturesAndBodiesOutcome "fn f(p: &(qbit, i32)) { let rs = [(p, 1); 2]; }"
+      `shouldBe` rejectedWith (RepeatedElementNotCopyable (tuple [ref (tuple [LeafPrimitiveType TypPrimQbit, i32]), i32]) (spanAt 1 35))
+
+  test "a shared classical reference can be copied into a repeat expression" $
+    signaturesAndBodiesOutcome "fn f(x: i32) { let rs = [&x; 3]; }" `shouldBe` accepted
+
+  test "a shared reference to a mutable reference can be copied into a repeat expression" $
+    signaturesAndBodiesOutcome "fn f(r: &mut i32) { let rs = [&r; 2]; }" `shouldBe` accepted
+
+  test "a repeated reference that a later use makes a qubit reference cannot be copied" $
+    signaturesAndBodiesOutcome "fn f(i: usize) { let e = []; let a = [&e[i]; 3]; let b: [qbit; 0] = e; }"
+      `shouldBe` rejectedWith (RepeatedElementNotCopyable qbitRef (spanAt 1 39))
+
   -- Waits for step 10 (constants and casts in repeat counts).
   -- test "a constant may be a repeat count" $
   --   signaturesAndBodiesOutcome "const N: u32 = 3; fn f() { let a: [i32; 3] = [0; N as usize]; }" `shouldBe` accepted
