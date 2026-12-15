@@ -1,8 +1,8 @@
 module ScopeAndNameResolution.PreludeTest
 
 import Compiler.Frontend.Prelude
-import Compiler.Frontend.ScopeAndNameResolver.Data
-import Compiler.Frontend.ScopeAndNameResolver.Validate
+import Compiler.Frontend.Resolver.Data
+import Compiler.Frontend.Resolver.Validate
 import Compiler.Frontend.ASTData
 import ScopeAndNameResolution.Helper
 import ScopeAndNameResolution.PreludeTestHelper

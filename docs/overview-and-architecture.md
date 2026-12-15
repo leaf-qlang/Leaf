@@ -32,7 +32,7 @@ src/
 │   │   ├── Syntax/
 │   │   ├── Validator/
 │   │   ├── Desugarer/
-│   │   ├── ScopeAndNameResolver/
+│   │   ├── Resolver/
 │   │   ├── TypeChecker/
 │   │   └── Debug/
 │   ├── Lowering/               # Translating between program representations

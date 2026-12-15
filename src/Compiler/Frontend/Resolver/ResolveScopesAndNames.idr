@@ -1,11 +1,11 @@
-module Compiler.Frontend.ScopeAndNameResolver.Resolve
+module Compiler.Frontend.Resolver.ResolveScopesAndNames
 
 import Compiler.Helper
 import Control.Monad.State
 import Compiler.Frontend.Prelude
 import Compiler.Frontend.TypeChecker.Data
-import Compiler.Frontend.ScopeAndNameResolver.Data
-import Compiler.Frontend.ScopeAndNameResolver.Helper
+import Compiler.Frontend.Resolver.Data
+import Compiler.Frontend.Resolver.Helper
 import Data.List
 import Data.List1
 import Data.Maybe

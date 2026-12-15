@@ -1,4 +1,4 @@
-module Compiler.Frontend.ScopeAndNameResolver.Data
+module Compiler.Frontend.Resolver.Data
 
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.ASTPhases

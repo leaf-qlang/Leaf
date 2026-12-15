@@ -8,7 +8,7 @@ import Data.Maybe
 import Data.SortedMap
 import Data.SortedSet
 
-import Compiler.Frontend.ScopeAndNameResolver.Data
+import Compiler.Frontend.Resolver.Data
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.TcType
 import Compiler.Frontend.TypeChecker.Type

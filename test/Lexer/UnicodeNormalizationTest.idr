@@ -8,7 +8,7 @@ import Compiler.Frontend.Token
 import Compiler.Frontend.Lexer.Error
 import Compiler.Frontend.Lexer.Lexer
 import Compiler.Frontend.Lexer.UnicodeNormalization
-import Compiler.Frontend.ScopeAndNameResolver.Data
+import Compiler.Frontend.Resolver.Data
 import ScopeAndNameResolution.Helper
 
 %default total

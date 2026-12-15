@@ -23,7 +23,7 @@ src/
 │   │   ├── Syntax/
 │   │   ├── Validator/
 │   │   ├── Desugarer/
-│   │   ├── ScopeAndNameResolver/
+│   │   ├── Resolver/
 │   │   ├── TypeChecker/        # WIP
 │   │   └── Debug/              # AST printing utilities
 │   ├── Lowering/               # Translation between program representations

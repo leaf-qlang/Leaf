@@ -4,7 +4,7 @@ import Data.String
 import System.Directory
 import System.File
 
-import Compiler.Frontend.ScopeAndNameResolver.Data
+import Compiler.Frontend.Resolver.Data
 import Compiler.Frontend.TypeChecker.Data
 import Main
 

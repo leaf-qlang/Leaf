@@ -7,10 +7,10 @@ import Compiler.Frontend.Desugarer.Desugar
 import Compiler.Frontend.Desugarer.Helper
 import Core.Data
 import Compiler.Frontend.Prelude
-import Compiler.Frontend.ScopeAndNameResolver.Data
-import Compiler.Frontend.ScopeAndNameResolver.Helper
-import Compiler.Frontend.ScopeAndNameResolver.Resolve
-import Compiler.Frontend.ScopeAndNameResolver.Validate
+import Compiler.Frontend.Resolver.Data
+import Compiler.Frontend.Resolver.Helper
+import Compiler.Frontend.Resolver.ResolveScopesAndNames
+import Compiler.Frontend.Resolver.Validate
 import Compiler.Frontend.TypeChecker.ConstRules
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Helper

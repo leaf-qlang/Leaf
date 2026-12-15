@@ -1,7 +1,7 @@
-module Compiler.Frontend.ScopeAndNameResolver.Helper
+module Compiler.Frontend.Resolver.Helper
 
 import Control.Monad.State
-import Compiler.Frontend.ScopeAndNameResolver.Data
+import Compiler.Frontend.Resolver.Data
 import Data.SortedMap
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.ASTPhases

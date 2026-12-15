@@ -7,9 +7,9 @@ import System
 import System.File
 
 import Compiler.Frontend.Desugarer.Desugar
-import Compiler.Frontend.ScopeAndNameResolver.Data
-import Compiler.Frontend.ScopeAndNameResolver.Resolve
-import Compiler.Frontend.ScopeAndNameResolver.Validate
+import Compiler.Frontend.Resolver.Data
+import Compiler.Frontend.Resolver.ResolveScopesAndNames
+import Compiler.Frontend.Resolver.Validate
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.Token

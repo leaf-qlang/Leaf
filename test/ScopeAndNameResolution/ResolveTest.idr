@@ -1,6 +1,6 @@
 module ScopeAndNameResolution.ResolveTest
 
-import Compiler.Frontend.ScopeAndNameResolver.Data
+import Compiler.Frontend.Resolver.Data
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.Source
 import Compiler.Frontend.Syntax.Operator
