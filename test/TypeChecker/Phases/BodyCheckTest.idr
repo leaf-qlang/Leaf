@@ -673,6 +673,12 @@ operatorTests = Test.do
       `shouldBe` rejectedWith (CannotInferType (spanAt 1 22))
 
 -- Compound assignment
+recordedCoercionsAreOneBitToBool : TypeTables -> Bool
+recordedCoercionsAreOneBitToBool typeTables =
+  case values typeTables.coercions of
+    [[BitToBool]] => True
+    _ => False
+
 compoundAssignmentTests : List TestResult
 compoundAssignmentTests = Test.do
   test "every compound assignment operator applies its operator's rule" $
@@ -709,6 +715,13 @@ compoundAssignmentTests = Test.do
   test "a deferred compound assignment check reports the compound operator" $
     signaturesAndBodiesOutcome "fn f() { let mut x = 0; x += 1; let b: bit = x; }"
       `shouldBe` rejectedWith (InvalidBinaryOperands "+=" bit bit (spanAt 1 25))
+
+  -- The bit condition in the index records a BitToBool coercion each time it is
+  -- typed, so a single coercion shows that the index, side effect included, is
+  -- typed once.
+  test "a compound assignment types an index with a side effect once" $
+    bimap show recordedCoercionsAreOneBitToBool (signaturesAndBodiesTables "fn f(xs: &mut [i32], b: bit) { let mut i = 0; xs[{ if b { i += 1; } i }] += 1; }")
+      `shouldBe` Right True
 
 -- Casts
 castTests : List TestResult
@@ -1561,12 +1574,6 @@ functionValueTests = Test.do
       `shouldBe` rejectedWith (TypeMismatch (fnType EffectClassical [i32] bool) (fnType EffectClassical [i32] i32) (spanAt 1 121))
 
 -- Conditionals
-recordedCoercionsAreOneBitToBool : TypeTables -> Bool
-recordedCoercionsAreOneBitToBool typeTables =
-  case values typeTables.coercions of
-    [[BitToBool]] => True
-    _ => False
-
 conditionalTests : List TestResult
 conditionalTests = Test.do
   test "an if condition may be a bool" $
