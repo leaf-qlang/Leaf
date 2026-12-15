@@ -2740,15 +2740,16 @@ effectOrderTests = Test.do
     signaturesAndBodiesOutcome "fn f(c: bool, a: classical fn(x: i32) -> i32, b: unitary fn(x: i32) -> i32) { let g = if c { a } else { b }; let h: uncompsafe fn(x: i32) -> i32 = g; }"
       `shouldBe` rejectedWith (TypeMismatch (fnType EffectUncompsafe [i32] i32) (fnType EffectUnitary [i32] i32) (spanAt 1 148))
 
--- These two invalid forms have no specified diagnostic constructor yet:
--- recursive inference constraints and a reversed range used as an index.
--- Require a returned TypeError rather than acceptance or a crash;
--- frontend fixture failures still propagate from signaturesAndBodiesOutcome.
+-- Recursive inference constraints: an inferred type cannot contain itself.
+-- The occurs check reports CannotInferType where the type would be made to
+-- contain itself.
 inferenceOccursCheckTests : List TestResult
 inferenceOccursCheckTests = Test.do
+  -- `x` has the type [e; 0] for an open element type e, so checking the element
+  -- `x` against e would make e contain itself.
   test "an inferred array element type cannot contain itself" $
-    rejected (signaturesAndBodiesOutcome "fn f() { let mut x = []; x = [x; 0]; }")
-      `shouldBe` True
+    signaturesAndBodiesOutcome "fn f() { let mut x = []; x = [x; 0]; }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 31))
 
   -- `e[i]` has e's open element type, and `e` has the type [that element; 0], so the
   -- element type would contain itself. The occurs check reports it where the two
