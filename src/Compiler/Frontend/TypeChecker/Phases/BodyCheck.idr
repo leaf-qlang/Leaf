@@ -284,7 +284,11 @@ mutual
             typeLogicalNot expressionInfo.span operandType
           (UnaryBorrow borrowKind, _) => do
             borrowedType <- inferNestedExpression operand
-            typeBorrow expressionInfo.span borrowKind borrowedType
+            referenceType <- typeBorrow expressionInfo.span borrowKind borrowedType
+            when (borrowKind == MutableBorrow) $ do
+              referenceTypesBorrowedThrough <- referenceTypesWrittenThroughToReachPlace operand
+              checkMutableBorrowThroughReferences expressionInfo.span referenceTypesBorrowedThrough
+            pure referenceType
           (UnaryDereference, _) => do
             operandType <- inferNestedExpression operand
             typeDereference expressionInfo.span operandType
@@ -807,7 +811,9 @@ mutual
     liftInferenceOperationIntoTypeChecker (moveOpenAnyTypeDomainVariableSpansToLetPattern letPattern.astInfo.span bindingType)
 
   ||| The type of the place an assignment target names. Each of the target's components is
-  ||| typed once, so an indexed target is never duplicated.
+  ||| typed once, so an indexed target is never duplicated. A dereference target `*e` names
+  ||| the place the dereference rule gives `*e`, so a qbit reference is
+  ||| DereferenceOfQbitReference there too.
   typeAssignmentTargetPlace : (targetSpan : SourceSpan) -> AssignmentTargetNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) TcType
   typeAssignmentTargetPlace targetSpan targetNode =
     case targetNode of
@@ -821,7 +827,9 @@ mutual
         tupleType <- inferExpression tupleObject
         typeTupleIndexing targetSpan tupleType componentIndex
       AssignTargetField targetObject fieldName => ?checkAssignmentFieldTargetHole
-      AssignTargetDereference targetReference => ?checkAssignmentDereferenceTargetHole
+      AssignTargetDereference targetReference => do
+        referenceType <- inferExpression targetReference
+        typeDereference targetSpan referenceType
 
   ||| `target = value` checks the value against the place's type, so the value may be
   ||| coerced; as in Rust, the place may not be an unsized slice, since the value is stored
@@ -832,16 +840,20 @@ mutual
   ||| The value runs before the target, as in Rust, so it is reached from the path before
   ||| the assignment. The target is typed first so that the value can be checked against
   ||| the place's type, and a break in it still counts as reached when the value diverges:
-  ||| both break values join, as every break value does in Rust. A write through a shared
-  ||| reference whose referent holds no owned qubit is then AssignmentThroughSharedReference
-  ||| at the target; a reference whose referent holds an owned qubit is exclusive, not
-  ||| shared. Whether the place is initialized, mutable or holds an unconsumed qubit is pass
-  ||| C's check.
+  ||| both break values join, as every break value does in Rust. Once the target is typed,
+  ||| checkWriteThroughReferencesBeforeValue reports a write through a known qbit reference,
+  ||| one whose referent holds an owned qubit, as AssignmentThroughQbitReference, and
+  ||| records the write check for writeback while a referent's type is still open.
+  ||| Otherwise checkWriteThroughReferences runs after the value, and also reports a write
+  ||| through any other shared reference as AssignmentThroughSharedReference. Whether the
+  ||| place is initialized, mutable or holds an unconsumed qubit is pass C's check.
   checkAssignmentStatement : (statementSpan : SourceSpan) -> AssignmentNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) ()
   checkAssignmentStatement statementSpan (MkAssignmentNode (MkAstNode targetInfo _ targetNode) (MkAstNode _ _ assignmentOperator) assignmentValue) = do
     checkerStateBeforeAssignment <- get
     let pathDivergedBeforeAssignment = checkerStateBeforeAssignment.inferenceState.currentPathDiverges
     placeType <- typeAssignmentTargetPlace targetInfo.span targetNode
+    referenceTypesWrittenThrough <- referenceTypesWrittenThroughToReachAssignmentTarget targetNode
+    writeCheckRecordedForWriteback <- checkWriteThroughReferencesBeforeValue targetInfo.span referenceTypesWrittenThrough
     checkerStateAfterTarget <- get
     let pathDivergedAfterTarget = checkerStateAfterTarget.inferenceState.currentPathDiverges
     setCurrentPathDiverges pathDivergedBeforeAssignment
@@ -861,14 +873,8 @@ mutual
       AssignShiftRight => checkCompoundAssignment typeShiftOperation BinaryShiftRight placeType
     checkerStateAfterValue <- get
     setCurrentPathDiverges (pathDivergedAfterTarget || checkerStateAfterValue.inferenceState.currentPathDiverges)
-    referenceTypesWrittenThrough <- referenceTypesWrittenThroughToReachAssignmentTarget targetNode
-    let isSharedReferenceWhoseReferentHoldsNoOwnedQbit : TcType -> Bool
-        isSharedReferenceWhoseReferentHoldsNoOwnedQbit referenceType =
-          case referenceType of
-            TcReferenceType SharedBorrow referencedType => not (resolvedTypeHoldsOwnedQbit referencedType)
-            _ => False
-    when (any isSharedReferenceWhoseReferentHoldsNoOwnedQbit referenceTypesWrittenThrough) $
-      liftTypeError (AssignmentThroughSharedReference targetInfo.span)
+    unless writeCheckRecordedForWriteback $
+      checkWriteThroughReferences targetInfo.span referenceTypesWrittenThrough
     where
       -- The operand checks come first, so an open variable is reported at its binding, as
       -- the rule would report it. The rule's result is the place's own type unless the

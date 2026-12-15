@@ -17,6 +17,7 @@ import Compiler.Frontend.TypeChecker.Phases.BodyCheck.OperatorRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.CastRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.AggregateRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ReferenceRules
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.AssignmentRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ControlFlowRules
 
 %default total
@@ -100,6 +101,10 @@ writeBackInferenceResults = do
       checkForRangeElementType iterableSpan rangeType elementType
     checkDeferredTypeRuleCheck (DeferredUnsizedValueCheck valueSpan valueType) =
       checkValueTypeHoldsNoSliceByValue valueSpan valueType
+    checkDeferredTypeRuleCheck (DeferredWriteThroughReferencesCheck targetSpan referenceTypesWrittenThrough) =
+      checkWriteThroughReferences targetSpan referenceTypesWrittenThrough
+    checkDeferredTypeRuleCheck (DeferredMutableBorrowThroughReferencesCheck borrowSpan referenceTypesBorrowedThrough) =
+      checkMutableBorrowThroughReferences borrowSpan referenceTypesBorrowedThrough
 
     -- The literal's variable has the {integer} domain, so its final type is an integer primitive or bit.
     rangeCheckRecordedIntegerLiteral : (SourceSpan, NodeId, Integer) -> StateT TypeCheckerState (Either CheckFailure) ()

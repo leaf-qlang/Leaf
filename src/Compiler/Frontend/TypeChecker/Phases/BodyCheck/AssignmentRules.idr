@@ -8,9 +8,11 @@ import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.ASTPhases
+import Compiler.Frontend.Source
 import Compiler.Frontend.TypeChecker.TcType
 import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.Syntax.Operator
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Unification
 
 %default total
 
@@ -24,7 +26,7 @@ recordedResolvedExpressionType typedExpression = do
   checkerState <- get
   case lookup typedExpression.astInfo.nodeId checkerState.inferenceState.expressionTypes of
     Just expressionType => liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences expressionType)
-    Nothing => unreachable __FILE__ {function = "recordedResolvedExpressionType"} {reason = "an expression on an assignment target's path was not typed before the path"}
+    Nothing => unreachable __FILE__ {function = "recordedResolvedExpressionType"} {reason = "an expression on the path to a place was not typed before the path"}
 
 mutual
   ||| The reference types a write to an element or a component of `placeObject` goes
@@ -36,11 +38,13 @@ mutual
     referenceTypesToReachObject <- referenceTypesWrittenThroughToReachPlace placeObject
     pure (referenceTypesAround objectType ++ referenceTypesToReachObject)
 
-  ||| The reference types a write to the place an expression names goes through, as in
-  ||| Rust's place expressions: an index or a tuple index reaches its place through its
-  ||| object, and a dereference through the one reference it dereferences. Any other
-  ||| expression, such as a local's name or a call, starts the path, so the references in
-  ||| its own type are not written through: `r = s;` writes `r` itself.
+  ||| The reference types a write to the place an expression names, or a mutable borrow of
+  ||| it, goes through, as in Rust's place expressions: an index or a tuple index reaches
+  ||| its place through its object, and a dereference through the one reference it
+  ||| dereferences. Any other expression, such as a local's name or a call, starts the
+  ||| path, so the references in its own type are not written through: `r = s;` writes `r`
+  ||| itself.
+  export
   referenceTypesWrittenThroughToReachPlace : (placeExpression : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) (List TcType)
   referenceTypesWrittenThroughToReachPlace (MkAstNode _ _ placeNode) =
     case placeNode of
@@ -52,8 +56,8 @@ mutual
         pure (referenceType :: referenceTypesToReachReference)
       _ => pure []
 
-||| The reference types a write to an assignment target goes through, once the target and
-||| the assigned value are typed.
+||| The reference types a write to an assignment target goes through, once the target is
+||| typed.
 export
 referenceTypesWrittenThroughToReachAssignmentTarget : AssignmentTargetNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) (List TcType)
 referenceTypesWrittenThroughToReachAssignmentTarget targetNode =
@@ -66,3 +70,75 @@ referenceTypesWrittenThroughToReachAssignmentTarget targetNode =
       referenceType <- recordedResolvedExpressionType dereferencedReference
       referenceTypesToReachReference <- referenceTypesWrittenThroughToReachPlace dereferencedReference
       pure (referenceType :: referenceTypesToReachReference)
+
+||| A qbit reference is a reference whose referent holds an owned qbit. Quantum operations
+||| update the qubits behind it, and nothing else may change what it reaches.
+isQbitReference : (resolvedReferenceType : TcType) -> Bool
+isQbitReference resolvedReferenceType =
+  case resolvedReferenceType of
+    TcReferenceType _ referencedType => resolvedTypeHoldsOwnedQbit referencedType
+    _ => False
+
+||| Runs once the target is typed, before the assigned value is checked, and returns
+||| whether it recorded the write check for writeback. A write through a qbit reference
+||| that is already known is AssignmentThroughQbitReference at the target: the place behind
+||| a qbit reference has the type the reference gives it, without quantum usage, so
+||| checking an owned qubit against it first would report a type mismatch instead (`p.0 =
+||| q;` with `p: &(qbit, i32)`). A referent that still holds an open general variable may
+||| yet hold an owned qbit, so the write check is then recorded and run at writeback, once
+||| every referent is final. Recording it before the value is checked keeps the diagnostic
+||| independent of where a referent's type is fixed, the value included, and a dereference
+||| on the target's path, recorded while the target was typed, still runs first: `*r = [q;
+||| 0];` with `r: &[_; 0]` is DereferenceOfQbitReference at `*r`, as it is when the
+||| referent is known to be `[qbit; 0]`.
+export
+checkWriteThroughReferencesBeforeValue : (targetSpan : SourceSpan) -> (referenceTypesWrittenThrough : List TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
+checkWriteThroughReferencesBeforeValue targetSpan referenceTypesWrittenThrough = do
+  resolvedReferenceTypes <- liftInferenceOperationIntoTypeChecker (traverse resolveTcTypeThroughParentReferences referenceTypesWrittenThrough)
+  if any isQbitReference resolvedReferenceTypes
+    then liftTypeError (AssignmentThroughQbitReference targetSpan)
+    else do
+      referenceTypesHoldNoOpenGeneralVariable <- traverse typeHoldsNoOpenGeneralVariable resolvedReferenceTypes
+      if all id referenceTypesHoldNoOpenGeneralVariable
+        then pure False
+        else do
+          recordDeferredTypeRuleCheck (DeferredWriteThroughReferencesCheck targetSpan referenceTypesWrittenThrough)
+          pure True
+
+||| The write check for referents whose types are known: a write through a qbit reference
+||| is AssignmentThroughQbitReference at the target, and a write through any other shared
+||| reference is AssignmentThroughSharedReference. A write that goes through both kinds is
+||| AssignmentThroughQbitReference. It runs after the assigned value is checked, as rustc
+||| reports a type error before a write through a shared reference, or at writeback for a
+||| check that checkWriteThroughReferencesBeforeValue recorded.
+export
+checkWriteThroughReferences : (targetSpan : SourceSpan) -> (referenceTypesWrittenThrough : List TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+checkWriteThroughReferences targetSpan referenceTypesWrittenThrough = do
+  resolvedReferenceTypes <- liftInferenceOperationIntoTypeChecker (traverse resolveTcTypeThroughParentReferences referenceTypesWrittenThrough)
+  if any isQbitReference resolvedReferenceTypes
+    then liftTypeError (AssignmentThroughQbitReference targetSpan)
+    else when (any isSharedReference resolvedReferenceTypes) $
+      liftTypeError (AssignmentThroughSharedReference targetSpan)
+  where
+    isSharedReference : TcType -> Bool
+    isSharedReference resolvedReferenceType =
+      case resolvedReferenceType of
+        TcReferenceType SharedBorrow _ => True
+        _ => False
+
+||| A mutable borrow of a place reached through a qbit reference would let the place
+||| change, so it is AssignmentThroughQbitReference at the borrow, as a write would be
+||| (`&mut p.1` with `p: &(qbit, i32)`). Whether the place may otherwise be borrowed
+||| mutably is pass C's check. A referent that still holds an open general variable may
+||| yet hold an owned qbit, so while no qbit reference is known, the check is recorded and
+||| repeated at writeback, once every referent is final.
+export
+checkMutableBorrowThroughReferences : (borrowSpan : SourceSpan) -> (referenceTypesBorrowedThrough : List TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+checkMutableBorrowThroughReferences borrowSpan referenceTypesBorrowedThrough = do
+  resolvedReferenceTypes <- liftInferenceOperationIntoTypeChecker (traverse resolveTcTypeThroughParentReferences referenceTypesBorrowedThrough)
+  if any isQbitReference resolvedReferenceTypes
+    then liftTypeError (AssignmentThroughQbitReference borrowSpan)
+    else do
+      referenceTypesHoldNoOpenGeneralVariable <- traverse typeHoldsNoOpenGeneralVariable resolvedReferenceTypes
+      unless (all id referenceTypesHoldNoOpenGeneralVariable) $
+        recordDeferredTypeRuleCheck (DeferredMutableBorrowThroughReferencesCheck borrowSpan referenceTypesBorrowedThrough)

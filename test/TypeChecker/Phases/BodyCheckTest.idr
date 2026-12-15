@@ -1316,6 +1316,45 @@ referenceTests = Test.do
   test "a slot of a mutable slice of qubit references can be replaced" $
     signaturesAndBodiesOutcome "fn f(a: &mut [&qbit], q: &qbit) { a[0] = q; }" `shouldBe` accepted
 
+  test "a classical component behind a qbit reference cannot be assigned" $
+    signaturesAndBodiesOutcome "fn f(p: &(qbit, i32)) { p.1 = 5; }"
+      `shouldBe` rejectedWith (AssignmentThroughQbitReference (spanAt 1 25))
+
+  test "a classical component behind a qbit reference cannot be compound-assigned" $
+    signaturesAndBodiesOutcome "fn f(p: &(qbit, i32)) { p.1 += 1; }"
+      `shouldBe` rejectedWith (AssignmentThroughQbitReference (spanAt 1 25))
+
+  test "a classical component behind a qbit reference cannot be mutably borrowed" $
+    signaturesAndBodiesOutcome "fn f(p: &(qbit, i32)) { let m = &mut p.1; }"
+      `shouldBe` rejectedWith (AssignmentThroughQbitReference (spanAt 1 33))
+
+  test "a component of an element behind a qbit reference cannot be assigned" $
+    signaturesAndBodiesOutcome "fn f(ps: &[(qbit, i32)]) { ps[0].1 = 5; }"
+      `shouldBe` rejectedWith (AssignmentThroughQbitReference (spanAt 1 28))
+
+  test "a qubit component behind a qbit reference cannot be replaced" $
+    signaturesAndBodiesOutcome "fn f(p: &(qbit, i32), q: qbit) { p.0 = q; }"
+      `shouldBe` rejectedWith (AssignmentThroughQbitReference (spanAt 1 34))
+
+  test "a qubit element behind a qbit reference cannot be replaced" $
+    signaturesAndBodiesOutcome "fn f(qs: &[qbit], q: qbit) { qs[0] = q; }"
+      `shouldBe` rejectedWith (AssignmentThroughQbitReference (spanAt 1 30))
+
+  test "a classical component behind a qbit reference can be read" $
+    signaturesAndBodiesOutcome "fn f(p: &(qbit, i32)) -> i32 { let n = p.1; n }" `shouldBe` accepted
+
+  test "a write through both a shared and a qbit reference is a write through a qbit reference" $
+    signaturesAndBodiesOutcome "fn f(rr: & &(qbit, i32)) { rr.1 = 5; }"
+      `shouldBe` rejectedWith (AssignmentThroughQbitReference (spanAt 1 28))
+
+  test "a write is through a qbit reference when an inferred referent type later holds a qubit" $
+    signaturesAndBodiesOutcome "fn f(q: qbit) { let mut x; let e = (x, 1); let r = &e; r.1 = 2; x = q; }"
+      `shouldBe` rejectedWith (AssignmentThroughQbitReference (spanAt 1 56))
+
+  test "a mutable borrow is through a qbit reference when an inferred referent type later holds a qubit" $
+    signaturesAndBodiesOutcome "fn f(q: qbit) { let mut x; let e = (x, 1); let r = &e; let m = &mut r.1; x = q; }"
+      `shouldBe` rejectedWith (AssignmentThroughQbitReference (spanAt 1 64))
+
   -- Waits for step 9 (calls).
   -- test "a mutable reference is accepted where a shared one is expected" $
   --   signaturesAndBodiesOutcome "classical fn read(x: &i32) -> i32 { x + 0 } fn f() -> i32 { let mut v = 5; let r = &mut v; read(r) }"
@@ -1331,6 +1370,20 @@ dereferenceTests : List TestResult
 dereferenceTests = Test.do
   test "a dereference of a shared or mutable reference reads its referent" $
     signaturesAndBodiesOutcome "fn f(r: &i32, m: &mut i32) -> i32 { let x: i32 = *r; let y: i32 = *m; x + y }" `shouldBe` accepted
+
+  test "a dereferenced mutable reference can be assigned" $
+    signaturesAndBodiesOutcome "fn f(r: &mut i32) { *r = 5; }" `shouldBe` accepted
+
+  test "a dereferenced mutable reference can be compound-assigned" $
+    signaturesAndBodiesOutcome "fn f(r: &mut i32) { *r += 1; }" `shouldBe` accepted
+
+  test "a dereferenced shared reference cannot be assigned" $
+    signaturesAndBodiesOutcome "fn f(r: &i32) { *r = 5; }"
+      `shouldBe` rejectedWith (AssignmentThroughSharedReference (spanAt 1 17))
+
+  test "a dereferenced shared reference cannot be compound-assigned" $
+    signaturesAndBodiesOutcome "fn f(r: &i32) { *r += 1; }"
+      `shouldBe` rejectedWith (AssignmentThroughSharedReference (spanAt 1 17))
 
   test "a double dereference reads through two references" $
     signaturesAndBodiesOutcome "fn f() -> i32 { let x = 5; let r = &x; let rr = &r; **rr }" `shouldBe` accepted
@@ -1366,6 +1419,10 @@ dereferenceTests = Test.do
   --   signaturesAndBodiesOutcome "fn f(q: &qbit) { H(*q); }"
   --     `shouldBe` rejectedWith (DereferenceOfQbitReference (spanAt 1 20))
 
+  test "a dereferenced qbit reference cannot be assigned" $
+    signaturesAndBodiesOutcome "fn f(q: &qbit, p: qbit) { *q = p; }"
+      `shouldBe` rejectedWith (DereferenceOfQbitReference (spanAt 1 27))
+
   test "a reference to an aggregate holding a qubit cannot be dereferenced" $
     signaturesAndBodiesOutcome "fn f(p: &(qbit, i32)) { let n = *p; }"
       `shouldBe` rejectedWith (DereferenceOfQbitReference (spanAt 1 33))
@@ -1380,6 +1437,26 @@ dereferenceTests = Test.do
 
   test "a dereference is accepted when an inferred referent type becomes classical" $
     signaturesAndBodiesOutcome "fn f() { let e = []; let r = &e; let s = &*r; let b: [i32; 0] = e; }" `shouldBe` accepted
+
+  test "a dereference target is rejected when an inferred referent type becomes a qubit" $
+    signaturesAndBodiesOutcome "fn f() { let e = []; let r = &e; *r = []; let b: [qbit; 0] = e; }"
+      `shouldBe` rejectedWith (DereferenceOfQbitReference (spanAt 1 34))
+
+  test "a write through a dereferenced shared reference is reported once an inferred referent type becomes classical" $
+    signaturesAndBodiesOutcome "fn f() { let e = []; let r = &e; *r = []; let b: [i32; 0] = e; }"
+      `shouldBe` rejectedWith (AssignmentThroughSharedReference (spanAt 1 34))
+
+  test "a dereference target is rejected when the assigned value makes its referent a qubit array" $
+    signaturesAndBodiesOutcome "fn f(q: qbit) { let xs = []; let r = &xs; *r = [q; 0]; }"
+      `shouldBe` rejectedWith (DereferenceOfQbitReference (spanAt 1 43))
+
+  test "a dereference on a target's path is rejected when the assigned value makes its referent hold a qubit" $
+    signaturesAndBodiesOutcome "fn f(q: qbit) { let mut x; let e = (x, 1); let r = &e; (*r).0 = q; }"
+      `shouldBe` rejectedWith (DereferenceOfQbitReference (spanAt 1 56))
+
+  test "a dereference target is rejected when the assigned value puts a qubit behind its referent" $
+    signaturesAndBodiesOutcome "fn f(q: qbit) { let mut x; let e = (&x, 1); let r = &e; *r = (&q, 2); }"
+      `shouldBe` rejectedWith (DereferenceOfQbitReference (spanAt 1 57))
 
   test "a dereferenced slice used by value is first checked for a qubit once its element type is known" $
     signaturesAndBodiesOutcome "fn f() { let e = []; let r = &e[..]; *r; let b: [qbit; 0] = e; }"
