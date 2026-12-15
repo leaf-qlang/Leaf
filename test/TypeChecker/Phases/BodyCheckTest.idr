@@ -2740,9 +2740,6 @@ effectOrderTests = Test.do
     signaturesAndBodiesOutcome "fn f(c: bool, a: classical fn(x: i32) -> i32, b: unitary fn(x: i32) -> i32) { let g = if c { a } else { b }; let h: uncompsafe fn(x: i32) -> i32 = g; }"
       `shouldBe` rejectedWith (TypeMismatch (fnType EffectUncompsafe [i32] i32) (fnType EffectUnitary [i32] i32) (spanAt 1 148))
 
--- Recursive inference constraints: an inferred type cannot contain itself.
--- The occurs check reports CannotInferType where the type would be made to
--- contain itself.
 inferenceOccursCheckTests : List TestResult
 inferenceOccursCheckTests = Test.do
   -- `x` has the type [e; 0] for an open element type e, so checking the element
