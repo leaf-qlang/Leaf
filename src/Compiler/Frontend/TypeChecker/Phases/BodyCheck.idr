@@ -841,9 +841,11 @@ mutual
   ||| the assignment. The target is typed first so that the value can be checked against
   ||| the place's type, and a break in it still counts as reached when the value diverges:
   ||| both break values join, as every break value does in Rust. Once the target is typed,
-  ||| checkWriteThroughReferencesBeforeValue reports a write through a known qbit reference,
-  ||| one whose referent holds an owned qubit, as AssignmentThroughQbitReference, and
-  ||| records the write check for writeback while a referent's type is still open.
+  ||| checkAssignmentTargetIsPartOfLocalOrParameter reports a target that is, or is part of,
+  ||| a constant or a function, and checkWriteThroughReferencesBeforeValue reports a write
+  ||| through a known qbit reference, one whose referent holds an owned qubit, as
+  ||| AssignmentThroughQbitReference, and records the write check for writeback while a
+  ||| referent's type is still open.
   ||| Otherwise checkWriteThroughReferences runs after the value, and also reports a write
   ||| through any other shared reference as AssignmentThroughSharedReference. Whether the
   ||| place is initialized, mutable or holds an unconsumed qubit is pass C's check.
@@ -853,6 +855,7 @@ mutual
     let pathDivergedBeforeAssignment = checkerStateBeforeAssignment.inferenceState.currentPathDiverges
     placeType <- typeAssignmentTargetPlace targetInfo.span targetNode
     referenceTypesWrittenThrough <- referenceTypesWrittenThroughToReachAssignmentTarget targetNode
+    checkAssignmentTargetIsPartOfLocalOrParameter targetInfo.span targetNode referenceTypesWrittenThrough
     writeCheckRecordedForWriteback <- checkWriteThroughReferencesBeforeValue targetInfo.span referenceTypesWrittenThrough
     checkerStateAfterTarget <- get
     let pathDivergedAfterTarget = checkerStateAfterTarget.inferenceState.currentPathDiverges

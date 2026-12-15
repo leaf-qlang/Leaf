@@ -94,9 +94,10 @@ initializationTests = Test.do
     typeCheckOutcome "fn f() { let x = 1; x += 1; }"
       `shouldBe` rejectedWith (ImmutableAssignment "x" (spanAt 1 21))
 
+  -- Pass B already rejects it (step 8).
   test "a constant cannot be assigned" $
     typeCheckOutcome "const N: i32 = 1; fn f() { N = 2; }"
-      `shouldBe` rejectedWith (ImmutableAssignment "N" (spanAt 1 28))
+      `shouldBe` rejectedWith (InvalidAssignmentTarget "constant" "N" (spanAt 1 28))
 
 -- Linearity
 linearityTests : List TestResult

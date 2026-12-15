@@ -672,6 +672,40 @@ operatorTests = Test.do
     signaturesAndBodiesOutcome "fn f(i: usize) { let a = []; let y = -a[i]; }"
       `shouldBe` rejectedWith (CannotInferType (spanAt 1 22))
 
+-- Assignment targets: only a local or a parameter, or a part of one, can be assigned
+assignmentTargetTests : List TestResult
+assignmentTargetTests = Test.do
+  test "a constant cannot be assigned" $
+    signaturesAndBodiesOutcome "const N: i32 = 1; fn f() { N = 2; }"
+      `shouldBe` rejectedWith (InvalidAssignmentTarget "constant" "N" (spanAt 1 28))
+
+  test "a constant cannot be compound-assigned" $
+    signaturesAndBodiesOutcome "const N: i32 = 1; fn f() { N += 2; }"
+      `shouldBe` rejectedWith (InvalidAssignmentTarget "constant" "N" (spanAt 1 28))
+
+  test "a function cannot be assigned" $
+    signaturesAndBodiesOutcome "fn g() {} fn f() { g = g; }"
+      `shouldBe` rejectedWith (InvalidAssignmentTarget "function" "g" (spanAt 1 20))
+
+  test "a prelude gate cannot be assigned" $
+    signaturesAndBodiesOutcome "fn f() { H = H; }"
+      `shouldBe` rejectedWith (InvalidAssignmentTarget "function" "H" (spanAt 1 10))
+
+  test "an element of a constant array cannot be assigned" $
+    signaturesAndBodiesOutcome "const A: [i32; 2] = [1, 2]; fn f() { A[0] = 5; }"
+      `shouldBe` rejectedWith (InvalidAssignmentTarget "constant" "A" (spanAt 1 38))
+
+  test "a part of a constant tuple cannot be assigned" $
+    signaturesAndBodiesOutcome "const P: (i32, [i32; 2]) = (1, [2, 3]); fn f() { P.1[0] = 5; }"
+      `shouldBe` rejectedWith (InvalidAssignmentTarget "constant" "P" (spanAt 1 50))
+
+  test "a write through a reference a constant holds is through a shared reference" $
+    signaturesAndBodiesOutcome "const R: &[i32; 1] = &[5]; fn f() { R[0] = 1; }"
+      `shouldBe` rejectedWith (AssignmentThroughSharedReference (spanAt 1 37))
+
+  test "locals, parameters and their parts can be assigned" $
+    signaturesAndBodiesOutcome "fn f(mut p: i32, mut a: [i32; 2]) { let mut x = 1; x = 2; p = 3; a[0] = 4; }" `shouldBe` accepted
+
 -- Compound assignment
 recordedCoercionsAreOneBitToBool : TypeTables -> Bool
 recordedCoercionsAreOneBitToBool typeTables =
@@ -2995,6 +3029,7 @@ runBodyCheckTests =
     , blockTests
     , quantumUsageTests
     , operatorTests
+    , assignmentTargetTests
     , compoundAssignmentTests
     , castTests
     , conditionalTests

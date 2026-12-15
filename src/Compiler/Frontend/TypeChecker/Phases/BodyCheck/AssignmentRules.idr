@@ -11,6 +11,7 @@ import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.Source
 import Compiler.Frontend.TypeChecker.TcType
 import Compiler.Frontend.Syntax.AST
+import Compiler.Frontend.Syntax.Name
 import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Unification
 
@@ -70,6 +71,63 @@ referenceTypesWrittenThroughToReachAssignmentTarget targetNode =
       referenceType <- recordedResolvedExpressionType dereferencedReference
       referenceTypesToReachReference <- referenceTypesWrittenThroughToReachPlace dereferencedReference
       pure (referenceType :: referenceTypesToReachReference)
+
+||| The symbol whose own value holds the place an expression names: a name, or an index
+||| or a tuple index of such a place. A dereference, or any other expression, holds no
+||| place of a symbol's own value.
+rootSymbolOfPlace : (placeExpression : ResolvedExpr) -> Maybe SymbolId
+rootSymbolOfPlace (MkAstNode _ _ placeNode) =
+  case placeNode of
+    ExprName (MkAstNode _ _ resolvedName) => Just resolvedName.nameNodeSymbolId
+    ExprIndex indexedObject _ => rootSymbolOfPlace indexedObject
+    ExprTupleIndex tupleObject _ => rootSymbolOfPlace tupleObject
+    _ => Nothing
+
+||| The symbol whose own value holds the place an assignment target names, as for
+||| rootSymbolOfPlace: `x` for `x = v`, `x[i].0 = v` and `x.0 += v`, and none for `*r = v`.
+rootSymbolOfAssignmentTarget : AssignmentTargetNode ResolvedAstPhase -> Maybe SymbolId
+rootSymbolOfAssignmentTarget targetNode =
+  case targetNode of
+    AssignTargetName (MkAstNode _ _ resolvedName) => Just resolvedName.nameNodeSymbolId
+    AssignTargetIndex indexedObject _ => rootSymbolOfPlace indexedObject
+    AssignTargetTupleIndex tupleObject _ => rootSymbolOfPlace tupleObject
+    AssignTargetField _ _ => unreachable __FILE__ {function = "rootSymbolOfAssignmentTarget"} {reason = "typing a field target never succeeds"}
+    AssignTargetDereference _ => Nothing
+
+||| Only a local variable or a parameter has a place of its own to assign. A constant's
+||| value is copied wherever the constant is used, and a function names code, so assigning
+||| one is InvalidAssignmentTarget at the target, as rustc reports E0070 (`N = 2;`, `N +=
+||| 1;`, `g = g;`). Leaf also rejects writing a part of a constant's value, `N[0] = 1;` or
+||| `N.0 = 1;`, which Rust accepts with a warning: the write would go to a copy and be lost
+||| (decided 2026-12-15). Runs once the target is typed. A write that goes through a
+||| reference is left to the reference rules: a constant holds no `&mut`, so a write
+||| through a reference it holds is AssignmentThroughSharedReference.
+export
+checkAssignmentTargetIsPartOfLocalOrParameter : (targetSpan : SourceSpan) -> AssignmentTargetNode ResolvedAstPhase -> (referenceTypesWrittenThrough : List TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+checkAssignmentTargetIsPartOfLocalOrParameter targetSpan targetNode referenceTypesWrittenThrough =
+  when (null referenceTypesWrittenThrough) $
+    case rootSymbolOfAssignmentTarget targetNode of
+      Nothing => pure ()
+      Just rootSymbolId => do
+        checkerState <- get
+        case lookup rootSymbolId checkerState.typeTables.symbols of
+          Nothing => unreachable __FILE__ {function = "checkAssignmentTargetIsPartOfLocalOrParameter"} {reason = "the target's root symbol is not in the symbol table"}
+          Just rootSymbolInfo =>
+            case rootSymbolInfo.symbolKind of
+              SymbolLocalBinding => pure ()
+              SymbolFunctionParameter => pure ()
+              SymbolSelfReceiverParameter => pure ()
+              SymbolConstant => liftTypeError (InvalidAssignmentTarget "constant" rootSymbolInfo.declaredName targetSpan)
+              SymbolFunction => liftTypeError (InvalidAssignmentTarget "function" rootSymbolInfo.declaredName targetSpan)
+              SymbolAssociatedFunction => liftTypeError (InvalidAssignmentTarget "function" rootSymbolInfo.declaredName targetSpan)
+              SymbolMethod => liftTypeError (InvalidAssignmentTarget "method" rootSymbolInfo.declaredName targetSpan)
+              SymbolModule => liftTypeError (InvalidAssignmentTarget "module" rootSymbolInfo.declaredName targetSpan)
+              SymbolStruct => liftTypeError (InvalidAssignmentTarget "struct" rootSymbolInfo.declaredName targetSpan)
+              SymbolField => liftTypeError (InvalidAssignmentTarget "field" rootSymbolInfo.declaredName targetSpan)
+              SymbolEnum => liftTypeError (InvalidAssignmentTarget "enum" rootSymbolInfo.declaredName targetSpan)
+              SymbolEnumVariant => liftTypeError (InvalidAssignmentTarget "enum variant" rootSymbolInfo.declaredName targetSpan)
+              SymbolQEnum => liftTypeError (InvalidAssignmentTarget "qenum" rootSymbolInfo.declaredName targetSpan)
+              SymbolQEnumVariant => liftTypeError (InvalidAssignmentTarget "qenum variant" rootSymbolInfo.declaredName targetSpan)
 
 ||| A qbit reference is a reference whose referent holds an owned qbit. Quantum operations
 ||| update the qubits behind it, and nothing else may change what it reaches.
