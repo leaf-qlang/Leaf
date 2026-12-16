@@ -37,6 +37,7 @@ import Compiler.Frontend.TypeChecker.Phases.BodyCheck.CastRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.AggregateRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ReferenceRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.AssignmentRules
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.CallRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ControlFlowRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.BindingRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Writeback
@@ -167,6 +168,17 @@ isPreludeParamFunction (MkAstNode calleeInfo calleeMetadata (ExprName (MkAstNode
     Nothing => pure False
 isPreludeParamFunction _ = pure False
 
+isPreludeFunction : ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) Bool
+isPreludeFunction (MkAstNode calleeInfo calleeMetadata (ExprName (MkAstNode nameInfo nameMetadata calleeName))) = do
+  checkerState <- get
+  case lookup calleeName.nameNodeSymbolId checkerState.typeTables.symbols of
+    Just symbolInfo =>
+      case symbolInfo.origin of
+        PreludeSymbol => pure True
+        _ => pure False
+    Nothing => pure False
+isPreludeFunction _ = pure False
+
 --------------------------------------------------------------------------------
 -- Pass B: expressions and statements
 --------------------------------------------------------------------------------
@@ -255,7 +267,7 @@ mutual
         calleeIsPreludeParam <- isPreludeParamFunction callee
         if calleeIsPreludeParam
           then inferPreludeParamCall callee arguments
-          else ?inferExpressionCallHole
+          else inferCallType expressionInfo callee arguments
       ExprMethodCall receiver name arguments => ?inferExpressionMethodCallHole
       ExprField object name => ?inferExpressionFieldHole
       ExprTupleIndex tuple indexText => do
@@ -530,6 +542,32 @@ mutual
             pure (TcPrimitiveType TypPrimParam)
           (MkAstNode _ _ (ExprName _), _) => liftTypeError (WrongArgumentCount 1 (length callArguments) expressionInfo.span)
           _ => unreachable __FILE__ {function = "inferExpression"} {reason = "isPreludeParamFunction recognizes only a name as the Param callee"}
+
+  ||| A call of a declared function or of a function-typed value. The callee is typed first,
+  ||| so a callee that cannot be called is reported before the argument count, and the
+  ||| argument count before the arguments. Each argument is then checked against its
+  ||| parameter's type, which may coerce it. A user function follows its declared owned and
+  ||| reference parameters: it has no implicit borrowed form. The call has the function's
+  ||| result type, and its CallResolution records the callee and how each argument is passed.
+  ||| A builtin callee and a prelude function other than Param have their own call rules.
+  inferCallType : (callInfo : AstInfo) -> (callee : ResolvedExpr) -> (callArguments : List ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
+  inferCallType callInfo callee callArguments =
+    case callee of
+      MkAstNode _ _ (ExprBuiltin builtin) => ?inferCallTypeBuiltinCalleeHole
+      _ => do
+        calleeType <- inferExpression callee
+        calleeIsPreludeFunction <- isPreludeFunction callee
+        if calleeIsPreludeFunction
+          then ?inferCallTypePreludeFunctionCalleeHole
+          else do
+            (parameterTypes, resultType) <- calledFunctionParameterAndResultTypes callInfo.span calleeType
+            checkArgumentCount callInfo.span (length parameterTypes) (length callArguments)
+            traverse_
+              (\(parameterType, argument) => checkExpression parameterType (assert_smaller callArguments argument))
+              (zip parameterTypes callArguments)
+            callResolution <- callResolutionOfUserFunctionOrValueCall callee parameterTypes
+            recordCallResolution callInfo.nodeId callResolution
+            pure resultType
 
   ||| As in Rust, a block with a tail has the tail's type, even when the tail is unreachable.
   ||| A block without a tail is `!` when its path has diverged, and `()` otherwise. A block

@@ -284,6 +284,14 @@ provenanceAndFlowTests = Test.do
   test "a child reborrow ends before the parent is used again" $
     typeCheckOutcome "fn f(qs: &[qbit]) { let r = &qs[0]; H(r); H(&qs[0]); }" `shouldBe` accepted
 
+  -- As in Rust, a field of a tuple literal at a coercion site is itself a coercion site.
+  test "a reference written into a tuple literal at a call is reborrowed" $
+    typeCheckOutcome "fn g(p: (&mut i32, i32)) { *p.0 += p.1; } fn f() { let mut v = 1; let r = &mut v; g((r, 2)); *r += 1; }" `shouldBe` accepted
+
+  test "a reference stored in a tuple built without an expected type is moved" $
+    typeCheckOutcome "fn g(p: (&mut i32, i32)) { *p.0 += p.1; } fn f() { let mut v = 1; let r = &mut v; let t = (r, 2); g(t); *r += 1; }"
+      `shouldBe` rejectedWith (UseAfterMove "r" (spanAt 1 106))
+
   test "a live child reborrow suspends conflicting parent access" $
     typeCheckOutcome "fn f(qs: &[qbit]) { let r = &qs[0]; H(&qs[0]); H(r); }"
       `shouldBe` rejectedWith (OverlappingBorrow (spanAt 1 39))

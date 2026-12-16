@@ -28,21 +28,19 @@ functionSignatureTests = Test.do
   test "a function with primitive parameters and result type-checks" $
     signaturesAndBodiesOutcome "fn add(x: i32, y: i32) -> i32 { x + y }" `shouldBe` accepted
 
-  -- Waits for step 9 (calls).
-  -- test "an omitted return type is unit" $
-  --   signaturesAndBodiesOutcome "fn f() {} fn g() { let u: () = f(); }" `shouldBe` accepted
+  test "an omitted return type is unit" $
+    signaturesAndBodiesOutcome "fn f() {} fn g() { let u: () = f(); }" `shouldBe` accepted
 
-  -- Waits for step 9 (calls).
-  -- test "a call has the callee's declared result type" $
-  --   signaturesAndBodiesOutcome "fn f(x: i32) -> i32 { x } fn g() -> i32 { f(1) }" `shouldBe` accepted
+  test "a call has the callee's declared result type" $
+    signaturesAndBodiesOutcome "fn f(x: i32) -> i32 { x } fn g() -> i32 { f(1) }" `shouldBe` accepted
 
-  -- test "a call's argument is checked against the declared parameter type" $
-  --   signaturesAndBodiesOutcome "fn f(x: i32) -> i32 { x } fn g() -> i32 { f(true) }"
-  --     `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 45))
+  test "a call's argument is checked against the declared parameter type" $
+    signaturesAndBodiesOutcome "fn f(x: i32) -> i32 { x } fn g() -> i32 { f(true) }"
+      `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 45))
 
-  -- test "a call's declared result type must fit its use" $
-  --   signaturesAndBodiesOutcome "fn f() -> bool { true } fn g() -> i32 { f() }"
-  --     `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 41))
+  test "a call's declared result type must fit its use" $
+    signaturesAndBodiesOutcome "fn f() -> bool { true } fn g() -> i32 { f() }"
+      `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 41))
 
   test "parameters may be shared and mutable references to values and slices" $
     signaturesAndBodiesOutcome "fn f(a: &i32, b: &mut i32, c: &[i32], d: &mut [i32]) {}" `shouldBe` accepted
@@ -58,19 +56,16 @@ functionSignatureTests = Test.do
   --   signaturesAndBodiesOutcome "general fn phase_kickback(qs: [qbit; 4], oracle: unitary fn(qs: [qbit; 4], target: qbit) -> ([qbit; 4], qbit)) -> [qbit; 4] { let ancilla = qalloc(); let (qs, ancilla) = oracle(qs, ancilla); discard(ancilla); qs }"
   --     `shouldBe` accepted
 
-  -- Waits for step 9 (calls).
-  -- test "a function type without an effect or result is general and returns unit" $
-  --   signaturesAndBodiesOutcome "fn run(g: fn(value: i32)) { g(1); }" `shouldBe` accepted
+  test "a function type without an effect or result is general and returns unit" $
+    signaturesAndBodiesOutcome "fn run(g: fn(value: i32)) { g(1); }" `shouldBe` accepted
 
-  -- Waits for step 9 (calls).
-  -- test "a declared function is a value of its function type" $
-  --   signaturesAndBodiesOutcome "classical fn inc(x: i32) -> i32 { x + 1 } fn run(g: classical fn(x: i32) -> i32) -> i32 { g(1) } fn main() -> i32 { run(inc) }"
-  --     `shouldBe` accepted
+  test "a declared function is a value of its function type" $
+    signaturesAndBodiesOutcome "classical fn inc(x: i32) -> i32 { x + 1 } fn run(g: classical fn(x: i32) -> i32) -> i32 { g(1) } fn main() -> i32 { run(inc) }"
+      `shouldBe` accepted
 
-  -- Waits for step 9 (calls).
-  -- test "parameter names do not take part in function type equality" $
-  --   signaturesAndBodiesOutcome "classical fn inc(y: i32) -> i32 { y + 1 } fn run(g: classical fn(x: i32) -> i32) -> i32 { g(1) } fn main() -> i32 { run(inc) }"
-  --     `shouldBe` accepted
+  test "parameter names do not take part in function type equality" $
+    signaturesAndBodiesOutcome "classical fn inc(y: i32) -> i32 { y + 1 } fn run(g: classical fn(x: i32) -> i32) -> i32 { g(1) } fn main() -> i32 { run(inc) }"
+      `shouldBe` accepted
 
   -- Waits for step 10 (casts in constant expressions).
   -- test "pub items type-check like private ones" $
@@ -128,19 +123,16 @@ affineQualifierTests = Test.do
 -- Forward references and recursion
 forwardReferenceTests : List TestResult
 forwardReferenceTests = Test.do
-  -- Waits for step 9 (calls).
-  -- test "a function may call a function declared later" $
-  --   signaturesAndBodiesOutcome "fn f() -> i32 { g() } fn g() -> i32 { 1 }" `shouldBe` accepted
+  test "a function may call a function declared later" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { g() } fn g() -> i32 { 1 }" `shouldBe` accepted
 
-  -- Waits for step 9 (calls).
-  -- test "a recursive function needs only its own signature" $
-  --   signaturesAndBodiesOutcome "classical fn fact(n: u32) -> u32 { if n == 0 { 1 } else { n * fact(n - 1) } }"
-  --     `shouldBe` accepted
+  test "a recursive function needs only its own signature" $
+    signaturesAndBodiesOutcome "classical fn fact(n: u32) -> u32 { if n == 0 { 1 } else { n * fact(n - 1) } }"
+      `shouldBe` accepted
 
-  -- Waits for step 9 (calls).
-  -- test "mutually recursive functions are not a declaration cycle" $
-  --   signaturesAndBodiesOutcome "fn even(n: u32) -> bool { if n == 0 { true } else { odd(n - 1) } } fn odd(n: u32) -> bool { if n == 0 { false } else { even(n - 1) } }"
-  --     `shouldBe` accepted
+  test "mutually recursive functions are not a declaration cycle" $
+    signaturesAndBodiesOutcome "fn even(n: u32) -> bool { if n == 0 { true } else { odd(n - 1) } } fn odd(n: u32) -> bool { if n == 0 { false } else { even(n - 1) } }"
+      `shouldBe` accepted
 
   test "a function may read a constant declared later" $
     signaturesAndBodiesOutcome "fn f() -> i32 { FIVE } const FIVE: i32 = 5;" `shouldBe` accepted
@@ -244,9 +236,8 @@ constantItemTests = Test.do
 -- Parameter names that resolve to constants
 constantParameterTests : List TestResult
 constantParameterTests = Test.do
-  -- Waits for step 9 (calls).
-  -- test "a parameter named like a unit constant is an irrefutable pattern" $
-  --   signaturesAndBodiesOutcome "const UNIT: () = (); fn f(UNIT: ()) {} fn g() { f(()); }" `shouldBe` accepted
+  test "a parameter named like a unit constant is an irrefutable pattern" $
+    signaturesAndBodiesOutcome "const UNIT: () = (); fn f(UNIT: ()) {} fn g() { f(()); }" `shouldBe` accepted
 
   test "a constant-name parameter keeps the constant's own type" $
     signaturesAndBodiesOutcome "const UNIT: () = (); fn f(UNIT: ()) {} fn g() -> () { UNIT }" `shouldBe` accepted
@@ -262,10 +253,9 @@ constantParameterTests = Test.do
 -- Const functions are classical
 constFunctionTests : List TestResult
 constFunctionTests = Test.do
-  -- Waits for step 9 (calls).
-  -- test "a const fn may be written classical" $
-  --   signaturesAndBodiesOutcome "const classical fn square(x: i32) -> i32 { x * x } classical fn f() -> i32 { square(3) }"
-  --     `shouldBe` accepted
+  test "a const fn may be written classical" $
+    signaturesAndBodiesOutcome "const classical fn square(x: i32) -> i32 { x * x } classical fn f() -> i32 { square(3) }"
+      `shouldBe` accepted
 
   test "a const fn cannot be written unitary" $
     signaturesAndBodiesOutcome "const unitary fn f() {}"

@@ -220,14 +220,12 @@ paramAndStringTests = Test.do
     signaturesAndBodiesOutcome "fn f(c: bool) { let t = Param(if c { \"a\" } else { \"b\" }); }"
       `shouldBe` rejectedWith (UnsupportedFeature "string literal" (spanAt 1 38))
 
-  -- Waits for step 9 (calls).
-  -- test "a user function named Param shadows the prelude Param" $
-  --   signaturesAndBodiesOutcome "fn Param(x: i32) -> i32 { x } fn f() -> i32 { Param(1) }" `shouldBe` accepted
+  test "a user function named Param shadows the prelude Param" $
+    signaturesAndBodiesOutcome "fn Param(x: i32) -> i32 { x } fn f() -> i32 { Param(1) }" `shouldBe` accepted
 
-  -- Waits for step 9 (calls).
-  -- test "a string literal passed to a user function named Param is unsupported" $
-  --   signaturesAndBodiesOutcome "fn Param(x: i32) -> i32 { x } fn f() -> i32 { Param(\"theta\") }"
-  --     `shouldBe` rejectedWith (UnsupportedFeature "string literal" (spanAt 1 53))
+  test "a string literal passed to a user function named Param is unsupported" $
+    signaturesAndBodiesOutcome "fn Param(x: i32) -> i32 { x } fn f() -> i32 { Param(\"theta\") }"
+      `shouldBe` rejectedWith (UnsupportedFeature "string literal" (spanAt 1 53))
 
   test "Param's argument must be a string literal" $
     signaturesAndBodiesOutcome "fn f() { let t = Param(5); }"
@@ -245,10 +243,9 @@ excludedConstructTests = Test.do
   --   signaturesAndBodiesOutcome "fn f() { let q = qalloc(); let t = tensor(q); }"
   --     `shouldBe` rejectedWith (UnsupportedFeature "tensor" (spanAt 1 36))
 
-  -- Waits for step 9 (calls).
-  -- test "the prelude phase function is unsupported" $
-  --   signaturesAndBodiesOutcome "fn f() { let p = phase(1.5); }"
-  --     `shouldBe` rejectedWith (UnsupportedFeature "phase" (spanAt 1 18))
+  test "the prelude phase function is unsupported" $
+    signaturesAndBodiesOutcome "fn f() { let p = phase(1.5); }"
+      `shouldBe` rejectedWith (UnsupportedFeature "phase" (spanAt 1 18))
 
   -- Waits for step 9 (builtin context diagnostics).
   -- test "a builtin used as a value is an invalid builtin context" $
@@ -303,9 +300,8 @@ excludedConstructTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let p = phase; }"
       `shouldBe` rejectedWith (UnsupportedFeature "phase" (spanAt 1 18))
 
-  -- Waits for step 9 (calls).
-  -- test "a user function named phase shadows the excluded prelude helper" $
-  --   signaturesAndBodiesOutcome "fn phase(x: f64) -> f64 { x } fn f() -> f64 { phase(1.5) }" `shouldBe` accepted
+  test "a user function named phase shadows the excluded prelude helper" $
+    signaturesAndBodiesOutcome "fn phase(x: f64) -> f64 { x } fn f() -> f64 { phase(1.5) }" `shouldBe` accepted
 
 -- Names
 nameTests : List TestResult
@@ -351,10 +347,9 @@ nameTests = Test.do
   test "a local may shadow a prelude function" $
     signaturesAndBodiesOutcome "fn f() -> i32 { let sin = 3; sin + 1 }" `shouldBe` accepted
 
-  -- Waits for step 9 (calls).
-  -- test "a function name used as a value has the function's type" $
-  --   signaturesAndBodiesOutcome "classical fn inc(x: i32) -> i32 { x + 1 } fn f() -> i32 { let g = inc; g(1) }"
-  --     `shouldBe` accepted
+  test "a function name used as a value has the function's type" $
+    signaturesAndBodiesOutcome "classical fn inc(x: i32) -> i32 { x + 1 } fn f() -> i32 { let g = inc; g(1) }"
+      `shouldBe` accepted
 
   test "a local may shadow a user function" $
     signaturesAndBodiesOutcome "fn g() -> bool { true } fn f() -> i32 { let g = 1; g + 1 }" `shouldBe` accepted
@@ -1309,15 +1304,13 @@ sliceTests = Test.do
   --   signaturesAndBodiesOutcome "fn f() { let qs: [qbit; 4] = qalloc(4); let qv: &[qbit] = &qs[..]; H(&qv[0]); CX(&qv[1], &qv[2]); discard(qs); }"
   --     `shouldBe` accepted
 
-  -- Waits for steps 8 and 9 (references and calls).
-  -- test "an array reference coerces to a slice at a call" $
-  --   signaturesAndBodiesOutcome "classical fn first(xs: &[i32]) -> i32 { xs[0] } fn f() -> i32 { let a = [1, 2, 3]; first(&a) }"
-  --     `shouldBe` accepted
+  test "an array reference coerces to a slice at a call" $
+    signaturesAndBodiesOutcome "classical fn first(xs: &[i32]) -> i32 { xs[0] } fn f() -> i32 { let a = [1, 2, 3]; first(&a) }"
+      `shouldBe` accepted
 
-  -- Waits for step 9 (calls).
-  -- test "an owned array does not coerce to a slice reference" $
-  --   signaturesAndBodiesOutcome "classical fn first(xs: &[i32]) -> i32 { xs[0] } fn f() -> i32 { let a = [1, 2, 3]; first(a) }"
-  --     `shouldBe` rejectedWith (TypeMismatch (ref (slice i32)) (array i32 3) (spanAt 1 90))
+  test "an owned array does not coerce to a slice reference" $
+    signaturesAndBodiesOutcome "classical fn first(xs: &[i32]) -> i32 { xs[0] } fn f() -> i32 { let a = [1, 2, 3]; first(a) }"
+      `shouldBe` rejectedWith (TypeMismatch (ref (slice i32)) (array i32 3) (spanAt 1 90))
 
 -- References
 referenceTests : List TestResult
@@ -1443,15 +1436,13 @@ referenceTests = Test.do
     signaturesAndBodiesOutcome "fn f(i: usize) { let e = []; let r = &e; let m = &mut r[i]; let b: [i32; 0] = e; }"
       `shouldBe` rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 50))
 
-  -- Waits for step 9 (calls).
-  -- test "a mutable reference is accepted where a shared one is expected" $
-  --   signaturesAndBodiesOutcome "classical fn read(x: &i32) -> i32 { x + 0 } fn f() -> i32 { let mut v = 5; let r = &mut v; read(r) }"
-  --     `shouldBe` accepted
+  test "a mutable reference is accepted where a shared one is expected" $
+    signaturesAndBodiesOutcome "classical fn read(x: &i32) -> i32 { x + 0 } fn f() -> i32 { let mut v = 5; let r = &mut v; read(r) }"
+      `shouldBe` accepted
 
-  -- Waits for step 9 (calls).
-  -- test "a shared reference is not accepted where a mutable one is expected" $
-  --   signaturesAndBodiesOutcome "classical fn bump(x: &mut [i32]) { x[0] = 1; } fn f() { let a = [1, 2]; bump(&a); }"
-  --     `shouldBe` rejectedWith (TypeMismatch (refMut (slice i32)) (ref (array i32 2)) (spanAt 1 78))
+  test "a shared reference is not accepted where a mutable one is expected" $
+    signaturesAndBodiesOutcome "classical fn bump(x: &mut [i32]) { x[0] = 1; } fn f() { let a = [1, 2]; bump(&a); }"
+      `shouldBe` rejectedWith (TypeMismatch (refMut (slice i32)) (ref (array i32 2)) (spanAt 1 78))
 
 -- Dereference
 dereferenceTests : List TestResult
@@ -1582,6 +1573,13 @@ memberTests = Test.do
       `shouldBe` rejectedWith (InvalidBinaryOperands "+" bool bool (spanAt 1 48))
 
 -- Calls
+sliceArgumentRecordsOnlyItsArrayToSliceCoercion : TypeTables -> Bool
+sliceArgumentRecordsOnlyItsArrayToSliceCoercion typeTables =
+  case Data.SortedMap.toList typeTables.coercions of
+    [(coercedNodeId, [ArrayToSlice 2])] =>
+      map show (lookup coercedNodeId typeTables.expressionTypes) == Just (show (ref (array i32 2)))
+    _ => False
+
 callTests : List TestResult
 callTests = Test.do
   test "a call must supply every parameter and no more" $
@@ -1600,31 +1598,166 @@ callTests = Test.do
       `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 51))
 
   test "a user function has no automatic borrowed form" $
-    signaturesAndBodiesOutcome "fn g(q: qbit) -> qbit { q } fn f() { let q = qalloc(); g(&q); discard(q); }"
-      `shouldBe` rejectedWith (TypeMismatch linearQbit qbitRef (spanAt 1 58))
+    signaturesAndBodiesOutcome "fn g(q: qbit) -> qbit { q } fn f(q: qbit) { g(&q); }"
+      `shouldBe` rejectedWith (TypeMismatch linearQbit qbitRef (spanAt 1 47))
+
+  -- Waits for step 11 (qalloc, discard and gates).
+  -- test "a user function has no automatic borrowed form for an allocated qubit" $
+  --   signaturesAndBodiesOutcome "fn g(q: qbit) -> qbit { q } fn f() { let q = qalloc(); g(&q); discard(q); }"
+  --     `shouldBe` rejectedWith (TypeMismatch linearQbit qbitRef (spanAt 1 58))
 
   test "a call must supply every parameter" $
     signaturesAndBodiesOutcome "fn g(x: i32, y: i32) -> i32 { x } fn f() -> i32 { g(1) }"
       `shouldBe` rejectedWith (WrongArgumentCount 2 1 (spanAt 1 51))
 
+  test "a call's callee is checked before its argument count" $
+    signaturesAndBodiesOutcome "fn f(x: i32) { x(1, 2); }"
+      `shouldBe` rejectedWith (NotCallable i32 (spanAt 1 16))
+
+  test "a call's argument count is checked before its arguments" $
+    signaturesAndBodiesOutcome "fn g(x: i32) {} fn f() { g(true + 1, 2); }"
+      `shouldBe` rejectedWith (WrongArgumentCount 1 2 (spanAt 1 26))
+
+  test "a callee whose type cannot be inferred is reported at its binding" $
+    signaturesAndBodiesOutcome "fn f() { let g; g(1); }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 14))
+
+  test "a call has the type of the function value's result" $
+    signaturesAndBodiesOutcome "fn f(g: fn(x: i32) -> bool) { let b: i32 = g(1); }"
+      `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 44))
+
+  test "a declared function's call passes owned values and shared classical references by value and threads mutable and qbit references" $
+    bimap show describeCallResolutions
+      (signaturesAndBodiesTables "fn g(x: i32, r: &[i32], m: &mut i32, q: &qbit, qs: &[qbit]) {} fn f(r: &[i32], q: &qbit, qs: &[qbit]) { let mut v = 1; g(1, r, &mut v, q, qs); }")
+      `shouldBe` Right ["function g, arguments [\"by value\", \"by value\", \"threaded\", \"threaded\", \"threaded\"]"]
+
+  test "a call through a function-typed parameter is a function value call" $
+    bimap show describeCallResolutions
+      (signaturesAndBodiesTables "fn f(g: fn(x: i32, m: &mut i32) -> i32) -> i32 { let mut v = 1; g(1, &mut v) }")
+      `shouldBe` Right ["function value, arguments [\"by value\", \"threaded\"]"]
+
+  test "a reference to a function can be called, as in Rust" $
+    signaturesAndBodiesOutcome "fn g(x: i32) -> bool { x == 0 } fn f() -> bool { let r = &g; let rr = &r; r(1) && rr(2) }" `shouldBe` accepted
+
+  test "a call through a reference to a function checks its arguments against the function's parameters" $
+    signaturesAndBodiesOutcome "fn f(g: fn(x: i32) -> bool) -> bool { let r = &g; r(true) }"
+      `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 53))
+
+  test "a call through a reference to a function is a function value call" $
+    bimap show describeCallResolutions
+      (signaturesAndBodiesTables "fn g(x: i32) -> i32 { x } fn f() -> i32 { let r = &g; r(1) }")
+      `shouldBe` Right ["function value, arguments [\"by value\"]"]
+
+  test "a reference to a value that is not a function cannot be called" $
+    signaturesAndBodiesOutcome "fn f(x: i32) { let r = &x; r(1); }"
+      `shouldBe` rejectedWith (NotCallable (ref i32) (spanAt 1 28))
+
+  test "a callee behind a reference whose type cannot be inferred is reported at its binding" $
+    signaturesAndBodiesOutcome "fn f() { let g; let r = &g; r(1); }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 14))
+
+  test "a call through a local bound to a declared function is a function value call" $
+    bimap show describeCallResolutions
+      (signaturesAndBodiesTables "fn g(x: i32) -> i32 { x } fn f() -> i32 { let h = g; h(1) }")
+      `shouldBe` Right ["function value, arguments [\"by value\"]"]
+
+  test "a callee that never finishes cannot be called" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { (return 1)(2) }"
+      `shouldBe` rejectedWith (NotCallable LeafNeverType (spanAt 1 17))
+
+  test "an integer literal cannot be called, and is shown with its default type" $
+    signaturesAndBodiesOutcome "fn f() { 5(1); }"
+      `shouldBe` rejectedWith (NotCallable i32 (spanAt 1 10))
+
+  test "a call through a function value must supply every parameter and no more" $
+    signaturesAndBodiesOutcome "fn f(g: fn(x: i32) -> i32) -> i32 { g(1, 2) }"
+      `shouldBe` rejectedWith (WrongArgumentCount 1 2 (spanAt 1 37))
+
+  test "an argument literal takes its parameter's type" $
+    signaturesAndBodiesOutcome "fn g(x: u8) {} fn f() { g(256); }"
+      `shouldBe` rejectedWith (IntegerLiteralOutOfRange 256 u8 (spanAt 1 27))
+
+  test "an argument fixes an open literal type to its parameter's type" $
+    signaturesAndBodiesOutcome "fn g(x: u8) {} fn f() { let x = 5; g(x); let y: i32 = x; }"
+      `shouldBe` rejectedWith (TypeMismatch i32 u8 (spanAt 1 55))
+
+  -- Without the divergence, the `return ();` desugaring appends would be a mismatch with i32.
+  test "an argument that never finishes ends the path at the call" $
+    signaturesAndBodiesOutcome "fn g(x: i32) -> bool { true } fn f() -> i32 { let b = g(return 1); }" `shouldBe` accepted
+
+  test "a general function does not satisfy a classical function-typed parameter" $
+    signaturesAndBodiesOutcome "fn general_value(x: i32) -> i32 { x } fn run(g: classical fn(x: i32) -> i32) -> i32 { g(1) } fn f() -> i32 { run(general_value) }"
+      `shouldBe` rejectedWith (TypeMismatch (fnType EffectClassical [i32] i32) (fnType EffectGeneral [i32] i32) (spanAt 1 114))
+
+  test "the result of a call can be called" $
+    signaturesAndBodiesOutcome "fn is_zero(x: i32) -> bool { x == 0 } fn make() -> fn(x: i32) -> bool { is_zero } fn f() -> bool { make()(0) }"
+      `shouldBe` accepted
+
+  test "a nested call records a resolution for each call" $
+    bimap show describeCallResolutions
+      (signaturesAndBodiesTables "fn g(x: i32) -> i32 { x } fn f() -> i32 { g(g(1)) }")
+      `shouldBe` Right ["function g, arguments [\"by value\"]", "function g, arguments [\"by value\"]"]
+
+  test "a call records the callee's function type and its own result type" $
+    bimap show (\typeTables => (elem (fnType EffectGeneral [i32] bool) (values typeTables.expressionTypes), elem bool (values typeTables.expressionTypes)))
+      (signaturesAndBodiesTables "fn g(x: i32) -> bool { true } fn f() { let b = g(1); }")
+      `shouldBe` Right (True, True)
+
+  test "an array reference argument records its coercion to a slice reference" $
+    bimap show sliceArgumentRecordsOnlyItsArrayToSliceCoercion
+      (signaturesAndBodiesTables "fn first(xs: &[i32]) -> i32 { xs[0] } fn f() -> i32 { let a = [1, 2]; first(&a) }")
+      `shouldBe` Right True
+
+  test "an owned qbit argument is passed by value and a reference to a tuple holding a qbit is threaded" $
+    bimap show describeCallResolutions
+      (signaturesAndBodiesTables "fn g(q: qbit, p: &(qbit, i32)) -> qbit { q } fn f(q: qbit, p: &(qbit, i32)) -> qbit { g(q, p) }")
+      `shouldBe` Right ["function g, arguments [\"by value\", \"threaded\"]"]
+
+  -- Through a shared reference, the inner qbit references can be neither moved out nor
+  -- reborrowed, so the callee cannot change their qubits.
+  test "a shared reference to qbit references is passed by value" $
+    bimap show describeCallResolutions
+      (signaturesAndBodiesTables "fn g(rs: &[&qbit]) {} fn f(rs: &[&qbit]) { g(rs); }")
+      `shouldBe` Right ["function g, arguments [\"by value\"]"]
+
+  test "a mutable reference to qbit references is threaded" $
+    bimap show describeCallResolutions
+      (signaturesAndBodiesTables "fn g(rs: &mut [&qbit]) {} fn f(rs: &mut [&qbit]) { g(rs); }")
+      `shouldBe` Right ["function g, arguments [\"threaded\"]"]
+
+  -- The value is moved into the callee, as in Rust; lowering finds the referents the callee
+  -- may update from the parameter type.
+  test "an owned tuple holding a mutable reference is passed by value" $
+    bimap show describeCallResolutions
+      (signaturesAndBodiesTables "fn g(p: (&mut i32, i32)) { *p.0 += p.1; } fn f() { let mut v = 1; g((&mut v, 2)); }")
+      `shouldBe` Right ["function g, arguments [\"by value\"]"]
+
+  test "an owned array of qbit references is passed by value" $
+    bimap show describeCallResolutions
+      (signaturesAndBodiesTables "fn g(rs: [&qbit; 2]) {} fn f(a: &qbit, b: &qbit) { g([a, b]); }")
+      `shouldBe` Right ["function g, arguments [\"by value\"]"]
+
 -- Function values: directional assignability
 functionValueTests : List TestResult
 functionValueTests = Test.do
-  test "an uncompsafe function satisfies a unitary function type" $
-    signaturesAndBodiesOutcome "uncompsafe fn flip(q: qbit) -> qbit { X(q) } fn run(g: unitary fn(q: qbit) -> qbit, q: qbit) -> qbit { g(q) } fn f() -> qbit { run(flip, qalloc()) }"
-      `shouldBe` accepted
+  -- Waits for step 11 (qalloc, discard and gates).
+  -- test "an uncompsafe function satisfies a unitary function type" $
+  --   signaturesAndBodiesOutcome "uncompsafe fn flip(q: qbit) -> qbit { X(q) } fn run(g: unitary fn(q: qbit) -> qbit, q: qbit) -> qbit { g(q) } fn f() -> qbit { run(flip, qalloc()) }"
+  --     `shouldBe` accepted
 
-  test "a unitary function does not satisfy an uncompsafe function type" $
-    signaturesAndBodiesOutcome "unitary fn had(q: qbit) -> qbit { H(q) } fn run(g: uncompsafe fn(q: qbit) -> qbit, q: qbit) -> qbit { g(q) } fn f() -> qbit { run(had, qalloc()) }"
-      `shouldBe` rejectedWith (TypeMismatch (fnType EffectUncompsafe [linearQbit] linearQbit) (fnType EffectUnitary [linearQbit] linearQbit) (spanAt 1 131))
+  -- Waits for step 11 (qalloc, discard and gates).
+  -- test "a unitary function does not satisfy an uncompsafe function type" $
+  --   signaturesAndBodiesOutcome "unitary fn had(q: qbit) -> qbit { H(q) } fn run(g: uncompsafe fn(q: qbit) -> qbit, q: qbit) -> qbit { g(q) } fn f() -> qbit { run(had, qalloc()) }"
+  --     `shouldBe` rejectedWith (TypeMismatch (fnType EffectUncompsafe [linearQbit] linearQbit) (fnType EffectUnitary [linearQbit] linearQbit) (spanAt 1 131))
 
   test "a classical function satisfies a general function type" $
     signaturesAndBodiesOutcome "classical fn inc(x: i32) -> i32 { x + 1 } fn run(g: fn(x: i32) -> i32) -> i32 { g(1) } fn f() -> i32 { run(inc) }"
       `shouldBe` accepted
 
-  test "an isometry does not satisfy a coisometry function type" $
-    signaturesAndBodiesOutcome "isometry fn grow(q: qbit) -> (qbit, qbit) { (q, qalloc()) } fn run(g: coisometry fn(q: qbit) -> (qbit, qbit), q: qbit) -> (qbit, qbit) { g(q) } fn f() -> (qbit, qbit) { run(grow, qalloc()) }"
-      `shouldBe` rejectedWith (TypeMismatch (fnType EffectCoisometry [linearQbit] (tuple [linearQbit, linearQbit])) (fnType EffectIsometry [linearQbit] (tuple [linearQbit, linearQbit])) (spanAt 1 174))
+  -- Waits for step 11 (qalloc, discard and gates).
+  -- test "an isometry does not satisfy a coisometry function type" $
+  --   signaturesAndBodiesOutcome "isometry fn grow(q: qbit) -> (qbit, qbit) { (q, qalloc()) } fn run(g: coisometry fn(q: qbit) -> (qbit, qbit), q: qbit) -> (qbit, qbit) { g(q) } fn f() -> (qbit, qbit) { run(grow, qalloc()) }"
+  --     `shouldBe` rejectedWith (TypeMismatch (fnType EffectCoisometry [linearQbit] (tuple [linearQbit, linearQbit])) (fnType EffectIsometry [linearQbit] (tuple [linearQbit, linearQbit])) (spanAt 1 174))
 
   test "a function value's result type must match" $
     signaturesAndBodiesOutcome "classical fn inc(x: i32) -> i32 { x + 1 } fn run(g: classical fn(x: i32) -> bool) -> bool { g(1) } fn f() -> bool { run(inc) }"
@@ -2596,13 +2729,15 @@ functionJoinTests = Test.do
     signaturesAndBodiesOutcome "classical fn pure_value(x: i32) -> i32 { x } fn general_value(x: i32) -> i32 { x } fn f(flag: bool) -> i32 { let g = loop { if flag { break pure_value; } break general_value; }; g(1) }"
       `shouldBe` accepted
 
-  test "joining two gates preserves a compatible borrowed signature" $
-    signaturesAndBodiesOutcome "fn f(flag: bool, q: &qbit) { let gate = if flag { H } else { X }; gate(q); }"
-      `shouldBe` accepted
+  -- Waits for step 11 (qalloc, discard and gates).
+  -- test "joining two gates preserves a compatible borrowed signature" $
+  --   signaturesAndBodiesOutcome "fn f(flag: bool, q: &qbit) { let gate = if flag { H } else { X }; gate(q); }"
+  --     `shouldBe` accepted
 
-  test "a gate array preserves a compatible borrowed signature" $
-    signaturesAndBodiesOutcome "fn f(q: &qbit) { let gates = [H, X]; gates[0](q); gates[1](q); }"
-      `shouldBe` accepted
+  -- Waits for step 11 (qalloc, discard and gates).
+  -- test "a gate array preserves a compatible borrowed signature" $
+  --   signaturesAndBodiesOutcome "fn f(q: &qbit) { let gates = [H, X]; gates[0](q); gates[1](q); }"
+  --     `shouldBe` accepted
 
 
 -- Directional coercions at checked boundaries (spec §9, §51, §61)
@@ -2623,25 +2758,22 @@ coercionBoundaryTests = Test.do
     signaturesAndBodiesOutcome "fn f(a: &[i32; 2], s: &[i32]) { let mut t = s; t = a; }"
       `shouldBe` accepted
 
-  -- Waits for step 9 (calls).
-  -- test "a mutable array reference can reborrow as a shared slice argument" $
-  --   signaturesAndBodiesOutcome "fn first(xs: &[i32]) -> i32 { xs[0] } fn f() -> i32 { let mut xs = [1, 2]; first(&mut xs) }"
-  --     `shouldBe` accepted
+  test "a mutable array reference can reborrow as a shared slice argument" $
+    signaturesAndBodiesOutcome "fn first(xs: &[i32]) -> i32 { xs[0] } fn f() -> i32 { let mut xs = [1, 2]; first(&mut xs) }"
+      `shouldBe` accepted
 
-  -- Waits for step 9 (calls).
-  -- test "a mutable array reference coerces to a mutable slice argument" $
-  --   signaturesAndBodiesOutcome "fn replace(xs: &mut [i32]) { xs[0] = 7; } fn f() -> i32 { let mut xs = [1, 2]; replace(&mut xs); xs[0] }"
-  --     `shouldBe` accepted
+  test "a mutable array reference coerces to a mutable slice argument" $
+    signaturesAndBodiesOutcome "fn replace(xs: &mut [i32]) { xs[0] = 7; } fn f() -> i32 { let mut xs = [1, 2]; replace(&mut xs); xs[0] }"
+      `shouldBe` accepted
 
   -- Waits for step 9 (calls).
   -- test "a gate specializes to a borrowed function-typed parameter" $
   --   signaturesAndBodiesOutcome "fn apply_gate(g: unitary fn(q: &qbit), q: &qbit) { g(q); } fn f(q: &qbit) { apply_gate(H, q); }"
   --     `shouldBe` accepted
 
-  -- Waits for step 9 (calls).
-  -- test "an ordinary call cannot widen a concrete f32 to f64" $
-  --   signaturesAndBodiesOutcome "fn take(x: f64) {} fn f(x: f32) { take(x); }"
-  --     `shouldBe` rejectedWith (TypeMismatch f64 f32 (spanAt 1 40))
+  test "an ordinary call cannot widen a concrete f32 to f64" $
+    signaturesAndBodiesOutcome "fn take(x: f64) {} fn f(x: f32) { take(x); }"
+      `shouldBe` rejectedWith (TypeMismatch f64 f32 (spanAt 1 40))
 
   test "an expected tuple type coerces an array reference component to a slice" $
     signaturesAndBodiesOutcome "fn f(a: &[i32; 2]) -> i32 { let t: (&[i32], i32) = (a, 1); t.1 }" `shouldBe` accepted
@@ -3048,20 +3180,20 @@ runBodyCheckTests =
     , referenceTests
     , dereferenceTests
     , coercionBoundaryTests
-    -- The groups below wait for steps 6 to 11; restore them as those steps land.
+    , callTests
+    , functionValueTests
+    , functionJoinTests
+    , effectOrderTests
+    , callableComponentTests
+    -- The groups below wait for steps 9 to 11; restore them as those steps land.
     -- , memberTests
-    -- , callTests
-    -- , functionValueTests
     -- , qubitAllocationTests
     -- , gateTests
     -- , builtinTests
     -- , controlTests
     -- , gateAliasTests
     -- , contextualInferenceTests
-    -- , functionJoinTests
     -- , mathPreludeTests
-    -- , effectOrderTests
-    -- , callableComponentTests
     -- , aliasedAngleTests
     -- , usizeTests
     ]
