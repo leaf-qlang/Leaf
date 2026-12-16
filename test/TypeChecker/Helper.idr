@@ -26,7 +26,7 @@ import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.Syntax.Common
 import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Token
-import Compiler.Frontend.Debug.ASTPrettyPrinter
+import Compiler.Frontend.Tooling.ASTPrettyPrinter
 
 %default total
 

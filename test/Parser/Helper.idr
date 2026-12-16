@@ -11,8 +11,8 @@ import Compiler.Frontend.Parser.Parser
 import Compiler.Frontend.Source
 import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.Token
-import Compiler.Frontend.Debug.ASTDebugPrinter
-import Compiler.Frontend.Debug.ASTPrettyPrinter
+import Compiler.Frontend.Tooling.ASTDebugPrinter
+import Compiler.Frontend.Tooling.ASTPrettyPrinter
 import TestFramework
 import public Parser.DebugDump
 import public Parser.FixtureSource

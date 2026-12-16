@@ -34,7 +34,7 @@ src/
 │   │   ├── Desugarer/
 │   │   ├── Resolver/
 │   │   ├── TypeChecker/
-│   │   └── Debug/
+│   │   └── Tooling/
 │   ├── Lowering/               # Translating between program representations
 │   │   ├── ToCore/             # - typed AST (surface syntax) to high-level IR
 │   │   └── CoreToDSL/          # - high-level IR to low-level IR

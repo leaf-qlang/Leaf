@@ -21,8 +21,8 @@ import Compiler.Frontend.Validator.PostParseValidation
 import Compiler.Frontend.Source
 import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.TypeChecker.TypeCheck
-import Compiler.Frontend.Debug.ASTDebugPrinter
-import Compiler.Frontend.Debug.ASTPrettyPrinter
+import Compiler.Frontend.Tooling.ASTDebugPrinter
+import Compiler.Frontend.Tooling.ASTPrettyPrinter
 
 %default total
 

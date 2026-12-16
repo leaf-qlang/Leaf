@@ -19,9 +19,9 @@ import Compiler.Frontend.Syntax.Name
 import Compiler.Frontend.Syntax.Pattern
 import Compiler.Frontend.Syntax.Type
 import Compiler.Frontend.Token
-import Compiler.Frontend.Debug.ASTDebugPrinter
-import Compiler.Frontend.Debug.ASTPrettyPrinter
-import Compiler.Frontend.Debug.SourceText
+import Compiler.Frontend.Tooling.ASTDebugPrinter
+import Compiler.Frontend.Tooling.ASTPrettyPrinter
+import Compiler.Frontend.Tooling.SourceText
 import TestFramework
 import Parser.Fixtures
 import Parser.Helper

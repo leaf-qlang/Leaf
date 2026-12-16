@@ -25,7 +25,7 @@ src/
 │   │   ├── Desugarer/
 │   │   ├── Resolver/
 │   │   ├── TypeChecker/        # WIP
-│   │   └── Debug/              # AST printing utilities
+│   │   └── Tooling/            # AST printing utilities
 │   ├── Lowering/               # Translation between program representations
 │   │   ├── ToCore/             # Typed AST (surface syntax) to high-level IR  (PLANNED)
 │   │   └── CoreToDSL/          # High-level IR to low-level IR (PLANNED)

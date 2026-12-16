@@ -1,4 +1,4 @@
-module Compiler.Frontend.Debug.SourceText
+module Compiler.Frontend.Tooling.SourceText
 
 import Data.Maybe
 import Data.String
