@@ -38,6 +38,7 @@ import Compiler.Frontend.TypeChecker.Phases.BodyCheck.AggregateRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ReferenceRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.AssignmentRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.CallRules
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.BuiltinCallRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ControlFlowRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.BindingRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Writeback
@@ -75,27 +76,8 @@ evalConstExprNat (MkAstNode astInfo metadata expressionNode) =
         LiteralQuantumState basisStateName => notImplemented __FILE__ {function = "evalConstExprNat"} {feature = "quantum state literals"}
     ExprName name => notImplemented __FILE__ {function = "evalConstExprNat"} {feature = "names in constant expressions"}
     ExprPath path => notImplemented __FILE__ {function = "evalConstExprNat"} {feature = "paths in constant expressions"}
-    ExprBuiltin builtin =>
-      case builtin of
-        BuiltinBarrier => ?evalConstExprNatBuiltinBarrierHole
-        BuiltinCtrl => ?evalConstExprNatBuiltinCtrlHole
-        BuiltinOn => ?evalConstExprNatBuiltinOnHole
-        BuiltinApply => ?evalConstExprNatBuiltinApplyHole
-        BuiltinBasis => ?evalConstExprNatBuiltinBasisHole
-        BuiltinClean => ?evalConstExprNatBuiltinCleanHole
-        BuiltinDiscard => ?evalConstExprNatBuiltinDiscardHole
-        BuiltinIsolated => ?evalConstExprNatBuiltinIsolatedHole
-        BuiltinLen => ?evalConstExprNatBuiltinLenHole
-        BuiltinMeasr => ?evalConstExprNatBuiltinMeasrHole
-        BuiltinProduct => ?evalConstExprNatBuiltinProductHole
-        BuiltinQAlloc => ?evalConstExprNatBuiltinQAllocHole
-        BuiltinReset => ?evalConstExprNatBuiltinResetHole
-        BuiltinRev => ?evalConstExprNatBuiltinRevHole
-        BuiltinTensor => ?evalConstExprNatBuiltinTensorHole
-        BuiltinSeparable => ?evalConstExprNatBuiltinSeparableHole
-        BuiltinStabilized => ?evalConstExprNatBuiltinStabilizedHole
-        BuiltinUncompute => ?evalConstExprNatBuiltinUncomputeHole
-        BuiltinWeaken => ?evalConstExprNatBuiltinWeakenHole
+    -- A builtin callee is handled by the call, so this is a builtin in any other position.
+    ExprBuiltin builtin => reportBuiltinOutsideCalleePosition astInfo.span builtin
     ExprSelf selfReceiver => notImplemented __FILE__ {function = "evalConstExprNat"} {feature = "self in constant expressions"}
     ExprParenthesized inner => unreachable __FILE__ {function = "evalConstExprNat"} {reason = "parenthesized expressions should have been removed during the desugaring phase"}
     ExprTuple elements => ?evalConstExprNatTupleHole
@@ -222,27 +204,8 @@ mutual
           LiteralQuantumState basisStateName => notImplemented __FILE__ {function = "inferExpression"} {feature = "quantum state literals"}
       ExprName (MkAstNode nameInfo nameMetadata resolvedName) => inferNameType expressionInfo.span resolvedName.nameNodeSymbolId
       ExprPath path => notImplemented __FILE__ {function = "inferExpression"} {feature = "expression paths"}
-      ExprBuiltin builtin =>
-        case builtin of
-          BuiltinBarrier => ?inferExpressionBuiltinBarrierHole
-          BuiltinCtrl => ?inferExpressionBuiltinCtrlHole
-          BuiltinOn => ?inferExpressionBuiltinOnHole
-          BuiltinApply => ?inferExpressionBuiltinApplyHole
-          BuiltinBasis => notImplemented __FILE__ {function = "inferExpression"} {feature = "basis builtin function"}
-          BuiltinClean => notImplemented __FILE__ {function = "inferExpression"} {feature = "clean builtin function"}
-          BuiltinDiscard => ?inferExpressionBuiltinDiscardHole
-          BuiltinIsolated => notImplemented __FILE__ {function = "inferExpression"} {feature = "isolated builtin function"}
-          BuiltinLen => ?inferExpressionBuiltinLenHole
-          BuiltinMeasr => ?inferExpressionBuiltinMeasrHole
-          BuiltinProduct => notImplemented __FILE__ {function = "inferExpression"} {feature = "product builtin function"}
-          BuiltinQAlloc => ?inferExpressionBuiltinQAllocHole
-          BuiltinReset => ?inferExpressionBuiltinResetHole
-          BuiltinRev => ?inferExpressionBuiltinRevHole
-          BuiltinTensor => notImplemented __FILE__ {function = "inferExpression"} {feature = "tensor builtin function"}
-          BuiltinSeparable => notImplemented __FILE__ {function = "inferExpression"} {feature = "separable builtin function"}
-          BuiltinStabilized => notImplemented __FILE__ {function = "inferExpression"} {feature = "stabilized builtin function"}
-          BuiltinUncompute => notImplemented __FILE__ {function = "inferExpression"} {feature = "uncompute builtin function"}
-          BuiltinWeaken => notImplemented __FILE__ {function = "inferExpression"} {feature = "weaken builtin function"}
+      -- A builtin callee is handled by the call, so this is a builtin in any other position.
+      ExprBuiltin builtin => reportBuiltinOutsideCalleePosition expressionInfo.span builtin
       ExprSelf selfReceiver => notImplemented __FILE__ {function = "inferExpression"} {feature = "self"}
       ExprParenthesized inner => unreachable __FILE__ {function = "inferExpression"} {reason = "parenthesized expressions should have been removed during the desugaring phase"}
       ExprTuple elements => TcTupleType <$> traverse inferSizedNestedExpression elements

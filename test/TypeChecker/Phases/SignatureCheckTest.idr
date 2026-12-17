@@ -261,6 +261,18 @@ signatureLengthTests = Test.do
     signaturesAndBodiesOutcome "fn f() -> [i32; 2] { [1, 2, 3] }"
       `shouldBe` rejectedWith (TypeMismatch (array i32 2) (array i32 3) (spanAt 1 22))
 
+  test "an unsupported builtin as a parameter's length is unsupported" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; tensor]) {}"
+      `shouldBe` rejectedWith (UnsupportedFeature "tensor" (spanAt 1 15))
+
+  test "an unsupported builtin as a result's length is unsupported" $
+    signaturesAndBodiesOutcome "fn f() -> [i32; weaken] { [] }"
+      `shouldBe` rejectedWith (UnsupportedFeature "weaken" (spanAt 1 17))
+
+  test "a builtin as a constant type's length is an invalid builtin context" $
+    signaturesAndBodiesOutcome "const N: [i32; len] = [];"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "len" (spanAt 1 16))
+
 -- Constant items
 constantItemTests : List TestResult
 constantItemTests = Test.do

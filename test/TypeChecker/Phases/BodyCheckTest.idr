@@ -247,50 +247,79 @@ excludedConstructTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let p = phase(1.5); }"
       `shouldBe` rejectedWith (UnsupportedFeature "phase" (spanAt 1 18))
 
-  -- Waits for step 9 (builtin context diagnostics).
-  -- test "a builtin used as a value is an invalid builtin context" $
-  --   signaturesAndBodiesOutcome "fn f() { let m = measr; }"
-  --     `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 18))
+  test "a builtin used as a value is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { let m = measr; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 18))
 
-  -- Waits for step 9 (builtin context diagnostics).
+  -- Waits for step 9 (builtin callee diagnostics).
   -- test "a contract predicate in an expression is an invalid builtin context" $
   --   signaturesAndBodiesOutcome "fn f(q: &qbit) { let c = clean(q); }"
   --     `shouldBe` rejectedWith (InvalidBuiltinContext "clean" (spanAt 1 26))
 
-  -- Waits for step 9 (builtin context diagnostics).
-  -- test "a stray apply is an invalid builtin context" $
-  --   signaturesAndBodiesOutcome "fn f() { let a = apply; }"
-  --     `shouldBe` rejectedWith (InvalidBuiltinContext "apply" (spanAt 1 18))
+  test "a stray apply is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { let a = apply; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "apply" (spanAt 1 18))
 
-  -- Waits for step 9 (builtin context diagnostics).
-  -- test "a stray on is an invalid builtin context" $
-  --   signaturesAndBodiesOutcome "fn f() { let o = on; }"
-  --     `shouldBe` rejectedWith (InvalidBuiltinContext "on" (spanAt 1 18))
+  test "a stray on is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { let o = on; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "on" (spanAt 1 18))
 
-  -- Waits for step 9 (builtin context diagnostics).
+  -- Waits for step 9 (builtin callee diagnostics).
   -- test "basis in an expression is an invalid builtin context" $
   --   signaturesAndBodiesOutcome "fn f(q: &qbit) { let c = basis(q, X); }"
   --     `shouldBe` rejectedWith (InvalidBuiltinContext "basis" (spanAt 1 26))
 
-  -- Waits for step 9 (builtin context diagnostics).
+  -- Waits for step 9 (builtin callee diagnostics).
   -- test "isolated in an expression is an invalid builtin context" $
   --   signaturesAndBodiesOutcome "fn f(q: &qbit) { let c = isolated(q); }"
   --     `shouldBe` rejectedWith (InvalidBuiltinContext "isolated" (spanAt 1 26))
 
-  -- Waits for step 9 (builtin context diagnostics).
+  -- Waits for step 9 (builtin callee diagnostics).
   -- test "product in an expression is an invalid builtin context" $
   --   signaturesAndBodiesOutcome "fn f(q: &qbit, r: &qbit) { let c = product(q, r); }"
   --     `shouldBe` rejectedWith (InvalidBuiltinContext "product" (spanAt 1 36))
 
-  -- Waits for step 9 (builtin context diagnostics).
+  -- Waits for step 9 (builtin callee diagnostics).
   -- test "separable in an expression is an invalid builtin context" $
   --   signaturesAndBodiesOutcome "fn f(q: &qbit) { let c = separable(q); }"
   --     `shouldBe` rejectedWith (InvalidBuiltinContext "separable" (spanAt 1 26))
 
-  -- Waits for step 9 (builtin context diagnostics).
+  -- Waits for step 9 (builtin callee diagnostics).
   -- test "stabilized in an expression is an invalid builtin context" $
   --   signaturesAndBodiesOutcome "fn f(q: &qbit) { let c = stabilized(q); }"
   --     `shouldBe` rejectedWith (InvalidBuiltinContext "stabilized" (spanAt 1 26))
+
+  test "a contract predicate used as a value is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { let c = clean; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "clean" (spanAt 1 18))
+
+  test "qalloc used as a value is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { let q = qalloc; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "qalloc" (spanAt 1 18))
+
+  test "a builtin passed as an argument is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn g(x: i32) {} fn f() { g(len); }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "len" (spanAt 1 28))
+
+  test "a builtin inside a tuple is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { let t = (1, rev); }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "rev" (spanAt 1 22))
+
+  test "an earlier tuple element's error comes before a builtin's context error" $
+    signaturesAndBodiesOutcome "fn f(b: bool) { let t = (b + b, measr); }"
+      `shouldBe` rejectedWith (InvalidBinaryOperands "+" bool bool (spanAt 1 26))
+
+  test "tensor used as a value is unsupported" $
+    signaturesAndBodiesOutcome "fn f() { let t = tensor; }"
+      `shouldBe` rejectedWith (UnsupportedFeature "tensor" (spanAt 1 18))
+
+  test "weaken used as a value is unsupported" $
+    signaturesAndBodiesOutcome "fn f() { let w = weaken; }"
+      `shouldBe` rejectedWith (UnsupportedFeature "weaken" (spanAt 1 18))
+
+  test "uncompute used as a value is unsupported" $
+    signaturesAndBodiesOutcome "fn f() { let u = uncompute; }"
+      `shouldBe` rejectedWith (UnsupportedFeature "uncompute" (spanAt 1 18))
 
   test "Param is not a value" $
     signaturesAndBodiesOutcome "fn f() { let p = Param; }"
@@ -965,6 +994,14 @@ arrayTests = Test.do
   test "a repeat count literal must fit usize" $
     signaturesAndBodiesOutcome "fn f() { let a = [0; 18446744073709551616]; }"
       `shouldBe` rejectedWith (IntegerLiteralOutOfRange 18446744073709551616 usize (spanAt 1 22))
+
+  test "a builtin repeat count is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { let a = [1; measr]; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 22))
+
+  test "a builtin length in a let annotation is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { let a: [i32; qalloc] = []; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "qalloc" (spanAt 1 23))
 
   test "a repeated element must have the expected element type" $
     signaturesAndBodiesOutcome "fn f(x: i32) { let a: [bool; 2] = [x; 2]; }"
