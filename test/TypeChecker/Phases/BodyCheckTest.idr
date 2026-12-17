@@ -1572,6 +1572,26 @@ memberTests = Test.do
     signaturesAndBodiesOutcome "fn f(b: bool) { let a = [1, 2]; let n = a.size(b + b); }"
       `shouldBe` rejectedWith (InvalidBinaryOperands "+" bool bool (spanAt 1 48))
 
+  test "a field read's object is checked before its member" $
+    signaturesAndBodiesOutcome "fn f(b: bool) { let x = (b + b).first; }"
+      `shouldBe` rejectedWith (InvalidBinaryOperands "+" bool bool (spanAt 1 25))
+
+  test "a method call's receiver is checked before its arguments" $
+    signaturesAndBodiesOutcome "fn f(b: bool, c: bool) { let n = (b + b).size(c + c); }"
+      `shouldBe` rejectedWith (InvalidBinaryOperands "+" bool bool (spanAt 1 34))
+
+  test "a field assignment's object is checked before its member" $
+    signaturesAndBodiesOutcome "fn f(b: bool) { (b + b).first = 1; }"
+      `shouldBe` rejectedWith (InvalidBinaryOperands "+" bool bool (spanAt 1 17))
+
+  test "a field assignment reports its member before the assigned value is checked" $
+    signaturesAndBodiesOutcome "fn f(b: bool) { let mut t = (1, 2); t.first = b + b; }"
+      `shouldBe` rejectedWith (UnknownMember "first" (spanAt 1 39))
+
+  test "a member of a value whose type is not yet known is an unknown member" $
+    signaturesAndBodiesOutcome "fn f() { let x; let n = x.size(); }"
+      `shouldBe` rejectedWith (UnknownMember "size" (spanAt 1 27))
+
 -- Calls
 sliceArgumentRecordsOnlyItsArrayToSliceCoercion : TypeTables -> Bool
 sliceArgumentRecordsOnlyItsArrayToSliceCoercion typeTables =
@@ -3185,8 +3205,8 @@ runBodyCheckTests =
     , functionJoinTests
     , effectOrderTests
     , callableComponentTests
+    , memberTests
     -- The groups below wait for steps 9 to 11; restore them as those steps land.
-    -- , memberTests
     -- , qubitAllocationTests
     -- , gateTests
     -- , builtinTests

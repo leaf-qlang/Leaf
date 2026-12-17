@@ -276,8 +276,15 @@ mutual
         if calleeIsPreludeParam
           then inferPreludeParamCall callee arguments
           else inferCallType expressionInfo callee arguments
-      ExprMethodCall receiver name arguments => ?inferExpressionMethodCallHole
-      ExprField object name => ?inferExpressionFieldHole
+      -- No supported type has named fields or methods, so a member is always unknown; the
+      -- receiver and the arguments are checked first, so their own errors come before it.
+      ExprMethodCall receiver methodName methodArguments => do
+        _ <- inferNestedExpression receiver
+        traverse_ (\argument => inferExpression (assert_smaller methodArguments argument)) methodArguments
+        liftTypeError (UnknownMember methodName.nodeValue.nameNodeText methodName.astInfo.span)
+      ExprField fieldObject fieldName => do
+        _ <- inferNestedExpression fieldObject
+        liftTypeError (UnknownMember fieldName.nodeValue.nameNodeText fieldName.astInfo.span)
       ExprTupleIndex tuple indexText => do
         componentIndex <- tupleComponentIndex tuple.astInfo.span indexText
         tupleType <- inferNestedExpression tuple
@@ -872,7 +879,9 @@ mutual
         componentIndex <- tupleComponentIndex tupleObject.astInfo.span indexText
         tupleType <- inferExpression tupleObject
         typeTupleIndexing targetSpan tupleType componentIndex
-      AssignTargetField targetObject fieldName => ?checkAssignmentFieldTargetHole
+      AssignTargetField targetObject fieldName => do
+        _ <- inferExpression targetObject
+        liftTypeError (UnknownMember fieldName.nodeValue.nameNodeText fieldName.astInfo.span)
       AssignTargetDereference targetReference => do
         referenceType <- inferExpression targetReference
         typeDereference targetSpan referenceType
