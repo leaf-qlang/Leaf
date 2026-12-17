@@ -321,6 +321,129 @@ excludedConstructTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let u = uncompute; }"
       `shouldBe` rejectedWith (UnsupportedFeature "uncompute" (spanAt 1 18))
 
+  -- Every builtin outside a callee position is rejected; ctrl alone does not parse.
+  test "barrier used as a value is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { let x = barrier; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "barrier" (spanAt 1 18))
+
+  test "basis used as a value is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { let x = basis; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "basis" (spanAt 1 18))
+
+  test "discard used as a value is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { let x = discard; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "discard" (spanAt 1 18))
+
+  test "isolated used as a value is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { let x = isolated; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "isolated" (spanAt 1 18))
+
+  test "product used as a value is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { let x = product; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "product" (spanAt 1 18))
+
+  test "reset used as a value is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { let x = reset; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "reset" (spanAt 1 18))
+
+  test "separable used as a value is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { let x = separable; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "separable" (spanAt 1 18))
+
+  test "stabilized used as a value is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { let x = stabilized; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "stabilized" (spanAt 1 18))
+
+  -- The diagnostic does not depend on the position.
+  test "a builtin as a returned tail is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { measr }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 17))
+
+  test "a builtin as a returned value is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { return measr; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 24))
+
+  test "a builtin as an if condition is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { if measr { } }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 13))
+
+  test "a builtin as a binary operand is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { let x = measr + 1; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 18))
+
+  test "a builtin as a unary operand is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { let x = -measr; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 19))
+
+  test "a builtin as a cast operand is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { let x = measr as i32; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 18))
+
+  test "a borrowed builtin is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { let x = &measr; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 19))
+
+  test "a builtin as an array element is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { let x = [measr]; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 19))
+
+  test "a builtin as a repeated element is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { let x = [measr; 2]; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 19))
+
+  -- Waits for step 10 (array values in repeat counts).
+  -- test "a builtin inside an array used as a repeat count is an invalid builtin context" $
+  --   signaturesAndBodiesOutcome "fn f() { let x = [0; [1; measr]]; }"
+  --     `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 26))
+
+  test "a builtin as an index is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { let a = [1, 2]; let x = a[len]; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "len" (spanAt 1 36))
+
+  test "a builtin as a range endpoint is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { let x = 0..len; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "len" (spanAt 1 21))
+
+  test "a builtin as a field object is reported before its member" $
+    signaturesAndBodiesOutcome "fn f() { let x = measr.first; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 18))
+
+  test "a builtin as a method receiver is reported before its member" $
+    signaturesAndBodiesOutcome "fn f() { let x = measr.size(); }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 18))
+
+  test "a builtin as an assigned value is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { let mut x = 1; x = measr; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 29))
+
+  test "a builtin as a compound-assigned value is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { let mut x = 1; x += measr; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 30))
+
+  test "a builtin checked against an annotated type is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { let m: i32 = measr; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 23))
+
+  test "a builtin is not a value of a function type" $
+    signaturesAndBodiesOutcome "fn f() { let m: fn(x: i32) -> i32 = len; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "len" (spanAt 1 37))
+
+  test "a builtin as an if branch value is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f(b: bool) -> i32 { if b { measr } else { 1 } }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 31))
+
+  test "a builtin as a break value is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { loop { break measr; } }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 30))
+
+  test "a builtin in a const fn body is an invalid builtin context" $
+    signaturesAndBodiesOutcome "const fn g() -> i32 { measr }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 23))
+
+  test "an annotation's builtin length is reported before a builtin initializer" $
+    signaturesAndBodiesOutcome "fn f() { let a: [i32; measr] = tensor; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 23))
+
   test "Param is not a value" $
     signaturesAndBodiesOutcome "fn f() { let p = Param; }"
       `shouldBe` rejectedWith (InvalidBuiltinContext "Param" (spanAt 1 18))
@@ -1797,6 +1920,10 @@ callTests = Test.do
 -- Function values: directional assignability
 functionValueTests : List TestResult
 functionValueTests = Test.do
+  test "a function type in a let annotation cannot elide its returned reference between two reference parameters" $
+    signaturesAndBodiesOutcome "fn f() { let g: fn(a: &i32, b: &i32) -> &i32; }"
+      `shouldBe` rejectedWith (AmbiguousReturnedReference (spanAt 1 41))
+
   -- Waits for step 11 (qalloc, discard and gates).
   -- test "an uncompsafe function satisfies a unitary function type" $
   --   signaturesAndBodiesOutcome "uncompsafe fn flip(q: qbit) -> qbit { X(q) } fn run(g: unitary fn(q: qbit) -> qbit, q: qbit) -> qbit { g(q) } fn f() -> qbit { run(flip, qalloc()) }"

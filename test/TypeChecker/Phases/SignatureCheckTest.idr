@@ -139,6 +139,75 @@ functionSignatureTests = Test.do
     signaturesAndBodiesOutcome "fn f(a: &i32, b: &i32, c: [i32; 1 + 1]) -> &i32 { a }"
       `shouldBe` rejectedWith (AmbiguousReturnedReference (spanAt 1 44))
 
+  test "a slice of references behind a reference counts as two references" $
+    signaturesAndBodiesOutcome "fn f(r: &[&i32]) -> &i32 { r[0] }"
+      `shouldBe` rejectedWith (AmbiguousReturnedReference (spanAt 1 21))
+
+  test "an array of references counts as one reference, as in Rust" $
+    signaturesAndBodiesOutcome "fn f(a: [&i32; 2]) -> &i32 { a[0] }" `shouldBe` accepted
+
+  test "a mutable reference parameter counts as a reference" $
+    signaturesAndBodiesOutcome "fn f(a: &mut i32, b: &i32) -> &i32 { b }"
+      `shouldBe` rejectedWith (AmbiguousReturnedReference (spanAt 1 31))
+
+  test "qbit reference parameters count as references" $
+    signaturesAndBodiesOutcome "fn f(a: &qbit, b: &qbit) -> &qbit { a }"
+      `shouldBe` rejectedWith (AmbiguousReturnedReference (spanAt 1 29))
+
+  test "references are counted across parameters, inside tuples too" $
+    signaturesAndBodiesOutcome "fn f(a: &i32, p: (i32, &i32)) -> &i32 { a }"
+      `shouldBe` rejectedWith (AmbiguousReturnedReference (spanAt 1 34))
+
+  test "a returned mutable reference needs an elided origin" $
+    signaturesAndBodiesOutcome "fn f(a: &i32, b: &i32) -> &mut i32 { a }"
+      `shouldBe` rejectedWith (AmbiguousReturnedReference (spanAt 1 27))
+
+  test "an array of references in the result needs an elided origin" $
+    signaturesAndBodiesOutcome "fn f(a: &i32, b: &i32) -> [&i32; 1] { [a] }"
+      `shouldBe` rejectedWith (AmbiguousReturnedReference (spanAt 1 27))
+
+  test "several returned references can all borrow from the only reference parameter" $
+    signaturesAndBodiesOutcome "fn f(a: &i32) -> (&i32, &i32) { (a, a) }" `shouldBe` accepted
+
+  test "a returned reference with no reference parameter is left to pass C" $
+    signaturesAndBodiesOutcome "const C: i32 = 5; fn f() -> &i32 { &C }" `shouldBe` accepted
+
+  test "two reference parameters are accepted when the result holds no reference" $
+    signaturesAndBodiesOutcome "fn f(a: &i32, b: &i32) -> i32 { *a }" `shouldBe` accepted
+
+  test "two reference parameters are accepted with an implicit unit result" $
+    signaturesAndBodiesOutcome "fn f(a: &i32, b: &i32) {}" `shouldBe` accepted
+
+  test "a function type with two reference parameters and no result is accepted" $
+    signaturesAndBodiesOutcome "fn run(g: fn(a: &i32, b: &i32)) {}" `shouldBe` accepted
+
+  test "a returned function type cannot elide its own returned reference" $
+    signaturesAndBodiesOutcome "fn f() -> fn(a: &i32, b: &i32) -> &i32 { f }"
+      `shouldBe` rejectedWith (AmbiguousReturnedReference (spanAt 1 35))
+
+  test "a function type nested in a function-typed parameter is checked" $
+    signaturesAndBodiesOutcome "fn run(g: fn(h: fn(a: &i32, b: &i32) -> &i32)) {}"
+      `shouldBe` rejectedWith (AmbiguousReturnedReference (spanAt 1 41))
+
+  test "a function type does not count the references of its own function-typed parameter" $
+    signaturesAndBodiesOutcome "fn run(g: fn(a: &i32, h: fn(b: &i32) -> i32) -> &i32) {}" `shouldBe` accepted
+
+  test "a function type inside a tuple parameter is checked" $
+    signaturesAndBodiesOutcome "fn run(p: (i32, fn(a: &i32, b: &i32) -> &i32)) {}"
+      `shouldBe` rejectedWith (AmbiguousReturnedReference (spanAt 1 41))
+
+  test "a constant's function type is checked" $
+    signaturesAndBodiesOutcome "fn g(x: &i32) -> i32 { *x } const G: fn(a: &i32, b: &i32) -> &i32 = g;"
+      `shouldBe` rejectedWith (AmbiguousReturnedReference (spanAt 1 62))
+
+  test "an unsized parameter is reported before an ambiguous returned reference" $
+    signaturesAndBodiesOutcome "fn f(a: &i32, b: &i32, c: [i32]) -> &i32 { a }"
+      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 27))
+
+  test "an ambiguous returned reference is reported before the body is checked" $
+    signaturesAndBodiesOutcome "fn f(a: &i32, b: &i32) -> &i32 { true }"
+      `shouldBe` rejectedWith (AmbiguousReturnedReference (spanAt 1 27))
+
 -- `affine` qualifiers in written signature types are not supported yet. Pass A
 -- reports `UnsupportedFeature "affine"` at the qualifier before any body is
 -- visited.
@@ -272,6 +341,30 @@ signatureLengthTests = Test.do
   test "a builtin as a constant type's length is an invalid builtin context" $
     signaturesAndBodiesOutcome "const N: [i32; len] = [];"
       `shouldBe` rejectedWith (InvalidBuiltinContext "len" (spanAt 1 16))
+
+  test "a builtin as a constant's value is an invalid builtin context" $
+    signaturesAndBodiesOutcome "const N: i32 = measr;"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 16))
+
+  test "a builtin length inside a function-typed parameter is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f(g: fn(a: [i32; measr])) {}"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 21))
+
+  test "a builtin as an outer array length is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f(a: [[i32; 2]; measr]) {}"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 20))
+
+  test "a builtin length behind a reference is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f(a: &[i32; measr]) {}"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 16))
+
+  test "a later unsized parameter is reported before an earlier builtin length" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; measr], b: [i32]) {}"
+      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 26))
+
+  test "the first of two builtin lengths is reported" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; measr], b: [i32; tensor]) {}"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 15))
 
 -- Constant items
 constantItemTests : List TestResult
