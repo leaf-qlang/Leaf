@@ -84,7 +84,12 @@ evalConstExprNat (MkAstNode astInfo metadata expressionNode) =
     ExprArray elements => ?evalConstExprNatArrayHole
     ExprRepeatedArray element count => ?evalConstExprNatRepeatedArrayHole
     ExprStructLiteral path fields => notImplemented __FILE__ {function = "evalConstExprNat"} {feature = "struct literals in constant expressions"}
-    ExprCall callee arguments => ?evalConstExprNatCallHole
+    ExprCall callee arguments =>
+      case callee of
+        MkAstNode builtinInfo _ (ExprBuiltin builtin) => do
+          checkBuiltinCanBeCalledDirectly builtinInfo.span builtin
+          ?evalConstExprNatBuiltinCallHole
+        _ => ?evalConstExprNatCallHole
     ExprMethodCall receiver name arguments => notImplemented __FILE__ {function = "evalConstExprNat"} {feature = "method calls in constant expressions"}
     ExprField object name => notImplemented __FILE__ {function = "evalConstExprNat"} {feature = "field access in constant expressions"}
     ExprTupleIndex tuple indexText => ?evalConstExprNatTupleIndexHole
@@ -202,7 +207,8 @@ mutual
           LiteralBoolean value => pure (TcPrimitiveType TypPrimBool)
           LiteralUnit => pure TcUnitType
           LiteralQuantumState basisStateName => notImplemented __FILE__ {function = "inferExpression"} {feature = "quantum state literals"}
-      ExprName (MkAstNode nameInfo nameMetadata resolvedName) => inferNameType expressionInfo.span resolvedName.nameNodeSymbolId
+      -- The name node keeps its token's span, which a parenthesized name's expression does not.
+      ExprName (MkAstNode nameInfo nameMetadata resolvedName) => inferNameType nameInfo.span resolvedName.nameNodeSymbolId
       ExprPath path => notImplemented __FILE__ {function = "inferExpression"} {feature = "expression paths"}
       -- A builtin callee is handled by the call, so this is a builtin in any other position.
       ExprBuiltin builtin => reportBuiltinOutsideCalleePosition expressionInfo.span builtin
@@ -531,7 +537,9 @@ mutual
   inferCallType : (callInfo : AstInfo) -> (callee : ResolvedExpr) -> (callArguments : List ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
   inferCallType callInfo callee callArguments =
     case callee of
-      MkAstNode _ _ (ExprBuiltin builtin) => ?inferCallTypeBuiltinCalleeHole
+      MkAstNode builtinInfo _ (ExprBuiltin builtin) => do
+        checkBuiltinCanBeCalledDirectly builtinInfo.span builtin
+        ?inferCallTypeBuiltinCalleeHole
       _ => do
         calleeType <- inferExpression callee
         calleeIsPreludeFunction <- isPreludeFunction callee

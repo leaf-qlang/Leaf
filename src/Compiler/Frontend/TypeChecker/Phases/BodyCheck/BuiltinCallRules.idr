@@ -1,5 +1,6 @@
 module Compiler.Frontend.TypeChecker.Phases.BodyCheck.BuiltinCallRules
 
+import Compiler.Helper
 import Control.Monad.State
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.State
@@ -39,3 +40,36 @@ reportBuiltinOutsideCalleePosition builtinSpan builtin =
     BuiltinRev        => liftTypeError (InvalidBuiltinContext (showBuiltinLeaf builtin) builtinSpan)
     BuiltinSeparable  => liftTypeError (InvalidBuiltinContext (showBuiltinLeaf builtin) builtinSpan)
     BuiltinStabilized => liftTypeError (InvalidBuiltinContext (showBuiltinLeaf builtin) builtinSpan)
+
+||| Whether a builtin can be the callee of a plain call, `name(...)`; a builtin that
+||| cannot is rejected whatever its arguments, before they are checked. A contract
+||| predicate (`basis`, `clean`, `isolated`, `product`, `separable`, `stabilized`)
+||| belongs in a contract clause, not in an ordinary expression, and `on` and `apply`
+||| only in a control form, so a plain call of any of them is InvalidBuiltinContext.
+||| The `.on(...)` and `.apply(...)` of `ctrl(a).on(bs"0").apply(H)(b)` never reach this
+||| check: the parser makes them part of the control expression, which is the callee.
+||| `tensor`, `weaken` and `uncompute` are UnsupportedFeature. The other builtins can be
+||| called directly; their calls are checked by their own rules.
+export
+checkBuiltinCanBeCalledDirectly : (builtinSpan : SourceSpan) -> Builtin -> StateT TypeCheckerState (Either CheckFailure) ()
+checkBuiltinCanBeCalledDirectly builtinSpan builtin =
+  case builtin of
+    BuiltinTensor     => liftTypeError (UnsupportedFeature "tensor" builtinSpan)
+    BuiltinWeaken     => liftTypeError (UnsupportedFeature "weaken" builtinSpan)
+    BuiltinUncompute  => liftTypeError (UnsupportedFeature "uncompute" builtinSpan)
+    BuiltinBasis      => liftTypeError (InvalidBuiltinContext (showBuiltinLeaf builtin) builtinSpan)
+    BuiltinClean      => liftTypeError (InvalidBuiltinContext (showBuiltinLeaf builtin) builtinSpan)
+    BuiltinIsolated   => liftTypeError (InvalidBuiltinContext (showBuiltinLeaf builtin) builtinSpan)
+    BuiltinProduct    => liftTypeError (InvalidBuiltinContext (showBuiltinLeaf builtin) builtinSpan)
+    BuiltinSeparable  => liftTypeError (InvalidBuiltinContext (showBuiltinLeaf builtin) builtinSpan)
+    BuiltinStabilized => liftTypeError (InvalidBuiltinContext (showBuiltinLeaf builtin) builtinSpan)
+    BuiltinOn         => liftTypeError (InvalidBuiltinContext (showBuiltinLeaf builtin) builtinSpan)
+    BuiltinApply      => liftTypeError (InvalidBuiltinContext (showBuiltinLeaf builtin) builtinSpan)
+    BuiltinCtrl       => unreachable __FILE__ {function = "checkBuiltinCanBeCalledDirectly"} {reason = "the parser reads ctrl(...) as a control expression, never as a call"}
+    BuiltinQAlloc     => pure ()
+    BuiltinMeasr      => pure ()
+    BuiltinReset      => pure ()
+    BuiltinDiscard    => pure ()
+    BuiltinBarrier    => pure ()
+    BuiltinLen        => pure ()
+    BuiltinRev        => pure ()

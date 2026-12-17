@@ -238,7 +238,52 @@ excludedConstructTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let state = bs\"1011\"; }"
       `shouldBe` rejectedWith (UnsupportedFeature "basis-string value" (spanAt 1 22))
 
-  -- Waits for steps 9 and 11 (calls and qalloc).
+  test "a tensor call is unsupported before its arguments are checked" $
+    signaturesAndBodiesOutcome "fn f(b: bool) { let t = tensor(b + b); }"
+      `shouldBe` rejectedWith (UnsupportedFeature "tensor" (spanAt 1 25))
+
+  test "a weaken call is unsupported" $
+    signaturesAndBodiesOutcome "fn f(q: &qbit) { let c = weaken(q); }"
+      `shouldBe` rejectedWith (UnsupportedFeature "weaken" (spanAt 1 26))
+
+  test "an uncompute call is unsupported" $
+    signaturesAndBodiesOutcome "fn f(q: &qbit) { let c = uncompute(q); }"
+      `shouldBe` rejectedWith (UnsupportedFeature "uncompute" (spanAt 1 26))
+
+  test "an on call outside a control form is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f(q: &qbit) { on(q); }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "on" (spanAt 1 18))
+
+  test "an apply call outside a control form is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f(q: &qbit) { apply(q); }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "apply" (spanAt 1 18))
+
+  test "a contract predicate call is rejected before its arguments are checked" $
+    signaturesAndBodiesOutcome "fn f(b: bool) { let c = clean(b + b); }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "clean" (spanAt 1 25))
+
+  test "a contract predicate call is rejected before its argument count is checked" $
+    signaturesAndBodiesOutcome "fn f() { let c = clean(); }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "clean" (spanAt 1 18))
+
+  test "a contract predicate call as a repeat count is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { let a = [1; clean(1)]; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "clean" (spanAt 1 22))
+
+  -- A builtin keeps its own position through desugaring, not the parentheses' one.
+  test "a parenthesized builtin callee on its own line is reported at the builtin" $
+    signaturesAndBodiesOutcome "fn f() { (\n    tensor\n)(); }"
+      `shouldBe` rejectedWith (UnsupportedFeature "tensor" (spanAt 2 5))
+
+  test "a builtin callee in nested parentheses is reported at the builtin" $
+    signaturesAndBodiesOutcome "fn f() { ((\n    clean\n))(1); }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "clean" (spanAt 2 5))
+
+  test "a parenthesized builtin value on its own line is reported at the builtin" $
+    signaturesAndBodiesOutcome "fn f() { let m = (\n    measr\n); }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 2 5))
+
+  -- Waits for step 11 (qalloc).
   -- test "tensor is unsupported" $
   --   signaturesAndBodiesOutcome "fn f() { let q = qalloc(); let t = tensor(q); }"
   --     `shouldBe` rejectedWith (UnsupportedFeature "tensor" (spanAt 1 36))
@@ -251,10 +296,9 @@ excludedConstructTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let m = measr; }"
       `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 18))
 
-  -- Waits for step 9 (builtin callee diagnostics).
-  -- test "a contract predicate in an expression is an invalid builtin context" $
-  --   signaturesAndBodiesOutcome "fn f(q: &qbit) { let c = clean(q); }"
-  --     `shouldBe` rejectedWith (InvalidBuiltinContext "clean" (spanAt 1 26))
+  test "a contract predicate in an expression is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f(q: &qbit) { let c = clean(q); }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "clean" (spanAt 1 26))
 
   test "a stray apply is an invalid builtin context" $
     signaturesAndBodiesOutcome "fn f() { let a = apply; }"
@@ -264,30 +308,25 @@ excludedConstructTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let o = on; }"
       `shouldBe` rejectedWith (InvalidBuiltinContext "on" (spanAt 1 18))
 
-  -- Waits for step 9 (builtin callee diagnostics).
-  -- test "basis in an expression is an invalid builtin context" $
-  --   signaturesAndBodiesOutcome "fn f(q: &qbit) { let c = basis(q, X); }"
-  --     `shouldBe` rejectedWith (InvalidBuiltinContext "basis" (spanAt 1 26))
+  test "basis in an expression is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f(q: &qbit) { let c = basis(q, X); }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "basis" (spanAt 1 26))
 
-  -- Waits for step 9 (builtin callee diagnostics).
-  -- test "isolated in an expression is an invalid builtin context" $
-  --   signaturesAndBodiesOutcome "fn f(q: &qbit) { let c = isolated(q); }"
-  --     `shouldBe` rejectedWith (InvalidBuiltinContext "isolated" (spanAt 1 26))
+  test "isolated in an expression is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f(q: &qbit) { let c = isolated(q); }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "isolated" (spanAt 1 26))
 
-  -- Waits for step 9 (builtin callee diagnostics).
-  -- test "product in an expression is an invalid builtin context" $
-  --   signaturesAndBodiesOutcome "fn f(q: &qbit, r: &qbit) { let c = product(q, r); }"
-  --     `shouldBe` rejectedWith (InvalidBuiltinContext "product" (spanAt 1 36))
+  test "product in an expression is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f(q: &qbit, r: &qbit) { let c = product(q, r); }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "product" (spanAt 1 36))
 
-  -- Waits for step 9 (builtin callee diagnostics).
-  -- test "separable in an expression is an invalid builtin context" $
-  --   signaturesAndBodiesOutcome "fn f(q: &qbit) { let c = separable(q); }"
-  --     `shouldBe` rejectedWith (InvalidBuiltinContext "separable" (spanAt 1 26))
+  test "separable in an expression is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f(q: &qbit) { let c = separable(q); }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "separable" (spanAt 1 26))
 
-  -- Waits for step 9 (builtin callee diagnostics).
-  -- test "stabilized in an expression is an invalid builtin context" $
-  --   signaturesAndBodiesOutcome "fn f(q: &qbit) { let c = stabilized(q); }"
-  --     `shouldBe` rejectedWith (InvalidBuiltinContext "stabilized" (spanAt 1 26))
+  test "stabilized in an expression is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f(q: &qbit) { let c = stabilized(q); }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "stabilized" (spanAt 1 26))
 
   test "a contract predicate used as a value is an invalid builtin context" $
     signaturesAndBodiesOutcome "fn f() { let c = clean; }"
@@ -451,6 +490,19 @@ excludedConstructTests = Test.do
   test "the prelude phase function is unsupported as a value" $
     signaturesAndBodiesOutcome "fn f() { let p = phase; }"
       `shouldBe` rejectedWith (UnsupportedFeature "phase" (spanAt 1 18))
+
+  -- A name keeps its own position, not the parentheses' one.
+  test "a parenthesized phase callee on its own line is reported at the name" $
+    signaturesAndBodiesOutcome "fn f() { let p = (\n    phase\n)(1.5); }"
+      `shouldBe` rejectedWith (UnsupportedFeature "phase" (spanAt 2 5))
+
+  test "phase in nested parentheses is reported at the name" $
+    signaturesAndBodiesOutcome "fn f() { let p = ((\n    phase\n)); }"
+      `shouldBe` rejectedWith (UnsupportedFeature "phase" (spanAt 2 5))
+
+  test "a parenthesized Param value on its own line is reported at the name" $
+    signaturesAndBodiesOutcome "fn f() { let p = (\n    Param\n); }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "Param" (spanAt 2 5))
 
   test "a user function named phase shadows the excluded prelude helper" $
     signaturesAndBodiesOutcome "fn phase(x: f64) -> f64 { x } fn f() -> f64 { phase(1.5) }" `shouldBe` accepted

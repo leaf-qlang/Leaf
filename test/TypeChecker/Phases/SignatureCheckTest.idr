@@ -362,6 +362,14 @@ signatureLengthTests = Test.do
     signaturesAndBodiesOutcome "fn f(a: [i32; measr], b: [i32]) {}"
       `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 26))
 
+  test "an unsupported builtin call as a parameter's length is unsupported" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; tensor()]) {}"
+      `shouldBe` rejectedWith (UnsupportedFeature "tensor" (spanAt 1 15))
+
+  test "a parenthesized builtin call as a parameter's length is reported at the builtin" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; (\n    tensor\n)()]) {}"
+      `shouldBe` rejectedWith (UnsupportedFeature "tensor" (spanAt 2 5))
+
   test "the first of two builtin lengths is reported" $
     signaturesAndBodiesOutcome "fn f(a: [i32; measr], b: [i32; tensor]) {}"
       `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 15))

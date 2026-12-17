@@ -119,7 +119,7 @@ mutual
       ExprPath valuePath => ExprPath (desugarPath valuePath)
       ExprBuiltin builtin => ExprBuiltin builtin
       ExprSelf selfReceiver => ExprSelf selfReceiver
-      ExprParenthesized innerExpression => (desugarNestedExpression innerExpression).nodeValue
+      ExprParenthesized innerExpression => unreachable __FILE__ {function = "desugarExpressionNode"} {reason = "desugarExpression removes parentheses before it desugars an expression node"}
       ExprTuple elementExpressions => ExprTuple (map desugarNestedExpression elementExpressions)
       ExprArray elementExpressions => ExprArray (map desugarNestedExpression elementExpressions)
       ExprRepeatedArray repeatedElement repeatCount =>
@@ -273,7 +273,16 @@ mutual
       desugarAdjointExpressionNode (AdjointBlock adjointedBlock) =
         AdjointBlock (desugarBlockExpression adjointedBlock)
 
+  ||| Parentheses are removed: the inner expression takes the parenthesized expression's
+  ||| node and span. A builtin is the exception and keeps its own node and span, so
+  ||| `(tensor)()` is reported at `tensor`: unlike a name, which keeps its token's span
+  ||| in its name node, a builtin carries no node of its own to remember where it was.
   desugarExpression : SurfaceExpr -> CanonicalExpr
+  desugarExpression parenthesizedExpression@(MkAstNode expressionInfo _ (ExprParenthesized innerExpression)) =
+    let desugaredInnerExpression = desugarExpression (assert_smaller parenthesizedExpression innerExpression)
+    in case desugaredInnerExpression.nodeValue of
+         ExprBuiltin _ => desugaredInnerExpression
+         innerExpressionNode => canonicalAstNode expressionInfo WrittenCode innerExpressionNode
   desugarExpression (MkAstNode expressionInfo _ expressionNode) =
     canonicalAstNode expressionInfo WrittenCode (desugarExpressionNode expressionInfo expressionNode)
 
