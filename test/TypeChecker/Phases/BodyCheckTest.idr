@@ -483,6 +483,61 @@ excludedConstructTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let a: [i32; measr] = tensor; }"
       `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 23))
 
+  -- Control blocks and both adjoint forms are not yet supported, 
+  -- they are reported at the keyword position
+  test "a control block is unsupported" $
+    signaturesAndBodiesOutcome "fn f(a: &qbit, b: &qbit) { ctrl(a) { H(b); } }"
+      `shouldBe` rejectedWith (UnsupportedFeature "ctrl block" (spanAt 1 28))
+
+  test "a control block with a control basis is unsupported" $
+    signaturesAndBodiesOutcome "fn f(a: &qbit, b: &qbit) { ctrl(a).on(bs\"0\") { H(b); } }"
+      `shouldBe` rejectedWith (UnsupportedFeature "ctrl block" (spanAt 1 28))
+
+  test "a control block is reported before its controls and its body are checked" $
+    signaturesAndBodiesOutcome "fn f(b: bool) { ctrl(b + b) { let x: i32 = true; } }"
+      `shouldBe` rejectedWith (UnsupportedFeature "ctrl block" (spanAt 1 17))
+
+  test "an adjoint callable is unsupported" $
+    signaturesAndBodiesOutcome "fn g(q: &qbit) {} fn f() { let h = adjoint(g); }"
+      `shouldBe` rejectedWith (UnsupportedFeature "adjoint" (spanAt 1 36))
+
+  test "a called adjoint callable is unsupported before its arguments are checked" $
+    signaturesAndBodiesOutcome "fn g(q: &qbit) {} fn f(b: bool) { adjoint(g)(b + b); }"
+      `shouldBe` rejectedWith (UnsupportedFeature "adjoint" (spanAt 1 35))
+
+  test "an adjoint callable is reported before its operand is checked" $
+    signaturesAndBodiesOutcome "fn f(b: bool) { adjoint(b + b); }"
+      `shouldBe` rejectedWith (UnsupportedFeature "adjoint" (spanAt 1 17))
+
+  test "an adjoint block is unsupported" $
+    signaturesAndBodiesOutcome "fn f(q: &qbit) { adjoint { H(q); } }"
+      `shouldBe` rejectedWith (UnsupportedFeature "adjoint" (spanAt 1 18))
+
+  test "an adjoint block is reported before its body is checked" $
+    signaturesAndBodiesOutcome "fn f() { adjoint { let x: i32 = true; } }"
+      `shouldBe` rejectedWith (UnsupportedFeature "adjoint" (spanAt 1 10))
+
+  test "an adjoint block as a repeat count is unsupported" $
+    signaturesAndBodiesOutcome "fn f() { let a = [1; adjoint { }]; }"
+      `shouldBe` rejectedWith (UnsupportedFeature "adjoint" (spanAt 1 22))
+
+  -- A ctrl or adjoint expression keeps its own position through desugaring.
+  test "a parenthesized adjoint block on its own line is reported at its keyword" $
+    signaturesAndBodiesOutcome "fn f() { (\n    adjoint { }\n); }"
+      `shouldBe` rejectedWith (UnsupportedFeature "adjoint" (spanAt 2 5))
+
+  test "an adjoint callee in nested parentheses is reported at its keyword" $
+    signaturesAndBodiesOutcome "fn g(q: &qbit) {} fn f(q: &qbit) { ((\n    adjoint(g)\n))(q); }"
+      `shouldBe` rejectedWith (UnsupportedFeature "adjoint" (spanAt 2 5))
+
+  test "a parenthesized control block on its own line is reported at its keyword" $
+    signaturesAndBodiesOutcome "fn f(a: &qbit, b: &qbit) { (\n    ctrl(a) { H(b); }\n); }"
+      `shouldBe` rejectedWith (UnsupportedFeature "ctrl block" (spanAt 2 5))
+
+  test "a parenthesized adjoint block as a repeat count is reported at its keyword" $
+    signaturesAndBodiesOutcome "fn f() { let a = [1; (\n    adjoint { }\n)]; }"
+      `shouldBe` rejectedWith (UnsupportedFeature "adjoint" (spanAt 2 5))
+
   test "Param is not a value" $
     signaturesAndBodiesOutcome "fn f() { let p = Param; }"
       `shouldBe` rejectedWith (InvalidBuiltinContext "Param" (spanAt 1 18))

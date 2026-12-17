@@ -111,8 +111,11 @@ evalConstExprNat (MkAstNode astInfo metadata expressionNode) =
     ExprBreak value => ?evalConstExprNatBreakHole
     ExprContinue => ?evalConstExprNatContinueHole
     ExprReturn value => ?evalConstExprNatReturnHole
-    ExprCtrl control => ?evalConstExprNatCtrlHole
-    ExprAdjoint adjoint => ?evalConstExprNatAdjointHole
+    ExprCtrl control =>
+      case control of
+        ControlledBlock controlQbits onBasisRaw controlledBlock => liftTypeError (UnsupportedFeature "ctrl block" astInfo.span)
+        ControlledCallable controlQbits onBasisRaw controlledCallable => ?evalConstExprNatControlledCallableHole
+    ExprAdjoint adjoint => liftTypeError (UnsupportedFeature "adjoint" astInfo.span)
 
 ||| A slice type [T] has no length known at compile time, so it can't be a parameter, result or constant type on its own. 
 ||| A reference to a slice, &[T], is fine, a slice reference carries both a pointer to its first element and its length.
@@ -473,8 +476,11 @@ mutual
                   else checkNestedExpression returnType value
               Nothing => isAssignableTo expressionInfo.span expressionInfo.nodeId TcUnitType returnType
             pure TcNeverType
-      ExprCtrl control => ?inferExpressionCtrlHole
-      ExprAdjoint adjoint => ?inferExpressionAdjointHole
+      ExprCtrl control =>
+        case control of
+          ControlledBlock controlQbits onBasisRaw controlledBlock => liftTypeError (UnsupportedFeature "ctrl block" expressionInfo.span)
+          ControlledCallable controlQbits onBasisRaw controlledCallable => ?inferExpressionControlledCallableHole
+      ExprAdjoint adjoint => liftTypeError (UnsupportedFeature "adjoint" expressionInfo.span)
     where
       inferNestedExpression : ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) TcType
       inferNestedExpression nestedExpression = inferExpression (assert_smaller expressionNode nestedExpression)

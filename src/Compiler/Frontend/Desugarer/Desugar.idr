@@ -274,14 +274,18 @@ mutual
         AdjointBlock (desugarBlockExpression adjointedBlock)
 
   ||| Parentheses are removed: the inner expression takes the parenthesized expression's
-  ||| node and span. A builtin is the exception and keeps its own node and span, so
-  ||| `(tensor)()` is reported at `tensor`: unlike a name, which keeps its token's span
-  ||| in its name node, a builtin carries no node of its own to remember where it was.
+  ||| node and span. A builtin, a `ctrl` expression and an `adjoint` expression are the
+  ||| exceptions and keep their own node and span, so `(tensor)()` is reported at `tensor`
+  ||| and `(adjoint { ... })` at `adjoint`: unlike a name, which keeps its token's span in
+  ||| its name node, they carry no node of their own to remember where their builtin or
+  ||| keyword was.
   desugarExpression : SurfaceExpr -> CanonicalExpr
   desugarExpression parenthesizedExpression@(MkAstNode expressionInfo _ (ExprParenthesized innerExpression)) =
     let desugaredInnerExpression = desugarExpression (assert_smaller parenthesizedExpression innerExpression)
     in case desugaredInnerExpression.nodeValue of
          ExprBuiltin _ => desugaredInnerExpression
+         ExprCtrl _ => desugaredInnerExpression
+         ExprAdjoint _ => desugaredInnerExpression
          innerExpressionNode => canonicalAstNode expressionInfo WrittenCode innerExpressionNode
   desugarExpression (MkAstNode expressionInfo _ expressionNode) =
     canonicalAstNode expressionInfo WrittenCode (desugarExpressionNode expressionInfo expressionNode)
