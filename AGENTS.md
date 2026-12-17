@@ -31,7 +31,7 @@ src/
 │   │   └── CoreToDSL/          # High-level IR to low-level IR (PLANNED)
 │   ├── Backend/                # Output code generation
 │   │   └── OpenQASM3/          # Low-level IR to OpenQASM 3 3 3 
-│   └── LeanExporter/           # Low-level IR to Lean exporter (PLANNED)
+│   └── Exporter/               # Low-level IR to Lean exporter (PLANNED)
 ├── Leaf.idr                    # REPL entry point
 └── Main.idr                    # Command-line entry point
 test/                           # Tests folder
@@ -42,7 +42,7 @@ The intended compilation pipeline for Leaf code can be described as follows:
 - Frontend: lexes and parses Leaf source code, validates and desugars its syntax, resolves names, and checks types, ownership, and effects to produce a checked AST.
 - Lowering to Core: translates the checked AST into a small, typed IR based on quantum lambda calculus (TODO).
 - Lowering to DSL: translates Core into the circuit-oriented IR implemented as an Idris 2 DSL (TODO).
-- LeanExporter: generates an equivalent Lean representation from the Idris 2 DSL program representation (TODO).
+- Exporter: generates an equivalent Lean representation from the Idris 2 DSL program representation (TODO).
 - Backend: emits code in the target representation. OpenQASM 3 is currently supported; QIR support will be added later.
 
 The current command-line pipeline stops when typchecking has run. The typechecker is still a work in progress. Later stages are either planned or work in progress.

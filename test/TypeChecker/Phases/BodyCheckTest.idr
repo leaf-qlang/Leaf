@@ -3057,7 +3057,7 @@ coercionBoundaryTests = Test.do
     signaturesAndBodiesOutcome "fn replace(xs: &mut [i32]) { xs[0] = 7; } fn f() -> i32 { let mut xs = [1, 2]; replace(&mut xs); xs[0] }"
       `shouldBe` accepted
 
-  -- Waits for step 9 (calls).
+  -- Waits for step 11 (gates).
   -- test "a gate specializes to a borrowed function-typed parameter" $
   --   signaturesAndBodiesOutcome "fn apply_gate(g: unitary fn(q: &qbit), q: &qbit) { g(q); } fn f(q: &qbit) { apply_gate(H, q); }"
   --     `shouldBe` accepted

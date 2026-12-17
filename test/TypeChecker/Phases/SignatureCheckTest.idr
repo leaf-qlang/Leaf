@@ -51,7 +51,7 @@ functionSignatureTests = Test.do
   test "a mut parameter has its declared type" $
     signaturesAndBodiesOutcome "fn f(mut x: i32) -> i32 { x += 1; x }" `shouldBe` accepted
 
-  -- Waits for step 9 (calls).
+  -- Waits for step 11 (qalloc and discard).
   -- test "a function-typed parameter records its effect, parameters and result" $
   --   signaturesAndBodiesOutcome "general fn phase_kickback(qs: [qbit; 4], oracle: unitary fn(qs: [qbit; 4], target: qbit) -> ([qbit; 4], qbit)) -> [qbit; 4] { let ancilla = qalloc(); let (qs, ancilla) = oracle(qs, ancilla); discard(ancilla); qs }"
   --     `shouldBe` accepted
@@ -587,6 +587,6 @@ runSignatureCheckTests =
     , constFunctionTests
     -- , declarationCycleTests
     -- , lazyDependencyTests     -- waits for step 6 (if and binary operators)
-    -- , preludeValueTests       -- waits for step 9 (calls)
+    -- , preludeValueTests       -- waits for step 11 (gates and qalloc)
     -- , usizeSignatureTests
     ]
