@@ -321,9 +321,8 @@ provenanceAndFlowTests = Test.do
     typeCheckOutcome "fn f(x: &i32) -> [&i32; 1] { [x] }" `shouldBe` accepted
 
 -- A returned loan keeps its origin and lifetime across the call boundary
--- (spec §9, §51). Ambiguous lifetime elision must fail, but no diagnostic
--- constructor is defined for it. Require a reported type error for that boundary without
--- classifying it as a dangling-reference error.
+-- (spec §9, §51). Ambiguous lifetime elision is AmbiguousReturnedReference at the
+-- result type, reported by pass A (step 9) before this pass runs.
 returnedReferenceTests : List TestResult
 returnedReferenceTests = Test.do
   test "a returned qubit reference conflicts with access to its original element" $
@@ -351,8 +350,8 @@ returnedReferenceTests = Test.do
       `shouldBe` accepted
 
   test "a return lifetime cannot be elided between two reference parameters" $
-    rejected (typeCheckOutcome "fn choose(c: bool, a: &i32, b: &i32) -> &i32 { if c { a } else { b } }")
-      `shouldBe` True
+    typeCheckOutcome "fn choose(c: bool, a: &i32, b: &i32) -> &i32 { if c { a } else { b } }"
+      `shouldBe` rejectedWith (AmbiguousReturnedReference (spanAt 1 41))
 
 export
 runOwnershipCheckTests : IO Bool

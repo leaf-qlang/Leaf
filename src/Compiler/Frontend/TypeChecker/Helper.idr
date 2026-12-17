@@ -45,6 +45,30 @@ writtenLeafTypeM resolveLength typeAstNode@(MkAstNode _ _ typeNode) =
     recur : Ty astPhase (Expr astPhase) -> m LeafType
     recur nestedType = writtenLeafTypeM resolveLength (assert_smaller typeAstNode nestedType)
 
+||| The number of references in a written type, each counting as one lifetime would in Rust's
+||| lifetime elision: a tuple of two references counts two, and so does a reference
+||| to a reference (`& &i32`) or a slice of references (`&[&i32]`). The references inside a
+||| function type are not counted: as with Rust's function pointer types, they are
+||| the function type's own, tied to its calls rather than to the value holding it.
+||| Only the shape of the type matters, so array lengths are never evaluated.
+export
+countReferencesInWrittenType : {astPhase : AstPhase} -> Ty astPhase (Expr astPhase) -> Nat
+countReferencesInWrittenType typeAstNode@(MkAstNode _ _ typeNode) =
+  case typeNode of
+    TyPrimitive primitiveName => 0
+    TyPath typePath => 0
+    TyUnit => 0
+    TyParenthesized innerType => recur innerType
+    TyTuple elementTypes => sum (map recur (forget elementTypes))
+    TyArray elementType sizeExpression => recur elementType
+    TySlice elementType => recur elementType
+    TyReference borrowKind referencedType => 1 + recur referencedType
+    TyQualified quantumUsageQualifier qualifiedType => recur qualifiedType
+    TyFunction functionEffect functionParameters returnType => 0
+  where
+    recur : Ty astPhase (Expr astPhase) -> Nat
+    recur nestedType = countReferencesInWrittenType (assert_smaller typeAstNode nestedType)
+
 export
 toInferredType : {astPhase : AstPhase} -> Ty astPhase (Expr astPhase) -> InferredType
 toInferredType = maybe TypeNotYetResolved ResolvedType . writtenLeafTypeM literalArrayLength

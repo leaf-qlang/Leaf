@@ -241,6 +241,7 @@ data TypeError
   | ImmutableAssignment String SourceSpan                      -- local written again without mut
   | UninitializedPlace String SourceSpan                       -- local read before it is definitely initialized
   | EscapingReference SourceSpan                               -- reference that outlives its referent
+  | AmbiguousReturnedReference SourceSpan                      -- result holding a reference, with two or more references in the parameter types to borrow from
   | UnprovableCleanup SourceSpan                               -- scratch, := or uncompute without a valid inverse and release
   | UnprovableTransformation String SourceSpan                 -- adjoint or ctrl region that cannot be transformed
 
@@ -358,6 +359,8 @@ showTypeError typeError =
       at sourceSpan $ "'" ++ localName ++ "' is used before it is initialized."
     EscapingReference sourceSpan =>
       at sourceSpan "This reference outlives the value it refers to."
+    AmbiguousReturnedReference sourceSpan =>
+      at sourceSpan "A result that holds a reference must borrow from the only reference in the function parameter types, but in this case the parameters hold more than one reference (lifetime elision check)."
     UnprovableCleanup sourceSpan =>
       at sourceSpan "Cannot prove that these qubits can be uncomputed and released."
     UnprovableTransformation transformationName sourceSpan =>

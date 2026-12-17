@@ -63,6 +63,21 @@ checkFunctionDeclaration
             ReceiverParameter _ _ => notImplemented __FILE__ {function = "checkFunctionDeclaration"} {feature = "receiver parameters"}
         ) functionParameters
       traverse_ checkWrittenTypeIsSizedAndSupported returnType
+      -- A result holding a reference borrows from a parameter, chosen by elision as in
+      -- Rust; with two or more references in the parameter types, none can be chosen.
+      -- Only the written shapes matter, so this runs before any array length is evaluated.
+      case returnType of
+        Just resolvedTy => do
+          let referenceCountInParameters =
+                sum (map
+                  (\parameter =>
+                    case parameter.nodeValue of
+                      NormalParameter _ _ _ parameterType => countReferencesInWrittenType parameterType
+                      ReceiverParameter _ _ => notImplemented __FILE__ {function = "checkFunctionDeclaration"} {feature = "receiver parameters"}
+                  ) functionParameters)
+          when (countReferencesInWrittenType resolvedTy > 0 && referenceCountInParameters >= 2) $
+            liftTypeError (AmbiguousReturnedReference resolvedTy.astInfo.span)
+        Nothing => pure ()
       -- Second pass: evaluate array lengths and record the types.
       paramLeafTypes <- traverse
         (\parameter =>

@@ -1888,7 +1888,7 @@ loopTests = Test.do
       `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 24))
 
   test "an expected slice type reaches a loop's break values" $
-    signaturesAndBodiesOutcome "fn f(c: bool, a: &[i32; 2], s: &[i32]) -> &[i32] { loop { if c { break a; } break s; } }" `shouldBe` accepted
+    signaturesAndBodiesOutcome "fn f(c: bool, a: &[i32; 2]) -> &[i32] { let s: &[i32] = &a[1..]; loop { if c { break a; } break s; } }" `shouldBe` accepted
 
   test "a loop with only a bare break has unit type" $
     signaturesAndBodiesOutcome "fn f() { let x = loop { break; }; let y: i32 = x; }"

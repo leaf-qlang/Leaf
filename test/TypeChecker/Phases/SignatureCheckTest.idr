@@ -95,6 +95,50 @@ functionSignatureTests = Test.do
     signaturesAndBodiesOutcome "fn run(g: fn(xs: [i32])) {}"
       `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 18))
 
+  -- Returned references: as in Rust's lifetime elision, a result holding a reference
+  -- borrows from the only reference in the parameter types, and is rejected when there
+  -- are two or more. Pass C checks a result with no reference parameter (step 15).
+  test "a return lifetime cannot be elided between two reference parameters" $
+    signaturesAndBodiesOutcome "fn choose(c: bool, a: &i32, b: &i32) -> &i32 { if c { a } else { b } }"
+      `shouldBe` rejectedWith (AmbiguousReturnedReference (spanAt 1 41))
+
+  test "a returned reference borrows from the only reference parameter" $
+    signaturesAndBodiesOutcome "fn first(xs: &[i32], i: usize) -> &i32 { &xs[i] }" `shouldBe` accepted
+
+  test "a function type cannot elide its returned reference between two reference parameters" $
+    signaturesAndBodiesOutcome "fn run(g: fn(a: &i32, b: &i32) -> &i32) {}"
+      `shouldBe` rejectedWith (AmbiguousReturnedReference (spanAt 1 35))
+
+  test "a reference to a reference counts as two references" $
+    signaturesAndBodiesOutcome "fn f(r: & &i32) -> &i32 { *r }"
+      `shouldBe` rejectedWith (AmbiguousReturnedReference (spanAt 1 20))
+
+  test "a tuple of two references counts as two references" $
+    signaturesAndBodiesOutcome "fn f(p: (&i32, &i32)) -> &i32 { p.0 }"
+      `shouldBe` rejectedWith (AmbiguousReturnedReference (spanAt 1 26))
+
+  test "a reference inside a returned tuple needs an elided origin too" $
+    signaturesAndBodiesOutcome "fn f(a: &i32, b: &i32) -> (&i32, i32) { (a, 1) }"
+      `shouldBe` rejectedWith (AmbiguousReturnedReference (spanAt 1 27))
+
+  test "the references of a function-typed parameter are not counted" $
+    signaturesAndBodiesOutcome "fn f(x: &i32, g: fn(a: &i32) -> i32) -> &i32 { x }" `shouldBe` accepted
+
+  test "a returned function type's own references do not need an elided origin" $
+    signaturesAndBodiesOutcome "fn id(x: &i32) -> &i32 { x } fn f(a: &i32, b: &i32) -> fn(x: &i32) -> &i32 { id }" `shouldBe` accepted
+  -- Elision depends only on the written shapes, so it never evaluates an array
+  -- length: a later unsized parameter is still reported, whether the function
+  -- type writes its unit result or leaves it implicit.
+  test "a function type with a written unit result does not evaluate its array lengths for elision" $
+    signaturesAndBodiesOutcome "fn f(cb: fn(x: [i32; 1 + 1]) -> (), bad: [i32]) {}"
+      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 42))
+  test "a function type with an implicit unit result does not evaluate its array lengths for elision" $
+    signaturesAndBodiesOutcome "fn f(cb: fn(x: [i32; 1 + 1]), bad: [i32]) {}"
+      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 36))
+  test "an ambiguous returned reference is reported before any parameter's array length is evaluated" $
+    signaturesAndBodiesOutcome "fn f(a: &i32, b: &i32, c: [i32; 1 + 1]) -> &i32 { a }"
+      `shouldBe` rejectedWith (AmbiguousReturnedReference (spanAt 1 44))
+
 -- `affine` qualifiers in written signature types are not supported yet. Pass A
 -- reports `UnsupportedFeature "affine"` at the qualifier before any body is
 -- visited.

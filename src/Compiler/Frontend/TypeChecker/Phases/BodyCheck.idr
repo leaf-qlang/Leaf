@@ -153,9 +153,17 @@ checkWrittenTypeIsSizedAndSupported = walk False
           case quantumUsageQualifier of
             QuantumUsageAffine => liftTypeError (UnsupportedFeature "affine" qualifierInfo.span)
             QuantumUsageLinear => walk unsizedAllowed (assert_smaller typeNode qualifiedType)
+        -- A result holding a reference borrows from a parameter, chosen by elision as in
+        -- Rust; with two or more references in the parameter types, none can be chosen.
         TyFunction functionEffect functionParameters returnType => do
           traverse_ (\parameter => walk False (assert_smaller typeNode parameter.nodeValue.parameterType)) functionParameters
           traverse_ (\result => walk False (assert_smaller typeNode result)) returnType
+          case returnType of
+            Nothing => pure ()
+            Just writtenResultType =>
+              when (countReferencesInWrittenType writtenResultType > 0 && 
+                    sum (map (\parameter => countReferencesInWrittenType parameter.nodeValue.parameterType) functionParameters) >= 2) $
+                liftTypeError (AmbiguousReturnedReference writtenResultType.astInfo.span)
 
 isPreludeParamFunction : ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) Bool
 isPreludeParamFunction (MkAstNode calleeInfo calleeMetadata (ExprName (MkAstNode nameInfo nameMetadata calleeName))) = do
