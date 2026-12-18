@@ -48,15 +48,16 @@ checkArgumentCount callSpan parameterCount argumentCount =
     liftTypeError (WrongArgumentCount parameterCount argumentCount callSpan)
 
 ||| How an argument is passed, as its parameter's type selects. A `&mut T` parameter and a
-||| qbit reference, a `&T` whose referent holds a qubit, thread the referenced place through
-||| the call. An owned value, and a shared reference to classical data, which is read only,
+||| qbit reference, a `&T` whose referent holds a qubit, directly or behind other
+||| references (`&qbit`, `&[qbit]`, `&[&qbit]`), thread the referenced place through the
+||| call. An owned value, and a shared reference to classical data, which is read only,
 ||| are passed by value.
 export
 argumentPassingForParameterType : (resolvedParameterType : TcType) -> ArgumentPassing
 argumentPassingForParameterType resolvedParameterType =
   case resolvedParameterType of
     TcReferenceType MutableBorrow _ => Threaded
-    TcReferenceType SharedBorrow referencedType => if resolvedTypeHoldsOwnedQbit referencedType then Threaded else ByValue
+    TcReferenceType SharedBorrow referencedType => if resolvedTypeHoldsQbitEvenBehindReferences referencedType then Threaded else ByValue
     _ => ByValue
 
 ||| The resolution of a call that is neither a builtin's nor a prelude function's. A callee

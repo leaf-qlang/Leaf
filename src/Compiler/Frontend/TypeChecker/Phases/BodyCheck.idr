@@ -892,7 +892,8 @@ mutual
   ||| both break values join, as every break value does in Rust. Once the target is typed,
   ||| checkAssignmentTargetIsPartOfLocalOrParameter reports a target that is, or is part of,
   ||| a constant or a function, and checkWriteThroughReferencesBeforeValue reports a write
-  ||| through a known qbit reference, one whose referent holds an owned qubit, as
+  ||| through a known qbit reference, one whose referent holds a qubit, directly or behind
+  ||| other references, as
   ||| AssignmentThroughQbitReference, and records the write check for writeback while a
   ||| referent's type is still open.
   ||| Otherwise checkWriteThroughReferences runs after the value, and also reports a write

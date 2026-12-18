@@ -105,27 +105,6 @@ resolvedTypeHoldsOwnedQbit resolvedType =
     recur : TcType -> Bool
     recur componentType = resolvedTypeHoldsOwnedQbit (assert_smaller resolvedType componentType)
 
-||| Whether a resolved type holds an exclusive reference, one that is not behind another
-||| reference. A `&mut T` is exclusive, and so is a qbit reference, a `&T` whose referent
-||| holds an owned qubit, as Leaf's `&qbit` is. A shared reference to anything else is not
-||| exclusive, whatever it reaches, as in Rust: `& &mut i32` and `&[&qbit]` are ordinary
-||| shared references.
-export
-resolvedTypeHoldsExclusiveReference : (resolvedType : TcType) -> Bool
-resolvedTypeHoldsExclusiveReference resolvedType =
-  case resolvedType of
-    TcReferenceType MutableBorrow _ => True
-    TcReferenceType SharedBorrow referencedType => resolvedTypeHoldsOwnedQbit referencedType
-    TcTupleType componentTypes => any recur (forget componentTypes)
-    TcArrayType elementType _ => recur elementType
-    TcSliceType elementType => recur elementType
-    TcRangeType _ elementType => recur elementType
-    TcQuantumQualifiedType _ qualifiedType => recur qualifiedType
-    _ => False
-  where
-    recur : TcType -> Bool
-    recur componentType = resolvedTypeHoldsExclusiveReference (assert_smaller resolvedType componentType)
-
 ||| Whether a resolved type holds a qubit anywhere, behind references too. A function type
 ||| holds none: its parameter and result types describe its calls, not a value it holds.
 export
@@ -143,6 +122,28 @@ resolvedTypeHoldsQbitEvenBehindReferences resolvedType =
   where
     recur : TcType -> Bool
     recur componentType = resolvedTypeHoldsQbitEvenBehindReferences (assert_smaller resolvedType componentType)
+
+||| Whether a resolved type holds an exclusive reference, one that is not behind another
+||| reference. A `&mut T` is exclusive, and so is a qbit reference, a `&T` whose referent
+||| holds a qubit, as Leaf's `&qbit` is. The qubit may be behind other references: a
+||| reference to a qbit reference is treated as a qbit reference (decided 2026-12-18), so
+||| `& &qbit` and `&[&qbit]` are exclusive. A shared reference that reaches no qubit is not
+||| exclusive, as in Rust: `& &mut i32` is an ordinary shared reference.
+export
+resolvedTypeHoldsExclusiveReference : (resolvedType : TcType) -> Bool
+resolvedTypeHoldsExclusiveReference resolvedType =
+  case resolvedType of
+    TcReferenceType MutableBorrow _ => True
+    TcReferenceType SharedBorrow referencedType => resolvedTypeHoldsQbitEvenBehindReferences referencedType
+    TcTupleType componentTypes => any recur (forget componentTypes)
+    TcArrayType elementType _ => recur elementType
+    TcSliceType elementType => recur elementType
+    TcRangeType _ elementType => recur elementType
+    TcQuantumQualifiedType _ qualifiedType => recur qualifiedType
+    _ => False
+  where
+    recur : TcType -> Bool
+    recur componentType = resolvedTypeHoldsExclusiveReference (assert_smaller resolvedType componentType)
 
 ||| Held by value means the resolved type is not behind a reference
 export

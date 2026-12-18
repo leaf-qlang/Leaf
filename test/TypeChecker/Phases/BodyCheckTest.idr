@@ -1291,6 +1291,11 @@ arrayTests = Test.do
   test "a shared reference to a mutable reference can be copied into a repeat expression" $
     signaturesAndBodiesOutcome "fn f(r: &mut i32) { let rs = [&r; 2]; }" `shouldBe` accepted
 
+  -- A reference to qbit references is a qbit reference, so it is exclusive.
+  test "a reference to qubit references cannot be copied into a repeat expression" $
+    signaturesAndBodiesOutcome "fn f(rs: &[&qbit]) { let a = [rs; 2]; }"
+      `shouldBe` rejectedWith (RepeatedElementNotCopyable (ref (slice qbitRef)) (spanAt 1 31))
+
   test "a repeated reference that a later use makes a qubit reference cannot be copied" $
     signaturesAndBodiesOutcome "fn f(i: usize) { let e = []; let a = [&e[i]; 3]; let b: [qbit; 0] = e; }"
       `shouldBe` rejectedWith (RepeatedElementNotCopyable qbitRef (spanAt 1 39))
@@ -1638,9 +1643,11 @@ referenceTests = Test.do
     signaturesAndBodiesOutcome "fn f(r: & &mut [i32]) { (*r)[0] = 1; }"
       `shouldBe` rejectedWith (AssignmentThroughSharedReference (spanAt 1 25))
 
+  -- A reference to qbit references is a qbit reference: only quantum operations go
+  -- through it, so its slots cannot be replaced.
   test "a slot of a shared slice of qubit references cannot be replaced" $
     signaturesAndBodiesOutcome "fn f(a: &[&qbit], q: &qbit) { a[0] = q; }"
-      `shouldBe` rejectedWith (AssignmentThroughSharedReference (spanAt 1 31))
+      `shouldBe` rejectedWith (AssignmentThroughQbitReference (spanAt 1 31))
 
   test "a slot of a mutable slice of qubit references can be replaced" $
     signaturesAndBodiesOutcome "fn f(a: &mut [&qbit], q: &qbit) { a[0] = q; }" `shouldBe` accepted
@@ -1672,13 +1679,34 @@ referenceTests = Test.do
   test "a classical component behind a qbit reference can be read" $
     signaturesAndBodiesOutcome "fn f(p: &(qbit, i32)) -> i32 { let n = p.1; n }" `shouldBe` accepted
 
-  test "a write through both a shared and a qbit reference is a write through a qbit reference" $
+  test "a classical component behind a reference to a qbit reference cannot be assigned" $
+    signaturesAndBodiesOutcome "fn f(p: &(&qbit, i32)) { p.1 = 5; }"
+      `shouldBe` rejectedWith (AssignmentThroughQbitReference (spanAt 1 26))
+
+  test "a classical component behind a reference to a qbit reference cannot be mutably borrowed" $
+    signaturesAndBodiesOutcome "fn f(p: &(&qbit, i32)) { let m = &mut p.1; }"
+      `shouldBe` rejectedWith (AssignmentThroughQbitReference (spanAt 1 34))
+
+  test "a classical component behind a reference to a qbit reference can be read" $
+    signaturesAndBodiesOutcome "fn f(p: &(&qbit, i32)) -> i32 { p.1 }" `shouldBe` accepted
+
+  test "a write through a reference to a qbit reference is a write through a qbit reference" $
     signaturesAndBodiesOutcome "fn f(rr: & &(qbit, i32)) { rr.1 = 5; }"
       `shouldBe` rejectedWith (AssignmentThroughQbitReference (spanAt 1 28))
+
+  -- A shared reference that reaches a qubit is a qbit reference, so a shared reference on
+  -- the path can only be one behind the qbit reference.
+  test "a write through both a shared and a qbit reference is a write through a qbit reference" $
+    signaturesAndBodiesOutcome "fn f(p: &(qbit, &i32)) { *p.1 = 5; }"
+      `shouldBe` rejectedWith (AssignmentThroughQbitReference (spanAt 1 26))
 
   test "a write is through a qbit reference when an inferred referent type later holds a qubit" $
     signaturesAndBodiesOutcome "fn f(q: qbit) { let mut x; let e = (x, 1); let r = &e; r.1 = 2; x = q; }"
       `shouldBe` rejectedWith (AssignmentThroughQbitReference (spanAt 1 56))
+
+  test "a write is through a qbit reference when an inferred referent type later holds a qbit reference" $
+    signaturesAndBodiesOutcome "fn f(q: &qbit) { let mut x; let e = (x, 1); let r = &e; r.1 = 2; x = q; }"
+      `shouldBe` rejectedWith (AssignmentThroughQbitReference (spanAt 1 57))
 
   test "a mutable borrow is through a qbit reference when an inferred referent type later holds a qubit" $
     signaturesAndBodiesOutcome "fn f(q: qbit) { let mut x; let e = (x, 1); let r = &e; let m = &mut r.1; x = q; }"
@@ -1770,6 +1798,10 @@ referenceTests = Test.do
     signaturesAndBodiesOutcome "fn inc(r: &mut i32) { *r += 1; } fn f(p: &(qbit, &mut i32)) { inc(p.1); }"
       `shouldBe` rejectedWith (AssignmentThroughQbitReference (spanAt 1 67))
 
+  test "a mutable reference argument behind a reference to a qbit reference cannot be reborrowed" $
+    signaturesAndBodiesOutcome "fn inc(r: &mut i32) { *r += 1; } fn f(p: &(&qbit, &mut i32)) { inc(p.1); }"
+      `shouldBe` rejectedWith (AssignmentThroughQbitReference (spanAt 1 68))
+
   test "a reborrow through a shared reference is reported once an inferred referent type becomes classical" $
     signaturesAndBodiesOutcome "fn inc(r: &mut i32) {} fn f(m: &mut i32) { let mut x; let e = (m, x); let r = &e; inc(r.0); x = 1; }"
       `shouldBe` rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 87))
@@ -1792,6 +1824,14 @@ referenceTests = Test.do
 
   test "a mutable reference reached through a shared slice can be passed where a shared reference is expected" $
     signaturesAndBodiesOutcome "fn read(r: &i32) -> i32 { *r } fn f(rs: &[&mut i32]) -> i32 { read(rs[0]) }" `shouldBe` accepted
+
+  -- A reference to qbit references is a qbit reference, so it is exclusive and the qbit
+  -- references it reaches can be reborrowed.
+  test "a qbit reference argument reached through a reference to qbit references can be reborrowed" $
+    signaturesAndBodiesOutcome "fn h(q: &qbit) {} fn f(rs: &[&qbit]) { h(rs[0]); }" `shouldBe` accepted
+
+  test "an annotated let can reborrow a qbit reference reached through a reference to qbit references" $
+    signaturesAndBodiesOutcome "fn f(rs: &[&qbit]) { let r: &qbit = rs[0]; }" `shouldBe` accepted
 
 -- Dereference
 dereferenceTests : List TestResult
@@ -2082,12 +2122,12 @@ callTests = Test.do
       (signaturesAndBodiesTables "fn g(q: qbit, p: &(qbit, i32)) -> qbit { q } fn f(q: qbit, p: &(qbit, i32)) -> qbit { g(q, p) }")
       `shouldBe` Right ["function g, arguments [\"by value\", \"threaded\"]"]
 
-  -- Through a shared reference, the inner qbit references can be neither moved out nor
-  -- reborrowed, so the callee cannot change their qubits.
-  test "a shared reference to qbit references is passed by value" $
+  -- A reference to qbit references is a qbit reference, so the callee may apply quantum
+  -- operations to their qubits.
+  test "a shared reference to qbit references is threaded" $
     bimap show describeCallResolutions
       (signaturesAndBodiesTables "fn g(rs: &[&qbit]) {} fn f(rs: &[&qbit]) { g(rs); }")
-      `shouldBe` Right ["function g, arguments [\"by value\"]"]
+      `shouldBe` Right ["function g, arguments [\"threaded\"]"]
 
   test "a mutable reference to qbit references is threaded" $
     bimap show describeCallResolutions

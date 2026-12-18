@@ -99,9 +99,8 @@ rootSymbolOfAssignmentTarget targetNode =
 ||| one is InvalidAssignmentTarget at the target, as rustc reports E0070 (`N = 2;`, `N +=
 ||| 1;`, `g = g;`). Leaf also rejects writing a part of a constant's value, `N[0] = 1;` or
 ||| `N.0 = 1;`, which Rust accepts with a warning: the write would go to a copy and be lost
-||| (decided 2026-12-15). Runs once the target is typed. A write that goes through a
-||| reference is left to the reference rules: a constant holds no `&mut`, so a write
-||| through a reference it holds is AssignmentThroughSharedReference.
+||| Runs once the target is typed. A write that goes through a reference is left to the reference 
+||| rules: a constant holds no `&mut`, so a write through a reference it holds is AssignmentThroughSharedReference.
 export
 checkAssignmentTargetIsPartOfLocalOrParameter : (targetSpan : SourceSpan) -> AssignmentTargetNode ResolvedAstPhase -> (referenceTypesWrittenThrough : List TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkAssignmentTargetIsPartOfLocalOrParameter targetSpan targetNode referenceTypesWrittenThrough =
@@ -129,12 +128,18 @@ checkAssignmentTargetIsPartOfLocalOrParameter targetSpan targetNode referenceTyp
               SymbolQEnum => liftTypeError (InvalidAssignmentTarget "qenum" rootSymbolInfo.declaredName targetSpan)
               SymbolQEnumVariant => liftTypeError (InvalidAssignmentTarget "qenum variant" rootSymbolInfo.declaredName targetSpan)
 
-||| A qbit reference is a reference whose referent holds an owned qbit. Quantum operations
-||| update the qubits behind it, and nothing else may change what it reaches.
+||| A qbit reference is a shared reference whose referent holds a qbit, directly or behind
+||| other references: a reference to a qbit reference is treated as a qbit reference
+||| (decided 2026-12-18), so `& &qbit`, `&[&qbit]` and `&(&qbit, i32)` are qbit references,
+||| as `&qbit`, `&[qbit]` and `&(qbit, i32)` are. Quantum operations update the qubits
+||| behind it, and nothing else may change what it reaches. A `&mut T` is one only when its
+||| referent holds an owned qbit, which the borrow rules reject; one whose referent holds
+||| qbit references, such as `&mut [&qbit]`, is an ordinary mutable reference.
 isQbitReference : (resolvedReferenceType : TcType) -> Bool
 isQbitReference resolvedReferenceType =
   case resolvedReferenceType of
-    TcReferenceType _ referencedType => resolvedTypeHoldsOwnedQbit referencedType
+    TcReferenceType SharedBorrow referencedType => resolvedTypeHoldsQbitEvenBehindReferences referencedType
+    TcReferenceType MutableBorrow referencedType => resolvedTypeHoldsOwnedQbit referencedType
     _ => False
 
 isSharedReference : (resolvedReferenceType : TcType) -> Bool
