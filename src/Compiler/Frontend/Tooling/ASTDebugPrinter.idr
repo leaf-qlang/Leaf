@@ -67,6 +67,25 @@ import Compiler.Frontend.TypeChecker.Data
 --------------------------------------------------------------------------------
 %default covering
 
+||| What each part of a `showTypedAstDebug` line stands for, printed above the
+||| dump. Keep it in step with the format above.
+export
+astDebugLegend : String
+astDebugLegend = unlines
+  [ "Legend:"
+  , "  phase=... file=...   the compiler phase of the AST and its source file"
+  , "  #<id>                node ID; a .<n> suffix marks a node made by desugaring"
+  , "  <Label> <payload>    node kind (AST constructor or token type) and the data it holds directly"
+  , "  sym=<id>             the symbol a name resolves to"
+  , "  callee=<callee>      what a call resolved to: FunctionCall, MethodCall, ValueCall or BuiltinCall"
+  , "  passing=[...]        how each call argument is passed: ByValue (copied or moved) or Threaded (updated in place)"
+  , "  [<provenance>]       why the compiler generated the node; [same]: as the node before it"
+  , "  A > B                B is the only child of A and covers the same source"
+  , "  @line:col-col        source span, end column excluded; @line:col-line:col spans several lines"
+  , "  `<source>`           source of an item, statement or final expression, printed from the AST"
+  , "  indentation          children of the last node on the line above"
+  ]
+
 --------------------------------------------------------------------------------
 -- Phase-specific information
 --------------------------------------------------------------------------------

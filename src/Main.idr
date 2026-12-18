@@ -38,6 +38,7 @@ isValidLeafFileName fileName =
 
 printAstAndProgram : TypedModule -> IO ()
 printAstAndProgram typedModule = do
+  putStrLn astDebugLegend
   putStrLn "AST Tree:"
   putStrLn $ assert_total showTypedAstDebug typedModule.typeTables typedModule.ast
   putStrLn ""
