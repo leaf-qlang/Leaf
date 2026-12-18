@@ -694,7 +694,16 @@ mutual
   ||| each reachable `break` value, as in Rust, so that each of them may be coerced; their
   ||| types are not joined. An `if` and a `loop` do so only when the expected type holds no
   ||| open general variable. Every other construct is inferred and then checked with
-  ||| isAssignableTo.
+  ||| isAssignableTo. Every caller passes the expected type of a coercion site (an
+  ||| argument, an annotated `let`, an assigned value, a returned value, a `break` value)
+  ||| or of a part of one, so, as in Rust, a place checked against an expected `&mut T` is
+  ||| implicitly reborrowed: `inc(rs[0])` borrows `&mut *rs[0]`. The explicit borrow's
+  ||| rule applies to it (decided 2026-12-18): with `rs: &[&mut i32]` it is
+  ||| MutableBorrowThroughSharedReference at the place, as `inc(&mut *rs[0])` is. The
+  ||| place's own reference is the `&mut` that the expected type requires, so only the
+  ||| references the place is reached through are checked. An expected type that is still
+  ||| open when the place is checked does not reborrow it, as in Rust, where the place is
+  ||| then moved; a move out of a place behind a reference is pass C's check.
   checkExpression : (expected : TcType) -> ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) ()
   checkExpression expectedType resolvedExpression@(MkAstNode expressionInfo expressionMetadata expressionNode) =
     case expressionNode of
@@ -809,9 +818,17 @@ mutual
           else do
             inferredType <- inferExpression resolvedExpression
             isAssignableTo expressionInfo.span expressionInfo.nodeId inferredType expectedType
+      -- Only this arm types a place, so it alone can reborrow one. A local's name, a call
+      -- or a borrow is reached through no reference, so the reborrow check accepts it.
       _ => do
         inferredType <- inferExpression resolvedExpression
         isAssignableTo expressionInfo.span expressionInfo.nodeId inferredType expectedType
+        resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences expectedType)
+        case resolvedExpectedType of
+          TcReferenceType MutableBorrow _ => do
+            referenceTypesReborrowedThrough <- referenceTypesWrittenThroughToReachPlace resolvedExpression
+            checkMutableBorrowThroughReferences expressionInfo.span referenceTypesReborrowedThrough
+          _ => pure ()
 
   ||| The qualifiers and the initializer marker are checked before the initializer. With an
   ||| annotation, the initializer is checked against it; without one, the initializer's type

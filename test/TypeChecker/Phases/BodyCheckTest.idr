@@ -1711,6 +1711,88 @@ referenceTests = Test.do
     signaturesAndBodiesOutcome "classical fn bump(x: &mut [i32]) { x[0] = 1; } fn f() { let a = [1, 2]; bump(&a); }"
       `shouldBe` rejectedWith (TypeMismatch (refMut (slice i32)) (ref (array i32 2)) (spanAt 1 78))
 
+  -- As in Rust, a place checked against an expected `&mut T` at a coercion site is
+  -- implicitly reborrowed, `rs[0]` as `&mut *rs[0]`, so the explicit borrow's rule applies
+  -- to it at every such site: moving a write into a helper cannot change the outcome.
+  test "a mutable reference argument reached through a shared slice cannot be reborrowed" $
+    signaturesAndBodiesOutcome "fn inc(r: &mut i32) { *r += 1; } fn f(rs: &[&mut i32]) { inc(rs[0]); }"
+      `shouldBe` rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 62))
+
+  test "a mutable reference argument of a function value reached through a shared slice cannot be reborrowed" $
+    signaturesAndBodiesOutcome "fn f(g: fn(r: &mut i32), rs: &[&mut i32]) { g(rs[0]); }"
+      `shouldBe` rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 47))
+
+  test "an annotated let cannot reborrow a mutable reference reached through a shared slice" $
+    signaturesAndBodiesOutcome "fn f(rs: &[&mut i32]) { let r: &mut i32 = rs[0]; }"
+      `shouldBe` rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 43))
+
+  test "an assignment cannot reborrow a mutable reference reached through a shared slice" $
+    signaturesAndBodiesOutcome "fn f(rs: &[&mut i32], m: &mut i32) { let mut n = m; n = rs[0]; }"
+      `shouldBe` rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 57))
+
+  test "a returned value cannot reborrow a mutable reference reached through a shared reference" $
+    signaturesAndBodiesOutcome "fn f(m: &mut i32) -> &mut i32 { let ms = [m]; let s = &ms; s[0] }"
+      `shouldBe` rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 60))
+
+  test "a tuple field at a call cannot reborrow a mutable reference reached through a shared slice" $
+    signaturesAndBodiesOutcome "fn g(p: (&mut i32, i32)) {} fn f(rs: &[&mut i32]) { g((rs[0], 2)); }"
+      `shouldBe` rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 56))
+
+  test "an array element at an annotated let cannot reborrow a mutable reference reached through a shared slice" $
+    signaturesAndBodiesOutcome "fn f(rs: &[&mut i32]) { let a: [&mut i32; 1] = [rs[0]]; }"
+      `shouldBe` rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 49))
+
+  test "an if branch at an annotated let cannot reborrow a mutable reference reached through a shared slice" $
+    signaturesAndBodiesOutcome "fn f(c: bool, rs: &[&mut i32], m: &mut i32) { let r: &mut i32 = if c { rs[0] } else { m }; }"
+      `shouldBe` rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 72))
+
+  test "a block tail at an annotated let cannot reborrow a mutable reference reached through a shared slice" $
+    signaturesAndBodiesOutcome "fn f(rs: &[&mut i32]) { let r: &mut i32 = { rs[0] }; }"
+      `shouldBe` rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 45))
+
+  test "a break value at an annotated let cannot reborrow a mutable reference reached through a shared slice" $
+    signaturesAndBodiesOutcome "fn f(rs: &[&mut i32]) { let r: &mut i32 = loop { break rs[0]; }; }"
+      `shouldBe` rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 56))
+
+  test "a mutable reference argument in a tuple behind a shared reference cannot be reborrowed" $
+    signaturesAndBodiesOutcome "fn inc(r: &mut i32) { *r += 1; } fn f(t: &(&mut i32, i32)) { inc(t.0); }"
+      `shouldBe` rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 66))
+
+  test "a dereferenced mutable reference argument behind a shared reference cannot be reborrowed" $
+    signaturesAndBodiesOutcome "fn inc(r: &mut i32) { *r += 1; } fn f(rr: & &mut i32) { inc(*rr); }"
+      `shouldBe` rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 61))
+
+  test "a mutable array reference argument reached through a shared slice cannot be reborrowed as a mutable slice" $
+    signaturesAndBodiesOutcome "fn set(xs: &mut [i32]) { xs[0] = 1; } fn f(rs: &[&mut [i32; 2]]) { set(rs[0]); }"
+      `shouldBe` rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 72))
+
+  test "a mutable reference argument behind a qbit reference cannot be reborrowed" $
+    signaturesAndBodiesOutcome "fn inc(r: &mut i32) { *r += 1; } fn f(p: &(qbit, &mut i32)) { inc(p.1); }"
+      `shouldBe` rejectedWith (AssignmentThroughQbitReference (spanAt 1 67))
+
+  test "a reborrow through a shared reference is reported once an inferred referent type becomes classical" $
+    signaturesAndBodiesOutcome "fn inc(r: &mut i32) {} fn f(m: &mut i32) { let mut x; let e = (m, x); let r = &e; inc(r.0); x = 1; }"
+      `shouldBe` rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 87))
+
+  test "a reborrow is through a qbit reference when an inferred referent type later holds a qubit" $
+    signaturesAndBodiesOutcome "fn inc(r: &mut i32) {} fn f(m: &mut i32, q: qbit) { let mut x; let e = (m, x); let r = &e; inc(r.0); x = q; }"
+      `shouldBe` rejectedWith (AssignmentThroughQbitReference (spanAt 1 96))
+
+  test "a mutable reference parameter can be reborrowed for each call" $
+    signaturesAndBodiesOutcome "fn inc(r: &mut i32) { *r += 1; } fn f(r: &mut i32) { inc(r); inc(r); }" `shouldBe` accepted
+
+  test "a mutable reference reached through mutable references can be reborrowed" $
+    signaturesAndBodiesOutcome "fn inc(r: &mut i32) { *r += 1; } fn f(rs: &mut [&mut i32], rr: &mut &mut i32) { inc(rs[0]); inc(*rr); }" `shouldBe` accepted
+
+  test "a tuple field at a call can reborrow a mutable reference reached through a mutable slice" $
+    signaturesAndBodiesOutcome "fn g(p: (&mut i32, i32)) {} fn f(rs: &mut [&mut i32]) { g((rs[0], 2)); }" `shouldBe` accepted
+
+  test "a returned value can reborrow a mutable reference reached through a mutable reference" $
+    signaturesAndBodiesOutcome "fn f(m: &mut i32) -> &mut i32 { let mut ms = [m]; let s = &mut ms; s[0] }" `shouldBe` accepted
+
+  test "a mutable reference reached through a shared slice can be passed where a shared reference is expected" $
+    signaturesAndBodiesOutcome "fn read(r: &i32) -> i32 { *r } fn f(rs: &[&mut i32]) -> i32 { read(rs[0]) }" `shouldBe` accepted
+
 -- Dereference
 dereferenceTests : List TestResult
 dereferenceTests = Test.do

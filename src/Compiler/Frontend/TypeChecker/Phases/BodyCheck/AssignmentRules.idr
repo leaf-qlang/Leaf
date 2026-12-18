@@ -188,7 +188,9 @@ checkWriteThroughReferences targetSpan referenceTypesWrittenThrough = do
 ||| change, so it is AssignmentThroughQbitReference at the borrow, as a write would be
 ||| (`&mut p.1` with `p: &(qbit, i32)`). Through any other shared reference it is
 ||| MutableBorrowThroughSharedReference at the borrow, as in Rust (`&mut r.0` with `r:
-||| &(i32, i32)`, `&mut *r` with `r: &i32`). A borrow that goes through both kinds is
+||| &(i32, i32)`, `&mut *r` with `r: &i32`). The implicit reborrow of a place checked
+||| against an expected `&mut T` is checked the same way at the place (`inc(rs[0])` with
+||| `rs: &[&mut i32]`, see checkExpression). A borrow that goes through both kinds is
 ||| AssignmentThroughQbitReference. Whether a place reached only through mutable
 ||| references, or through none, may be borrowed mutably is pass C's check. A referent that
 ||| still holds an open general variable may yet hold an owned qbit, so while no qbit
