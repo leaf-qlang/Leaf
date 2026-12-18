@@ -516,9 +516,12 @@ mutual
         pure nestedExpressionType
 
       -- Param("name") has the type param. The Param symbol has no value type, so its
-      -- callee node is given the function type directly. Any argument other than a
-      -- direct string literal is checked against the string literal type, which
-      -- reports a nested string literal as unsupported and anything else as a mismatch.
+      -- callee node is given the function type directly. A param is a compile-time
+      -- symbolic parameter, so its name must be static: any argument other than a direct
+      -- string literal is ParamNameNotStringLiteral at the argument, even one whose type
+      -- would fit, such as an element of an empty array or `loop {}`. The argument is
+      -- inferred first, so the errors inside it come first, a nested string literal
+      -- among them, and no open type is fixed to the internal string literal type.
       inferPreludeParamCall : (callee : ResolvedExpr) -> (callArguments : List ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
       inferPreludeParamCall callee callArguments =
         case (callee, callArguments) of
@@ -526,7 +529,9 @@ mutual
             case argument of
               MkAstNode argumentInfo _ (ExprLiteral (MkAstNode _ _ (LiteralStringRaw _))) =>
                 recordExpressionType argumentInfo.nodeId TcStringLiteralType
-              _ => checkNestedExpression TcStringLiteralType argument
+              _ => do
+                ignore (inferNestedExpression argument)
+                liftTypeError (ParamNameNotStringLiteral argument.astInfo.span)
             recordExpressionType calleeInfo.nodeId (TcFunctionType EffectClassical [] [TcStringLiteralType] (TcPrimitiveType TypPrimParam))
             recordCallResolution expressionInfo.nodeId (MkCallResolution (FunctionCall paramName.nameNodeSymbolId) [ByValue])
             pure (TcPrimitiveType TypPrimParam)

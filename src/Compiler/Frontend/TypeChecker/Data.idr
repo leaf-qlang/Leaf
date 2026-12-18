@@ -213,6 +213,7 @@ data TypeError
   | UnknownMember String SourceSpan                            -- member name; no supported type has named fields or methods
   | InvalidBuiltinContext String SourceSpan                    -- builtin used outside a call or a valid position, ex: let m = measr;
   | UnsupportedFeature String SourceSpan                       -- excluded construct, ex: string literal outside Param or function attributes
+  | ParamNameNotStringLiteral SourceSpan                       -- Param argument that is not a direct string literal, ex: Param(names[i]) or Param(5)
   | IndexOutOfBounds Integer Nat SourceSpan                    -- index, length
   | UnsizedValue LeafType SourceSpan                           -- unsized type used by value, ex: let s = a[1..3];
   | RepeatedElementNotCopyable LeafType SourceSpan             -- element type, ex: [q; 3] with q: qbit
@@ -307,6 +308,8 @@ showTypeError typeError =
       at sourceSpan $ "The builtin '" ++ builtinName ++ "' cannot be used here."
     UnsupportedFeature featureName sourceSpan =>
       at sourceSpan $ "'" ++ featureName ++ "' is not supported."
+    ParamNameNotStringLiteral sourceSpan =>
+      at sourceSpan "Param takes the parameter's name as a string literal, as in Param(\"theta\")."
     IndexOutOfBounds index valueLength sourceSpan =>
       at sourceSpan $ "Index " ++ show index ++ " is out of bounds for length " ++ show valueLength ++ "."
     UnsizedValue unsizedType sourceSpan =>

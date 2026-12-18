@@ -229,7 +229,25 @@ paramAndStringTests = Test.do
 
   test "Param's argument must be a string literal" $
     signaturesAndBodiesOutcome "fn f() { let t = Param(5); }"
-      `shouldBe` rejectedWith (TypeMismatch LeafStringLiteralType i32 (spanAt 1 24))
+      `shouldBe` rejectedWith (ParamNameNotStringLiteral (spanAt 1 24))
+
+  -- The name must be static, so an argument whose type would fit the string literal type
+  -- is rejected too, and no open type is fixed to that internal type.
+  test "Param does not take an element of an empty array as its name" $
+    signaturesAndBodiesOutcome "fn f(i: usize) { let names = []; let p = Param(names[i]); }"
+      `shouldBe` rejectedWith (ParamNameNotStringLiteral (spanAt 1 48))
+
+  test "Param does not take a local whose type nothing fixes as its name" $
+    signaturesAndBodiesOutcome "fn f() { let name; let p = Param(name); }"
+      `shouldBe` rejectedWith (ParamNameNotStringLiteral (spanAt 1 34))
+
+  test "Param does not take an argument that never finishes as its name" $
+    signaturesAndBodiesOutcome "fn f() { let p = Param(loop {}); }"
+      `shouldBe` rejectedWith (ParamNameNotStringLiteral (spanAt 1 24))
+
+  -- Desugaring removes the parentheses, so the argument is the string literal itself.
+  test "Param takes a parenthesized string literal" $
+    signaturesAndBodiesOutcome "fn f() { let p = Param((\"theta\")); }" `shouldBe` accepted
 
 -- Excluded constructs and misplaced builtins
 excludedConstructTests : List TestResult
