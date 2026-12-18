@@ -45,6 +45,9 @@ data ConstValue
   | ConstUnit
   | ConstTuple (List1 ConstValue)
   | ConstArray (List ConstValue)
+  | ConstAngle Integer Integer   -- an angle32 or angle64 constant: numerator and denominator of a multiple of pi, kept
+                                 -- exact as in DSL.Angle, in lowest terms with 0 < denominator <= 2^62 and
+                                 -- -2 * denominator <= numerator < 2 * denominator; turns(1, 7) is ConstAngle 2 7
 
 public export
 data Coercion
