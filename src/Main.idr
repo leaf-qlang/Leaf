@@ -36,16 +36,16 @@ isValidLeafFileName fileName =
   isOneWord fileName &&
   (isSuffixOf ".lf" fileName || isSuffixOf ".rs" fileName)
 
-printAstAndProgram : PhaseDebug phase => SourceFile phase -> IO ()
-printAstAndProgram astTree = do
+printAstAndProgram : TypedModule -> IO ()
+printAstAndProgram typedModule = do
   putStrLn "AST Tree:"
-  putStrLn $ assert_total showAstDebug astTree
+  putStrLn $ assert_total showTypedAstDebug typedModule.typeTables typedModule.ast
   putStrLn ""
   putStrLn "Parsed then Pretty Printed Program (strict):"
-  putStrLn $ showSourceFileStrict astTree
+  putStrLn $ showSourceFileStrict typedModule.ast
   putStrLn ""
   putStrLn "Parsed then Pretty Printed Program (lax):"
-  putStrLn $ showSourceFileLax astTree
+  putStrLn $ showSourceFileLax typedModule.ast
   putStrLn ""
 
 export
@@ -92,6 +92,6 @@ main = do
             Right sampleProgram =>
               case compileSource fileName sampleProgram of
                 Left message => putStrLn message
-                Right typedModule => printAstAndProgram typedModule.ast
+                Right typedModule => printAstAndProgram typedModule
 
       _ => putStrLn "Please provide exactly one input .lf or .rs file."

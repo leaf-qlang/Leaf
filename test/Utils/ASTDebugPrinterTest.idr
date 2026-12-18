@@ -25,6 +25,7 @@ import Compiler.Frontend.Tooling.SourceText
 import TestFramework
 import Parser.Fixtures
 import Parser.Helper
+import TypeChecker.Helper
 
 %default covering
 
@@ -70,6 +71,12 @@ snippetOf header = pack (dropWhile (/= '`') (unpack header))
 ||| The last `count` characters of a text.
 ending : Nat -> String -> String
 ending characterCount fullText = substr (minus (length fullText) characterCount) characterCount fullText
+
+||| The `sym=<id>` of the first name node spelled `nameText`, or "" when there is none.
+symbolOfName : String -> String -> String
+symbolOfName nameText debugDump =
+  let namedHeaders = filter (isInfixOf (" Name " ++ nameText ++ " sym=")) (debugNodeHeaders debugDump)
+  in fromMaybe "" (head' (filter (isPrefixOf "sym=") (concatMap words namedHeaders)))
 
 ||| Whether a snippet, with its two backticks, fits the preview limit.
 snippetWithinLimit : String -> Bool
@@ -457,6 +464,26 @@ runASTDebugPrinterTests = runTests $ Test.do
      phaseLine typedDump,
      missingLines ["ExprSelf sym=30", "MemberName field sym=31"] typedDump)
       `shouldBe` (6, "phase=typed file=\{fixtureFile}", [])
+
+  test "the typed dump shows the function a call resolved to and how each argument is passed" $
+    map (\debugDump => missingLines ["ExprCall callee=FunctionCall " ++ symbolOfName "g" debugDump ++ " passing=[Threaded, ByValue]"] debugDump)
+      (typedAstDebugDump "fn g(q: &qbit, n: i32) {} fn f(q: &qbit) { g(q, 1); }")
+      `shouldBe` Right []
+
+  test "the typed dump shows a call of a function-typed value" $
+    map (missingLines ["ExprCall callee=ValueCall passing=[ByValue]"])
+      (typedAstDebugDump "fn f(r: fn(n: i32) -> i32) -> i32 { r(1) }")
+      `shouldBe` Right []
+
+  test "the typed dump shows no argument passing for a call without arguments" $
+    map (\debugDump => (missingLines ["ExprCall callee=FunctionCall " ++ symbolOfName "g" debugDump] debugDump,
+                        filter (isInfixOf "passing=") (debugNodeHeaders debugDump)))
+      (typedAstDebugDump "fn g() {} fn f() { g(); }")
+      `shouldBe` Right ([], [])
+
+  test "only the typed dump shows call resolutions" $
+    map (filter (isInfixOf "callee=") . debugNodeHeaders) (debugAstOf "fn g() {} fn f() { g(); }")
+      `shouldBe` Right []
 
   test "quantum if visits block and expression branches" $
     missingNodes [(10, "ExprLiteral"), (20, "MkBlockNode"), (21, "ExprLiteral"), (30, "ExprLiteral")]

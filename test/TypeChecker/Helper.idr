@@ -26,6 +26,7 @@ import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.Syntax.Common
 import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Token
+import Compiler.Frontend.Tooling.ASTDebugPrinter
 import Compiler.Frontend.Tooling.ASTPrettyPrinter
 
 %default total
@@ -56,6 +57,19 @@ checkResolvedFixture checkResolvedModule fileName inputProgram =
 export
 lexParseDesugarResolveAndTypeCheck : String -> String -> Either TypeError TypedSourceFile
 lexParseDesugarResolveAndTypeCheck = checkResolvedFixture (map (.ast) . typeCheck)
+
+||| The debug dump of the typed AST of the complete type-checking pipeline, with
+||| the call resolutions the type checker recorded, or the error reported
+||| instead, shown.
+export
+typedAstDebugDump : String -> Either String String
+typedAstDebugDump inputProgram =
+  mapFst show (checkResolvedFixture dumpTypedModule "test-fixture.rs" inputProgram)
+  where
+    dumpTypedModule : ResolvedModule -> Either TypeError String
+    dumpTypedModule resolvedModule = do
+      typedModule <- typeCheck resolvedModule
+      pure (assert_total (showTypedAstDebug typedModule.typeTables typedModule.ast))
 
 ||| Run passes A, B and T only: signatures and bodies, then the typed AST. Effects
 ||| and ownership are not checked.

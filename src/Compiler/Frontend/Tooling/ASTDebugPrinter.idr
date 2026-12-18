@@ -2,6 +2,7 @@ module Compiler.Frontend.Tooling.ASTDebugPrinter
 
 import Data.List1
 import Data.Maybe
+import Data.SortedMap
 import Data.String
 import Text.ILex
 import Text.ILex.RExp.Unicode as Unicode
@@ -23,13 +24,14 @@ import Compiler.Frontend.Syntax.Pattern
 import Compiler.Frontend.Syntax.Type
 import Compiler.Frontend.Tooling.SourceText
 import Compiler.Frontend.Tooling.ASTPrettyPrinter
+import Compiler.Frontend.TypeChecker.Data
 
 --------------------------------------------------------------------------------
 -- Structural AST dump: one line per located node, children indented below.
 --
 --   phase=<phase> file=<file>
 --   <node> [> <node>...] @<span> [`snippet`]
---   where <node> = #<surfaceId>[.<desugarId>] <Label> [payload...] [sym=<id>] [[provenance]]
+--   where <node> = #<surfaceId>[.<desugarId>] <Label> [payload...] [sym=<id>] [callee=<callee> [passing=[...]]] [[provenance]]
 --
 -- * A node whose only child covers the same span shares its line: in
 --   `#12 ExprName > #13 Name H @10:5-6`, Name is the only child of ExprName
@@ -42,6 +44,10 @@ import Compiler.Frontend.Tooling.ASTPrettyPrinter
 --   it differs.
 -- * Provenance is shown only for compiler-generated nodes, never for
 --   user-written ones.
+-- * Shows call resolutions, which it reads from the
+--   type checker's tables: on a call node, the callee the call resolved to,
+--   `callee=<Callee>`, and how each argument is passed, in order,
+--   `passing=[<ArgumentPassing>, ...]`, left out for a call without arguments.
 -- * Labels are constructor names. Located tokens (operators, qualifiers,
 --   effects, ...) are labelled by their type, with their Leaf spelling as
 --   payload. Names, member names and paths are labelled `Name`, `MemberName`
@@ -213,6 +219,7 @@ flagText flagName present = if present then flagName else ""
 
 record DebugTree where
   constructor MkDebugTree
+  nodeId     : NodeId
   heading    : String       -- `#<id> <Label> [payload...]`
   provenance : String       -- `[provenance]`, or "" for written code
   span       : SourceSpan
@@ -228,7 +235,7 @@ optional renderItem = maybe [] renderItem
 -- Empty payload entries are dropped.
 nodeWith : PhaseDebug phase => String -> List String -> Maybe String -> AstNode phase a -> List Forest -> Forest
 nodeWith label payload snippet (MkAstNode astInfo metadata _) children =
-  [MkDebugTree heading (provenanceText (nodeProvenance {phase} metadata)) astInfo.span snippet (concat children)]
+  [MkDebugTree astInfo.nodeId heading (provenanceText (nodeProvenance {phase} metadata)) astInfo.span snippet (concat children)]
   where
     heading : String
     heading = "#" ++ nodeIdText astInfo.nodeId ++ " " ++ unwords (label :: filter (/= "") payload)
@@ -258,11 +265,11 @@ sameSpan firstSpan secondSpan =
 -- printed below it: the line continues into an only child with the same span
 -- and no snippet.
 lineChain : DebugTree -> (List (String, String), List DebugTree)
-lineChain (MkDebugTree heading provenance treeSpan _ [child@(MkDebugTree _ _ childSpan Nothing _)]) =
+lineChain (MkDebugTree _ heading provenance treeSpan _ [child@(MkDebugTree _ _ _ childSpan Nothing _)]) =
   if sameSpan treeSpan childSpan
     then let (followingNodes, childrenBelow) = lineChain child in ((heading, provenance) :: followingNodes, childrenBelow)
     else ([(heading, provenance)], [child])
-lineChain (MkDebugTree heading provenance _ _ children) = ([(heading, provenance)], children)
+lineChain (MkDebugTree _ heading provenance _ _ children) = ([(heading, provenance)], children)
 
 -- Headings joined by ` > `, each with its provenance or `[same]`.
 chainText : List (String, String) -> String
@@ -282,7 +289,7 @@ chainText = joinBy " > " . markRepeatedProvenance ""
 -- would repeatedly copy the entire indented subtree on deeply nested ASTs.
 mutual
   layout : (rootFile : String) -> (depth : Nat) -> DebugTree -> SourceText
-  layout rootFile depth tree@(MkDebugTree _ _ treeSpan snippet _) =
+  layout rootFile depth tree@(MkDebugTree _ _ _ treeSpan snippet _) =
     let (nodesOnLine, childrenBelow) = lineChain tree
         lineText = pack (replicate (2 * depth) ' ') ++ chainText nodesOnLine ++ " @" ++ spanText rootFile treeSpan ++
                maybe "" snippetText snippet ++ "\n"
@@ -292,6 +299,49 @@ mutual
   layoutForest _ _ [] = ""
   layoutForest rootFile depth (tree :: remainingTrees) =
     Append (layout rootFile depth tree) (layoutForest rootFile depth remainingTrees)
+
+--------------------------------------------------------------------------------
+-- Call resolutions
+--------------------------------------------------------------------------------
+-- The type checker records how each call was resolved in its tables, keyed by
+-- the call's NodeId, not in the typed AST. The typed dump appends them to the
+-- headings of the finished tree.
+--------------------------------------------------------------------------------
+
+builtinFormText : BuiltinForm -> String
+builtinFormText builtinForm =
+  case builtinForm of
+    SingleQbit                  => "SingleQbit"
+    SelectedQbits selectedCount => "SelectedQbits " ++ show selectedCount
+    QbitArray arrayLength       => "QbitArray " ++ show arrayLength
+    NoOverload                  => "NoOverload"
+
+calleeText : Callee -> String
+calleeText callee =
+  case callee of
+    FunctionCall functionSymbolId   => "FunctionCall sym=" ++ show functionSymbolId.id
+    MethodCall methodSymbolId       => "MethodCall sym=" ++ show methodSymbolId.id
+    ValueCall                       => "ValueCall"
+    BuiltinCall builtin builtinForm => "BuiltinCall " ++ show builtin ++ " " ++ builtinFormText builtinForm
+
+argumentPassingText : ArgumentPassing -> String
+argumentPassingText ByValue  = "ByValue"
+argumentPassingText Threaded = "Threaded"
+
+-- `callee=<Callee> passing=[...]` for a call node, or "" for any other node.
+callResolutionText : TypeTables -> NodeId -> String
+callResolutionText typeTables nodeId =
+  case lookup nodeId typeTables.calls of
+    Nothing => ""
+    Just (MkCallResolution callee []) => "callee=" ++ calleeText callee
+    Just (MkCallResolution callee argumentPassing) =>
+      "callee=" ++ calleeText callee ++ " passing=[" ++ joinBy ", " (map argumentPassingText argumentPassing) ++ "]"
+
+appendCallResolutionsToHeadings : TypeTables -> DebugTree -> DebugTree
+appendCallResolutionsToHeadings typeTables tree =
+  { heading := unwords (tree.heading :: filter (/= "") [callResolutionText typeTables tree.nodeId])
+  , children := map (appendCallResolutionsToHeadings typeTables) tree.children
+  } tree
 
 --------------------------------------------------------------------------------
 -- Names, literals, docs, attributes, Pauli strings
@@ -691,3 +741,13 @@ showAstDebug astNode@(MkAstNode astInfo _ (MkSourceFileNode fileDocs sourceFileI
   "phase=" ++ phaseLabel {phase} ++ " file=" ++ escapePayloadText astInfo.span.file ++ "\n" ++
   renderSource (layoutForest astInfo.span.file 0
     (node "MkSourceFileNode" [] astNode [concatMap debugDoc fileDocs, concatMap debugItem sourceFileItems]))
+
+||| The `showAstDebug` dump of a type-checked AST, with the resolution the type
+||| checker recorded for each call; see the format at the top of this module.
+export
+showTypedAstDebug : TypeTables -> TypedSourceFile -> String
+showTypedAstDebug typeTables astNode@(MkAstNode astInfo _ (MkSourceFileNode fileDocs sourceFileItems)) =
+  "phase=" ++ phaseLabel {phase = TypedAstPhase} ++ " file=" ++ escapePayloadText astInfo.span.file ++ "\n" ++
+  renderSource (layoutForest astInfo.span.file 0
+    (map (appendCallResolutionsToHeadings typeTables)
+      (node "MkSourceFileNode" [] astNode [concatMap debugDoc fileDocs, concatMap debugItem sourceFileItems])))
