@@ -1,8 +1,11 @@
 module TypeChecker.NumericTest
 
 import Data.Maybe
+import Text.Bounds
 import TestFramework
 
+import Compiler.Frontend.Lexer.Error
+import Compiler.Frontend.Lexer.Lexer
 import Compiler.Frontend.Prelude
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Numeric
@@ -17,6 +20,13 @@ import Compiler.Frontend.Token
 
 numericTestSpan : SourceSpan
 numericTestSpan = MkSourceSpan "numeric-test.rs" (MkSourcePos 1 1) (MkSourcePos 1 2)
+
+-- Whether the lexer reads the whole spelling as one float literal token.
+lexesAsOneFloatLiteral : String -> Bool
+lexesAsOneFloatLiteral spelling =
+  case lexFile spelling of
+    Right boundedTokens => map val boundedTokens == [TokFloatLitRaw spelling, TokEOF]
+    Left _ => False
 
 showingError : Either TypeError a -> Either String a
 showingError (Left typeError) = Left (show typeError)
@@ -384,3 +394,48 @@ runNumericTests = runTests $ Test.do
 
   test "zero-sized arrays still require a representable count" $
     layoutResult (arrayLayoutSize 0 18446744073709551616) `shouldBe` Left "count"
+
+  test "a float literal's value ignores digit separators and its type suffix" $
+    map floatLiteralValue ["1_000.5", "1.5_f32", "5f32", "12E+99_f64"] `shouldBe`
+      [Just 1000.5, Just 1.5, Just 5.0, Just 1.2e100]
+
+  test "a float literal's exponent may be signed and contain separators" $
+    map floatLiteralValue ["1.0e-3", "2E3", "2e+3", "1e_5"] `shouldBe`
+      [Just 0.001, Just 2000.0, Just 2000.0, Just 100000.0]
+
+  test "a float literal's digit separators may end a digit run and follow an exponent's sign" $
+    map floatLiteralValue ["1_.5", "1.5_", "1__0.5", "1_e5", "1e+_5", "1e5_"] `shouldBe`
+      [Just 1.5, Just 1.5, Just 10.5, Just 100000.0, Just 100000.0, Just 100000.0]
+
+  test "a float literal rounds to the nearest f64, ties to even" $
+    map floatLiteralValue ["9007199254740993f64", "9007199254740995f64"] `shouldBe`
+      [Just 9007199254740992.0, Just 9007199254740996.0]
+
+  test "a float literal beyond the f64 range is infinite and one below it is zero" $
+    map floatLiteralValue ["1e400", "1e-400"] `shouldBe` [Just (1.0 / 0.0), Just 0.0]
+
+  test "a spelling the lexer does not accept as a float literal has no value" $
+    map floatLiteralValue ["5", "1.", ".5", "1e", "1e+", "1.5f16", "1.0.0", "0x1.0", ""] `shouldBe`
+      [Nothing, Nothing, Nothing, Nothing, Nothing, Nothing, Nothing, Nothing, Nothing]
+
+  test "a float literal's exact value is an unreduced significand and decimal exponent" $
+    map floatLiteralExactValue ["1_000.5", "1.50", "12E+99_f64", "5f32", "1.0e-3", "0.5", "2.5e_1_0", "1_.5_", "1e-_5_"] `shouldBe`
+      [Just (10005, -1), Just (150, -2), Just (12, 99), Just (5, 0), Just (10, -4), Just (5, -1), Just (25, 9), Just (15, -1), Just (1, -5)]
+
+  test "a float literal's exact value keeps an exponent beyond every float range" $
+    map floatLiteralExactValue ["1e99999999999999999999", "1e-400"] `shouldBe`
+      [Just (1, 99999999999999999999), Just (1, -400)]
+
+  test "a digit separator where the lexer allows none makes a float literal malformed" $
+    let spellings = ["1.0f_32", "1e_+2", "1._5", "_1.0", "1.0f3_2", "1.0f32_", "1e_"]
+    in (map floatLiteralValue spellings, map floatLiteralExactValue spellings) `shouldBe`
+         ([Nothing, Nothing, Nothing, Nothing, Nothing, Nothing, Nothing], [Nothing, Nothing, Nothing, Nothing, Nothing, Nothing, Nothing])
+
+  test "the float literal helpers accept exactly the spellings the lexer reads as one float literal" $
+    let spellings = ["1.0", "1_000.5", "1_.5", "1__0.5", "1.5_", "1.5_f32", "5f32", "10_f64", "2E3", "1e_5",
+                     "1e+_5", "1e5_", "1_e5", "1e5_f32", "1.0e-3", "12E+99_f64",
+                     "1.0f_32", "1e_+2", "1._5", "_1.0", "1.0f3_2", "1.0f32_", "1e_", "5", "1.", ".5", "1e",
+                     "1e+", "1.e5", "1.5f16", "1.0.0", "0x1.0", "1f64e5", ""]
+        lexerAcceptance = map lexesAsOneFloatLiteral spellings
+    in (map (isJust . floatLiteralValue) spellings, map (isJust . floatLiteralExactValue) spellings) `shouldBe`
+         (lexerAcceptance, lexerAcceptance)

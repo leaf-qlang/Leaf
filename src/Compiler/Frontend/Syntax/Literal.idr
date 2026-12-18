@@ -124,6 +124,118 @@ floatLiteralSuffixType rawLiteralText =
     (_, []) => Nothing
     (_, suffixCharacters) => typeFromString (pack suffixCharacters)
 
+||| Value of a well-formed float literal's raw spelling, rounded to the nearest
+||| f64, e.g. "1_000.5", "1.0e-3", "12E+99_f64", "5f32". The spelling follows
+||| the lexer: digits with a fraction, digits with an exponent, or digits with a
+||| suffix. The integer and fraction digits start with a digit and may then mix
+||| digits and the separator `_`; the exponent digits, after an optional sign,
+||| mix digits and `_` with at least one digit; the suffix is exactly f32 or
+||| f64. Any other spelling, such as "1.0f_32" or "1e_+2", has no value.
+||| The backend's number reader does the decimal rounding, so a literal beyond
+||| the f64 range is infinite and one below it is zero. The suffix does not
+||| change the value. An f32 literal is rounded to f32 from
+||| `floatLiteralExactValue`: rounding this f64 again is wrong in rare cases.
+public export
+floatLiteralValue : String -> Maybe Double
+floatLiteralValue rawLiteralText =
+  let literalCharacters = unpack rawLiteralText
+  in do
+       afterIntegerPart <- afterDigitRun literalCharacters
+       (hasFraction, afterFractionPart) <- afterFraction afterIntegerPart
+       (hasExponent, typeSuffixCharacters) <- afterExponent afterFractionPart
+       let hasTypeSuffix = typeSuffixCharacters == unpack "f32" || typeSuffixCharacters == unpack "f64"
+       if (null typeSuffixCharacters || hasTypeSuffix) && (hasFraction || hasExponent || hasTypeSuffix)
+         then
+           let numberCharacters = take (minus (length literalCharacters) (length typeSuffixCharacters)) literalCharacters
+           in Just (cast (pack (filter (/= '_') numberCharacters)))
+         else Nothing
+  where
+    -- The characters after a digit run: a digit, then any mix of digits and `_`.
+    afterDigitRun : List Char -> Maybe (List Char)
+    afterDigitRun (firstCharacter :: charactersAfterFirst) =
+      if isDigit firstCharacter
+        then Just (snd (span (\character => isDigit character || character == '_') charactersAfterFirst))
+        else Nothing
+    afterDigitRun [] = Nothing
+
+    -- Whether a fraction was written, and the characters after it.
+    afterFraction : List Char -> Maybe (Bool, List Char)
+    afterFraction ('.' :: charactersAfterDot) = map (\remainingCharacters => (True, remainingCharacters)) (afterDigitRun charactersAfterDot)
+    afterFraction characters = Just (False, characters)
+
+    -- Whether an exponent was written, and the characters after it. After an
+    -- optional sign, its digits mix digits and `_` with at least one digit.
+    afterExponent : List Char -> Maybe (Bool, List Char)
+    afterExponent (exponentMarker :: charactersAfterMarker) =
+      if exponentMarker == 'e' || exponentMarker == 'E'
+        then
+          let charactersAfterSign = case charactersAfterMarker of
+                                      ('+' :: remainingCharacters) => remainingCharacters
+                                      ('-' :: remainingCharacters) => remainingCharacters
+                                      remainingCharacters => remainingCharacters
+              (exponentDigitRun, remainingCharacters) = span (\character => isDigit character || character == '_') charactersAfterSign
+          in if any isDigit exponentDigitRun then Just (True, remainingCharacters) else Nothing
+        else Just (False, exponentMarker :: charactersAfterMarker)
+    afterExponent [] = Just (False, [])
+
+||| Exact value of a well-formed float literal's raw spelling, as a significand
+||| and a decimal exponent: the value is significand * 10^exponent. Digit
+||| separators and a float type suffix are dropped and the pair is not reduced,
+||| so "1_000.5" is (10005, -1), "1.50" is (150, -2), "12E+99_f64" is (12, 99)
+||| and "5f32" is (5, 0). It accepts exactly the spellings `floatLiteralValue`
+||| accepts. 10^exponent is never computed: the exponent of
+||| "1e99999999999999999999" is bounded only by the literal's length, so a
+||| caller bounds it first.
+public export
+floatLiteralExactValue : String -> Maybe (Integer, Integer)
+floatLiteralExactValue rawLiteralText =
+  do
+    (integerDigits, afterIntegerPart) <- digitRun (unpack rawLiteralText)
+    (fractionDigits, afterFractionPart) <- fractionPart afterIntegerPart
+    (writtenExponent, typeSuffixCharacters) <- exponentPart afterFractionPart
+    let hasTypeSuffix = typeSuffixCharacters == unpack "f32" || typeSuffixCharacters == unpack "f64"
+    if (null typeSuffixCharacters || hasTypeSuffix) && (not (null fractionDigits) || isJust writtenExponent || hasTypeSuffix)
+      then Just (digitsValue (integerDigits ++ fractionDigits), fromMaybe 0 writtenExponent - cast (length fractionDigits))
+      else Nothing
+  where
+    digitsValue : List Char -> Integer
+    digitsValue = foldl (\accumulatedValue, digitCharacter => accumulatedValue * 10 + cast (ord digitCharacter - ord '0')) 0
+
+    -- The digits of a digit run, a digit then any mix of digits and `_`, with
+    -- its `_` dropped, and the characters after the run.
+    digitRun : List Char -> Maybe (List Char, List Char)
+    digitRun (firstCharacter :: charactersAfterFirst) =
+      if isDigit firstCharacter
+        then
+          let (restOfDigitRun, remainingCharacters) = span (\character => isDigit character || character == '_') charactersAfterFirst
+          in Just (firstCharacter :: filter isDigit restOfDigitRun, remainingCharacters)
+        else Nothing
+    digitRun [] = Nothing
+
+    -- The fraction digits, empty if no fraction was written, and the characters after them.
+    fractionPart : List Char -> Maybe (List Char, List Char)
+    fractionPart ('.' :: charactersAfterDot) = digitRun charactersAfterDot
+    fractionPart characters = Just ([], characters)
+
+    -- The signed exponent, if one was written, and the characters after it.
+    -- After an optional sign, its digits mix digits and `_` with at least one digit.
+    exponentPart : List Char -> Maybe (Maybe Integer, List Char)
+    exponentPart (exponentMarker :: charactersAfterMarker) =
+      if exponentMarker == 'e' || exponentMarker == 'E'
+        then
+          let (isNegativeExponent, charactersAfterSign) =
+                case charactersAfterMarker of
+                  ('+' :: remainingCharacters) => (False, remainingCharacters)
+                  ('-' :: remainingCharacters) => (True, remainingCharacters)
+                  remainingCharacters => (False, remainingCharacters)
+              (exponentDigitRun, remainingCharacters) = span (\character => isDigit character || character == '_') charactersAfterSign
+              exponentMagnitude = digitsValue (filter isDigit exponentDigitRun)
+          in if any isDigit exponentDigitRun
+               then Just (Just (if isNegativeExponent then negate exponentMagnitude else exponentMagnitude), remainingCharacters)
+               else Nothing
+        else Just (Nothing, exponentMarker :: charactersAfterMarker)
+    exponentPart [] = Just (Nothing, [])
+
 ||| The current target uses 64-bit pointers, independently of the compiler host.
 public export
 usizeBitWidth : Nat
