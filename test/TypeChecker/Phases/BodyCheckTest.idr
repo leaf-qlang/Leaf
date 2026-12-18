@@ -501,8 +501,8 @@ excludedConstructTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let a: [i32; measr] = tensor; }"
       `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 23))
 
-  -- Control blocks and both adjoint forms are not yet supported, 
-  -- they are reported at the keyword position
+  -- Control blocks and both adjoint forms are not yet supported. They are reported at
+  -- the construct, which starts at its keyword; only the start is compared.
   test "a control block is unsupported" $
     signaturesAndBodiesOutcome "fn f(a: &qbit, b: &qbit) { ctrl(a) { H(b); } }"
       `shouldBe` rejectedWith (UnsupportedFeature "ctrl block" (spanAt 1 28))

@@ -3,6 +3,7 @@ module Compiler.Frontend.TypeChecker.PreludeSignatures
 import Compiler.Helper
 import Data.List
 import Data.List1
+import Derive.Prelude
 
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Type
@@ -10,6 +11,7 @@ import Compiler.Frontend.Syntax.Common
 import Compiler.Frontend.Token
 
 %default total
+%language ElabReflection
 
 -------------------------------------------------------------------------------------
 -- Numeric overload classes
@@ -19,6 +21,8 @@ data NumericClass
   = NumericI8   | NumericI16  | NumericI32  | NumericI64  | NumericI128
   | NumericU8   | NumericU16  | NumericU32  | NumericU64  | NumericU128 | NumericUsize
   | NumericF32  | NumericF64
+
+%runElab derive "NumericClass" [Eq]
 
 export
 numericClassPrimitive : NumericClass -> TypPrimName
@@ -160,13 +164,76 @@ preludeSignature preludeName =
 export
 gateLeastEffect : String -> FunctionEffect
 gateLeastEffect gateName =
-  if gateName `elem` ["I", "X", "CX", "CNOT", "CCX", "SWAP", "CSWAP"]
+  if gateName `elem` the (List String) ["I", "X", "CX", "CNOT", "CCX", "SWAP", "CSWAP"]
     then EffectUncompsafe
     else EffectUnitary
 
 export
 gateCapabilities : List SupportKind
 gateCapabilities = [SupportAdjoint, SupportCtrl]
+
+--------------------------------------------------------------------------------
+-- Compile-time operations of prelude functions and builtins
+--------------------------------------------------------------------------------
+-- A prelude function or builtin that may be called in a constant expression has a
+-- ConstOperation for each of its const overloads. ConstRules accepts exactly the calls
+-- that have one, and the ConstEval interpreter dispatches on it, so neither decides
+-- const-callability from a function's spelling or from the shape of its signature.
+-- As in Rust, abs, min, max, floor, ceil and round are const, and sin, cos, sqrt, ln
+-- and the other transcendental functions are not. Of Leaf's own helpers, turns and len
+-- are const intrinsics; rev, Param and the gates are not (decided).
+--------------------------------------------------------------------------------
+
+public export
+data ConstOperation
+  = ConstOperationAbs      -- abs(x): the magnitude of a signed integer or a float
+  | ConstOperationMin      -- min(a, b): the smaller operand
+  | ConstOperationMax      -- max(a, b): the larger operand
+  | ConstOperationFloor    -- floor(x): the largest integral float not above x
+  | ConstOperationCeil     -- ceil(x): the smallest integral float not below x
+  | ConstOperationRound    -- round(x): the nearest integral float, halfway cases away from zero
+  | ConstOperationTurns    -- turns(n, d): the angle 2n/d of pi, kept exact
+  | ConstOperationLen      -- len(a): the element count of an array or a slice
+
+%runElab derive "ConstOperation" [Show, Eq]
+
+||| The compile-time operation of a prelude function's overload, selected by the numeric
+||| classes of its arguments, one per argument in order: Nothing when that overload is
+||| not const or does not exist, a wrong argument count included. Each const entry lists
+||| the same overloads as its signature in preludeSignature: min and max have one overload
+||| per numeric class, both arguments of that class, while turns takes a numerator and a
+||| denominator of any two integer classes. The gates and Param have no numeric overloads
+||| and are never const.
+export
+constOperationOfPreludeFunctionOverload : (preludeName : String) -> (argumentClasses : List NumericClass) -> Maybe ConstOperation
+constOperationOfPreludeFunctionOverload preludeName argumentClasses =
+  case (preludeName, argumentClasses) of
+    ("abs", [argumentClass]) =>
+      if argumentClass `elem` signedNumericClasses then Just ConstOperationAbs else Nothing
+    ("min", [leftClass, rightClass]) =>
+      if leftClass == rightClass then Just ConstOperationMin else Nothing
+    ("max", [leftClass, rightClass]) =>
+      if leftClass == rightClass then Just ConstOperationMax else Nothing
+    ("floor", [argumentClass]) =>
+      if argumentClass `elem` floatNumericClasses then Just ConstOperationFloor else Nothing
+    ("ceil", [argumentClass]) =>
+      if argumentClass `elem` floatNumericClasses then Just ConstOperationCeil else Nothing
+    ("round", [argumentClass]) =>
+      if argumentClass `elem` floatNumericClasses then Just ConstOperationRound else Nothing
+    ("turns", [numeratorClass, denominatorClass]) =>
+      if (numeratorClass `elem` integerNumericClasses) && (denominatorClass `elem` integerNumericClasses)
+        then Just ConstOperationTurns
+        else Nothing
+    _ => Nothing
+
+||| The compile-time operation of a builtin's overload, or Nothing when it is not const.
+||| Only `len` is: `rev` and the quantum builtins run only in a program.
+export
+constOperationOfBuiltinOverload : Builtin -> BuiltinForm -> Maybe ConstOperation
+constOperationOfBuiltinOverload builtin builtinForm =
+  case (builtin, builtinForm) of
+    (BuiltinLen, NoOverload) => Just ConstOperationLen
+    _ => Nothing
 
 --------------------------------------------------------------------------------
 -- The value type a prelude name has when used as a value
