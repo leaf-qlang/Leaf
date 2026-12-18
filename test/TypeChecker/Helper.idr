@@ -1,6 +1,7 @@
 module TypeChecker.Helper
 
 import Data.List1
+import Data.Maybe
 import Data.SortedMap
 import Data.String
 import Text.Bounds
@@ -9,6 +10,7 @@ import Compiler.Frontend.Desugarer.Desugar
 import Compiler.Frontend.Resolver.Data
 import Compiler.Frontend.Resolver.ResolveScopesAndNames
 import Compiler.Frontend.Resolver.Validate
+import Compiler.Frontend.TypeChecker.ConstRules
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Phases.TypedAstTranslation
 import Compiler.Frontend.TypeChecker.Type
@@ -24,6 +26,7 @@ import Compiler.Frontend.QuantumAnnotations
 import Compiler.Frontend.Source
 import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.Syntax.Common
+import Compiler.Frontend.Syntax.Name
 import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Token
 import Compiler.Frontend.Tooling.ASTDebugPrinter
@@ -70,6 +73,38 @@ typedAstDebugDump inputProgram =
     dumpTypedModule resolvedModule = do
       typedModule <- typeCheck resolvedModule
       pure (assert_total (showTypedAstDebug typedModule.typeTables typedModule.ast))
+
+||| Run passes A and B, then the const-eligibility walk over every constant
+||| initializer and every `const fn` body, in source order. `Right ()` when all
+||| are eligible, otherwise the first error, shown.
+export
+constEligibilityOutcome : String -> Either String ()
+constEligibilityOutcome inputProgram =
+  bimap show (const ()) (checkResolvedFixture checkEligibilityAfterBodies "test-fixture.rs" inputProgram)
+  where
+    topLevelItemEntries : ResolvedItem -> List (SymbolId, ResolvedItem)
+    topLevelItemEntries resolvedItem@(MkAstNode _ _ itemNode) =
+      case itemNode of
+        ItemFunction declaration => [(declaration.functionName.nodeValue.nameNodeSymbolId, resolvedItem)]
+        ItemConst declaration => [(declaration.constName.nodeValue.nameNodeSymbolId, resolvedItem)]
+        _ => []
+
+    checkItemConstEligibility : TypeTables -> SortedMap SymbolId ResolvedItem -> ResolvedItem -> Either TypeError ()
+    checkItemConstEligibility typeTables topLevelItems (MkAstNode _ _ itemNode) =
+      case itemNode of
+        ItemConst declaration => checkConstEligibilityOfExpression typeTables topLevelItems declaration.constValue
+        ItemFunction declaration =>
+          if isJust declaration.functionConstness
+            then checkConstEligibilityOfBlock typeTables topLevelItems declaration.functionBody
+            else Right ()
+        _ => Right ()
+
+    checkEligibilityAfterBodies : ResolvedModule -> Either TypeError ()
+    checkEligibilityAfterBodies resolvedModule = do
+      typeTables <- typeCheckSignaturesAndBodies resolvedModule
+      let MkAstNode _ _ (MkSourceFileNode _ resolvedItems) = resolvedModule.ast
+      let topLevelItems = fromList (concatMap topLevelItemEntries resolvedItems)
+      traverse_ (checkItemConstEligibility typeTables topLevelItems) resolvedItems
 
 ||| Run passes A, B and T only: signatures and bodies, then the typed AST. Effects
 ||| and ownership are not checked.
