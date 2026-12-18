@@ -1,5 +1,7 @@
 module TypeChecker.NumericTest
 
+import Data.Bits
+import Data.List
 import Data.Maybe
 import Text.Bounds
 import TestFramework
@@ -439,3 +441,57 @@ runNumericTests = runTests $ Test.do
         lexerAcceptance = map lexesAsOneFloatLiteral spellings
     in (map (isJust . floatLiteralValue) spellings, map (isJust . floatLiteralExactValue) spellings) `shouldBe`
          (lexerAcceptance, lexerAcceptance)
+
+  test "an f32 literal rounds once from its exact decimal value, unlike a rounding through f64" $
+    ( map (uncurry roundDecimalToFloat32) (floatLiteralExactValue "1.000000059604644785390625f32")
+    , map roundDoubleToFloat32 (floatLiteralValue "1.000000059604644785390625") ) `shouldBe`
+      (Just 1.00000011920928955078125, Just 1.0)
+
+  test "an integer rounds once to f32, unlike a rounding through f64" $
+    ( roundFractionToFloat32 1152921573326323713 1
+    , roundDoubleToFloat32 (cast (the Integer 1152921573326323713)) ) `shouldBe`
+      (1152921642045800448.0, 1152921504606846976.0)
+
+  test "a value halfway between two f32 values rounds to the even one" $
+    map (\numerator => roundFractionToFloat32 numerator 16777216) [16777217, 16777219] `shouldBe`
+      [1.0, 1.0000002384185791015625]
+
+  test "f32 subnormals reach 2^-149 and half of it rounds to zero" $
+    [ roundFractionToFloat32 1 (1 `shiftL` 149)
+    , roundFractionToFloat32 3 (1 `shiftL` 151)
+    , roundFractionToFloat32 1 (1 `shiftL` 150) ] `shouldBe`
+      [1.401298464324817e-45, 1.401298464324817e-45, 0.0]
+
+  test "an f32 magnitude of 2^128 - 2^103 or more is infinite" $
+    [ roundFractionToFloat32 ((1 `shiftL` 128) - (1 `shiftL` 103) - 1) 1
+    , roundFractionToFloat32 ((1 `shiftL` 128) - (1 `shiftL` 103)) 1
+    , roundFractionToFloat32 (negate ((1 `shiftL` 128) - (1 `shiftL` 103))) 1 ] `shouldBe`
+      [3.4028234663852886e38, 1.0 / 0.0, negate (1.0 / 0.0)]
+
+  test "a negative value that rounds to f32 zero is -0.0" $
+    [ 1.0 / roundFractionToFloat32 (-1) (1 `shiftL` 200)
+    , 1.0 / roundDoubleToFloat32 (roundFractionToFloat32 (-1) (1 `shiftL` 200))
+    , 1.0 / roundDecimalToFloat32 (-1) (-99999999999999999999) ] `shouldBe`
+      [negate (1.0 / 0.0), negate (1.0 / 0.0), negate (1.0 / 0.0)]
+
+  test "an f32 literal far beyond the f32 range is infinite or zero" $
+    ( map (uncurry roundDecimalToFloat32) (floatLiteralExactValue "1e99999999999999999999f32")
+    , map (uncurry roundDecimalToFloat32) (floatLiteralExactValue "1e-99999999999999999999f32")
+    , map (uncurry roundDecimalToFloat32) (floatLiteralExactValue "3.4028235e38f32")
+    , map (uncurry roundDecimalToFloat32) (floatLiteralExactValue "3.4028236e38f32") ) `shouldBe`
+      (Just (1.0 / 0.0), Just 0.0, Just 3.4028234663852886e38, Just (1.0 / 0.0))
+
+  test "a long float literal near 1 has its exact value and rounds to 1.0 in f32" $
+    let fractionDigits = pack (replicate 29999 '0') ++ "1"
+        literalText = "1." ++ fractionDigits
+    in ( floatLiteralExactValue literalText
+       , map (uncurry roundDecimalToFloat32) (floatLiteralExactValue literalText) ) `shouldBe`
+         ( Just (cast ("1" ++ fractionDigits), -30000)
+         , Just 1.0 )
+
+  test "an f64 value rounds to the nearest f32 and NaN and infinities pass through" $
+    let nan = 0.0 / 0.0
+        roundedNan = roundDoubleToFloat32 nan
+    in ( map roundDoubleToFloat32 [0.1, 16777217.0, 1.0e300, negate 1.0e-300, 1.0 / 0.0]
+       , roundedNan == roundedNan ) `shouldBe`
+         ([0.10000000149011612, 16777216.0, 1.0 / 0.0, 0.0, 1.0 / 0.0], False)

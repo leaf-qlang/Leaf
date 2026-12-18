@@ -198,8 +198,23 @@ floatLiteralExactValue rawLiteralText =
       then Just (digitsValue (integerDigits ++ fractionDigits), fromMaybe 0 writtenExponent - cast (length fractionDigits))
       else Nothing
   where
+    -- 10^exponent by squaring.
+    powerOfTen : (exponent : Integer) -> Integer
+    powerOfTen exponent =
+      if exponent <= 0 then 1
+      else let halfPower = assert_total (powerOfTen (exponent `div` 2))
+           in if exponent `mod` 2 == 0 then halfPower * halfPower else 10 * halfPower * halfPower
+
+    -- The value of a list of decimal digits from its two halves, high * 10^(digits
+    -- in low) + low, so a long literal takes a few large multiplications instead
+    -- of one per digit, whose total time grows with the square of its length.
     digitsValue : List Char -> Integer
-    digitsValue = foldl (\accumulatedValue, digitCharacter => accumulatedValue * 10 + cast (ord digitCharacter - ord '0')) 0
+    digitsValue [] = 0
+    digitsValue [digitCharacter] = cast (ord digitCharacter - ord '0')
+    digitsValue digitCharacters =
+      let digitCount = the Integer (cast (length digitCharacters))
+          (highDigits, lowDigits) = splitAt (cast (digitCount `div` 2)) digitCharacters
+      in assert_total (digitsValue highDigits) * powerOfTen (digitCount - digitCount `div` 2) + assert_total (digitsValue lowDigits)
 
     -- The digits of a digit run, a digit then any mix of digits and `_`, with
     -- its `_` dropped, and the characters after the run.

@@ -232,6 +232,121 @@ castFloatToInteger sourceType targetType floatValue sourceSpan =
     invalidCast : Either TypeError Integer
     invalidCast = Left (InvalidCast (LeafPrimitiveType sourceType) (LeafPrimitiveType targetType) sourceSpan)
 
+--------------------------------------------------------------------------------
+-- Rounding to f32
+--------------------------------------------------------------------------------
+-- Idris has no 32-bit float, so an f32 value is a Double that holds an f32
+-- value exactly. It is rounded once, from its exact value, to the nearest f32,
+-- ties to even. Rounding through f64 first is wrong in rare cases:
+-- 1.000000059604644785390625f32 reads as the f64 1 + 2^-24, halfway between
+-- two f32 values, and would become 1.0 instead of 1 + 2^-23.
+--------------------------------------------------------------------------------
+
+-- The number of bits of a positive integer, 0 for zero: 1 has one bit, 4 has three.
+-- It is the least p with value < 2^p. Doubling p from 1 brackets it, and halving
+-- the bracket finds it, so a value of n bits takes about 2 log2(n) comparisons
+-- instead of n shifts of the whole value, whose total time grows with n^2.
+integerBitLength : Integer -> Nat
+integerBitLength value =
+  if value <= 0 then 0
+  else let upperBound = doubleUntilAboveValue 1
+       in searchBitLength (cast (the Integer (cast upperBound) `div` 2)) upperBound
+  where
+    -- The first of candidate, 2 * candidate, 4 * candidate, ... with value < 2^p.
+    doubleUntilAboveValue : (candidate : Nat) -> Nat
+    doubleUntilAboveValue candidate =
+      if value < 1 `shiftL` candidate then candidate else assert_total (doubleUntilAboveValue (2 * candidate))
+
+    -- The least p with value < 2^p, knowing value >= 2^lowerBound and value < 2^upperBound.
+    searchBitLength : (lowerBound : Nat) -> (upperBound : Nat) -> Nat
+    searchBitLength lowerBound upperBound =
+      if minus upperBound lowerBound <= 1 then upperBound
+      else let middle = cast (the Integer (cast (lowerBound + upperBound)) `div` 2)
+           in if value < 1 `shiftL` middle
+                then assert_total (searchBitLength lowerBound middle)
+                else assert_total (searchBitLength middle upperBound)
+
+||| The f32 nearest to numerator / denominator, ties to even, held exactly in a
+||| Double; the denominator must be positive. Subnormals reach down to 2^-149,
+||| and a magnitude of 2^128 - 2^103 or more is infinite. The sign is applied
+||| after rounding the magnitude, so a negative value that rounds to zero is
+||| -0.0. Rounding an integer to f32 is this with a denominator of 1.
+export
+roundFractionToFloat32 : (numerator : Integer) -> (denominator : Integer) -> Double
+roundFractionToFloat32 numerator denominator =
+  let magnitudeNumerator = abs numerator
+      bitLengthDifference = the Integer (cast (integerBitLength magnitudeNumerator)) - cast (integerBitLength denominator)
+      -- floor(log2(magnitude)) is the bit length difference, or one less
+      magnitudeBinaryExponent =
+        if bitLengthDifference >= 0
+          then (if magnitudeNumerator >= denominator `shiftL` cast bitLengthDifference then bitLengthDifference else bitLengthDifference - 1)
+          else (if magnitudeNumerator `shiftL` cast (negate bitLengthDifference) >= denominator then bitLengthDifference else bitLengthDifference - 1)
+      -- the exponent of the last significand bit: 24 significand bits for a normal f32, fewer for a subnormal
+      lastBitExponent = max (magnitudeBinaryExponent - 23) (-149)
+      (scaledNumerator, scaledDenominator) =
+        if lastBitExponent >= 0
+          then (magnitudeNumerator, denominator `shiftL` cast lastBitExponent)
+          else (magnitudeNumerator `shiftL` cast (negate lastBitExponent), denominator)
+      truncatedSignificand = scaledNumerator `div` scaledDenominator
+      twiceRemainder = 2 * (scaledNumerator `mod` scaledDenominator)
+      roundedSignificand =
+        if twiceRemainder > scaledDenominator || (twiceRemainder == scaledDenominator && truncatedSignificand `mod` 2 == 1)
+          then truncatedSignificand + 1
+          else truncatedSignificand
+      magnitude =
+        if numerator == 0 then 0.0
+        else if lastBitExponent >= 0
+          then (if roundedSignificand `shiftL` cast lastBitExponent >= 1 `shiftL` 128
+                  then 1.0 / 0.0
+                  else cast roundedSignificand * cast (the Integer (1 `shiftL` cast lastBitExponent)))
+          else cast roundedSignificand / cast (the Integer (1 `shiftL` cast (negate lastBitExponent)))
+  in if numerator < 0 then (-1.0) * magnitude else magnitude
+
+||| The f32 nearest to significand * 10^decimalExponent, ties to even, as
+||| `floatLiteralExactValue` gives an f32 literal's value. The exponent is
+||| bounded before 10^decimalExponent is computed, since a literal such as
+||| 1e99999999999999999999f32 is legal: with a nonzero significand of k
+||| digits, k + decimalExponent >= 40 is infinite and k + decimalExponent <= -46
+||| is zero.
+export
+roundDecimalToFloat32 : (significand : Integer) -> (decimalExponent : Integer) -> Double
+roundDecimalToFloat32 significand decimalExponent =
+  let significandDigitCount = the Integer (cast (length (show (abs significand))))
+      significandSign = if significand < 0 then -1 else 1
+  in if significand == 0 then 0.0
+     else if significandDigitCount + decimalExponent >= 40 then roundFractionToFloat32 (significandSign * powerOfTen 40) 1
+     else if significandDigitCount + decimalExponent <= -46 then roundFractionToFloat32 significandSign (powerOfTen 46)
+     else if decimalExponent >= 0 then roundFractionToFloat32 (significand * powerOfTen decimalExponent) 1
+     else roundFractionToFloat32 significand (powerOfTen (negate decimalExponent))
+  where
+    -- 10^exponent by squaring, so a long literal's power of ten takes a few
+    -- large multiplications instead of one per digit.
+    powerOfTen : (exponent : Integer) -> Integer
+    powerOfTen exponent =
+      if exponent <= 0 then 1
+      else let halfPower = assert_total (powerOfTen (exponent `div` 2))
+           in if exponent `mod` 2 == 0 then halfPower * halfPower else 10 * halfPower * halfPower
+
+||| The f32 nearest to a Double, ties to even: an f64 cast to f32, or an f32
+||| operation computed on Double. NaN, infinities and zeros pass through
+||| unchanged, so -0.0 stays -0.0. A finite Double is doubled until it is
+||| integral, at most 1074 times, which gives its exact value as a fraction.
+export
+roundDoubleToFloat32 : Double -> Double
+roundDoubleToFloat32 doubleValue =
+  let infinity = 1.0 / 0.0
+  in if doubleValue /= doubleValue || doubleValue == 0.0 || doubleValue == infinity || doubleValue == negate infinity
+       then doubleValue
+       else let (integralValue, doublingCount) = doubleUntilIntegral 1074 doubleValue 0
+            in roundFractionToFloat32 (cast integralValue) (1 `shiftL` doublingCount)
+  where
+    doubleUntilIntegral : (remainingDoublings : Nat) -> Double -> (doublingCount : Nat) -> (Double, Nat)
+    doubleUntilIntegral Z value doublingCount = (value, doublingCount)
+    doubleUntilIntegral (S remainingDoublings) value doublingCount =
+      if floor value == value
+        then (value, doublingCount)
+        else doubleUntilIntegral remainingDoublings (value * 2.0) (S doublingCount)
+
 public export
 maxObjectSize : Nat
 maxObjectSize = 9223372036854775807
