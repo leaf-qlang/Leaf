@@ -126,7 +126,7 @@ resolvedTypeHoldsQbitEvenBehindReferences resolvedType =
 ||| Whether a resolved type holds an exclusive reference, one that is not behind another
 ||| reference. A `&mut T` is exclusive, and so is a qbit reference, a `&T` whose referent
 ||| holds a qubit, as Leaf's `&qbit` is. The qubit may be behind other references: a
-||| reference to a qbit reference is treated as a qbit reference (decided 2026-12-18), so
+||| reference to a qbit reference is treated as a qbit reference, so
 ||| `& &qbit` and `&[&qbit]` are exclusive. A shared reference that reaches no qubit is not
 ||| exclusive, as in Rust: `& &mut i32` is an ordinary shared reference.
 export

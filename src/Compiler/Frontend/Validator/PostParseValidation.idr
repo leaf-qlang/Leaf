@@ -168,8 +168,11 @@ data ValidationError : Type where
        (errorSpan : SourceSpan)
     -> ValidationError
 
-  -- `&mut` on a type that syntactically holds qbits, e.g. `&mut qbit`,
-  -- `&mut [qbit]` or `&mut (qbit, i32)`. `errorSpan` points at the `&mut`.
+  -- `&mut` on a type that syntactically holds qbits, directly or behind
+  -- references, e.g. `&mut qbit`, `&mut [qbit]`, `&mut (qbit, i32)`,
+  -- `&mut &qbit` or `&mut [&qbit]`. A reference to a qbit reference is a
+  -- qbit reference, so it is mutable by default too.
+  -- `errorSpan` points at the `&mut`.
   MutableBorrowOfQbit :
        (errorSpan : SourceSpan)
     -> ValidationError
@@ -453,6 +456,25 @@ qualifiersBehindReference referentOwnedPositions =
   map (\(MkAstNode qualifierInfo _ qualifier) =>
          QuantumUsageQualifierBehindReference qualifierInfo.span qualifier)
       (mapMaybe positionQualifier referentOwnedPositions)
+
+-- Whether a written type holds a qbit, directly or behind references: the
+-- referents on which `&mut` may not be written. Unlike owned positions, this
+-- enters references, so `&qbit` and `[&qbit; 2]` hold a qbit; it does not
+-- enter function types, whose parameters and result belong to their calls.
+writtenTypeHoldsQbitEvenBehindReferences : SurfaceTy -> Bool
+writtenTypeHoldsQbitEvenBehindReferences typeAstNode@(MkAstNode _ _ typeNode) =
+  case typeNode of
+    TyPrimitive TypPrimQbit => True
+    TyQualified _ _ => True
+    TyParenthesized innerType => recur innerType
+    TyTuple elementTypes => any recur (forget elementTypes)
+    TyArray elementType _ => recur elementType
+    TySlice elementType => recur elementType
+    TyReference _ referencedType => recur referencedType
+    _ => False
+  where
+    recur : SurfaceTy -> Bool
+    recur nestedType = writtenTypeHoldsQbitEvenBehindReferences (assert_smaller typeAstNode nestedType)
 
 -- An array length literal may carry only a usize suffix, and its value
 -- must fit that type. Parentheses are looked
@@ -931,19 +953,20 @@ mutual
         ++ arrayLengthErrors sizeExpression
         ++ validateExpression arrayLengthContext sizeExpression
       TySlice elementType              => validateType elementType
-      -- `&mut` is rejected on a type holding qbits, i.e. one with an owned
-      -- position (see "Owned positions" in Compiler.Frontend.Syntax.Type).
-      -- The owned positions are collected once and shared with the qualifier
-      -- check. That check collects every qualifier behind this reference
-      -- before the walk reaches a nested reference, so the errors are sorted.
+      -- `&mut` is rejected on a type holding qbits, directly or behind
+      -- references (writtenTypeHoldsQbitEvenBehindReferences). The qualifier
+      -- check uses the referent's owned positions (see "Owned positions" in
+      -- Compiler.Frontend.Syntax.Type). That check collects every qualifier
+      -- behind this reference before the walk reaches a nested reference, so
+      -- the errors are sorted.
       TyReference (MkAstNode borrowInfo _ borrowKind) referencedType =>
         let referentOwnedPositions = ownedPositions referencedType
         in errorsInSourceOrder
              (   (case borrowKind of
                     MutableBorrow =>
-                      if null referentOwnedPositions
-                        then []
-                        else [MutableBorrowOfQbit borrowInfo.span]
+                      if writtenTypeHoldsQbitEvenBehindReferences referencedType
+                        then [MutableBorrowOfQbit borrowInfo.span]
+                        else []
                     SharedBorrow  => [])
               ++ qualifiersBehindReference referentOwnedPositions
               ++ validateType referencedType)

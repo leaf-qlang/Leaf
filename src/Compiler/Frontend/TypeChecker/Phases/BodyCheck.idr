@@ -703,7 +703,7 @@ mutual
   ||| argument, an annotated `let`, an assigned value, a returned value, a `break` value)
   ||| or of a part of one, so, as in Rust, a place checked against an expected `&mut T` is
   ||| implicitly reborrowed: `inc(rs[0])` borrows `&mut *rs[0]`. The explicit borrow's
-  ||| rule applies to it (decided 2026-12-18): with `rs: &[&mut i32]` it is
+  ||| rule applies to it: with `rs: &[&mut i32]` it is
   ||| MutableBorrowThroughSharedReference at the place, as `inc(&mut *rs[0])` is. The
   ||| place's own reference is the `&mut` that the expected type requires, so only the
   ||| references the place is reached through are checked. An expected type that is still

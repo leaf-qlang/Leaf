@@ -128,18 +128,16 @@ checkAssignmentTargetIsPartOfLocalOrParameter targetSpan targetNode referenceTyp
               SymbolQEnum => liftTypeError (InvalidAssignmentTarget "qenum" rootSymbolInfo.declaredName targetSpan)
               SymbolQEnumVariant => liftTypeError (InvalidAssignmentTarget "qenum variant" rootSymbolInfo.declaredName targetSpan)
 
-||| A qbit reference is a shared reference whose referent holds a qbit, directly or behind
-||| other references: a reference to a qbit reference is treated as a qbit reference
-||| (decided 2026-12-18), so `& &qbit`, `&[&qbit]` and `&(&qbit, i32)` are qbit references,
-||| as `&qbit`, `&[qbit]` and `&(qbit, i32)` are. Quantum operations update the qubits
-||| behind it, and nothing else may change what it reaches. A `&mut T` is one only when its
-||| referent holds an owned qbit, which the borrow rules reject; one whose referent holds
-||| qbit references, such as `&mut [&qbit]`, is an ordinary mutable reference.
+||| A qbit reference is a reference whose referent holds a qbit, directly or behind other
+||| references: a reference to a qbit reference is treated as a qbit reference so `& &qbit`,
+||| `&[&qbit]` and `&(&qbit, i32)` are qbit references, as `&qbit`, `&[qbit]` and `&(qbit, i32)` are.
+||| Quantum operations update the qubits behind it, and nothing else may change what it reaches. Qbit
+||| references are mutable by default, so a `&mut T` whose referent holds a qbit, even behind other
+||| references (`&mut qbit`, `&mut &qbit`, `&mut [&qbit]`), is rejected.
 isQbitReference : (resolvedReferenceType : TcType) -> Bool
 isQbitReference resolvedReferenceType =
   case resolvedReferenceType of
-    TcReferenceType SharedBorrow referencedType => resolvedTypeHoldsQbitEvenBehindReferences referencedType
-    TcReferenceType MutableBorrow referencedType => resolvedTypeHoldsOwnedQbit referencedType
+    TcReferenceType _ referencedType => resolvedTypeHoldsQbitEvenBehindReferences referencedType
     _ => False
 
 isSharedReference : (resolvedReferenceType : TcType) -> Bool

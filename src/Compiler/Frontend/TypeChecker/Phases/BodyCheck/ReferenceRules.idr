@@ -18,11 +18,17 @@ import Compiler.Frontend.TypeChecker.Phases.BodyCheck.OperatorRules
 -- Pass B: borrows
 --------------------------------------------------------------------------------
 
+||| `&mut e` is InvalidQbitReference at the borrow when `e`'s type holds a qubit, directly
+||| or behind other references: `&mut q` with `q: qbit` or `q: &qbit`, and `&mut a` with
+||| `a: [&qbit; 2]`. Qbit references are mutable by default, and a reference to a qbit
+||| reference is a qbit reference, so `&q` is written instead. A type
+||| that still holds an open general variable may yet hold a qubit, so the borrow is
+||| recorded and checked at writeback, once the type is final.
 export
 checkMutablyBorrowedTypeHoldsNoOwnedQbit : (borrowSpan : SourceSpan) -> (borrowedType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkMutablyBorrowedTypeHoldsNoOwnedQbit borrowSpan borrowedType = do
   resolvedBorrowedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences borrowedType)
-  if resolvedTypeHoldsOwnedQbit resolvedBorrowedType
+  if resolvedTypeHoldsQbitEvenBehindReferences resolvedBorrowedType
     then liftTypeError (InvalidQbitReference borrowSpan)
     else do
       checkerState <- get

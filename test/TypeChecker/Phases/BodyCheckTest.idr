@@ -1617,8 +1617,41 @@ referenceTests = Test.do
     signaturesAndBodiesOutcome "fn f(p: (i32, qbit)) -> (i32, qbit) { let r = &mut p; p }"
       `shouldBe` rejectedWith (InvalidQbitReference (spanAt 1 47))
 
-  test "a mutable reference to a qubit behind a reference is accepted" $
-    signaturesAndBodiesOutcome "fn f(q: &qbit) { let r = &mut q; }" `shouldBe` accepted
+  -- Qbit references are mutable by default, and a reference to a qbit reference is a qbit
+  -- reference, so `&mut` is rejected on qubits behind references too.
+  test "a mutable borrow of a qbit reference is rejected" $
+    signaturesAndBodiesOutcome "fn f(q: &qbit) { let r = &mut q; }"
+      `shouldBe` rejectedWith (InvalidQbitReference (spanAt 1 26))
+
+  test "a mutable borrow of an array of qbit references is rejected" $
+    signaturesAndBodiesOutcome "fn f(a: [&qbit; 2]) { let r = &mut a; }"
+      `shouldBe` rejectedWith (InvalidQbitReference (spanAt 1 31))
+
+  test "a mutable borrow of a tuple holding a qbit reference is rejected" $
+    signaturesAndBodiesOutcome "fn f(p: (i32, &qbit)) { let r = &mut p; }"
+      `shouldBe` rejectedWith (InvalidQbitReference (spanAt 1 33))
+
+  test "a mutable borrow of a classical component beside a qbit reference is accepted" $
+    signaturesAndBodiesOutcome "fn f(p: (i32, &qbit)) { let r = &mut p.0; }" `shouldBe` accepted
+
+  test "a mutable borrow of a reference to a qbit reference is rejected" $
+    signaturesAndBodiesOutcome "fn f(q: &qbit) { let r = &q; let m = &mut r; }"
+      `shouldBe` rejectedWith (InvalidQbitReference (spanAt 1 38))
+
+  test "a mutable borrow of a reference to a classical reference is accepted" $
+    signaturesAndBodiesOutcome "fn f(x: i32) { let r = &x; let s = &r; let m = &mut s; }" `shouldBe` accepted
+
+  test "a mutable borrow of a qbit reference to a qubit returned by a call is rejected" $
+    signaturesAndBodiesOutcome "fn g(q: qbit) -> qbit { q } fn f(p: qbit) -> qbit { let q = g(p); let r = &q; let m = &mut r; q }"
+      `shouldBe` rejectedWith (InvalidQbitReference (spanAt 1 87))
+
+  test "a mutable borrow of a qbit reference to a qubit in a tuple field is rejected" $
+    signaturesAndBodiesOutcome "fn f(p: (qbit, i32)) -> (qbit, i32) { let t = p; let r = &t.0; let m = &mut r; t }"
+      `shouldBe` rejectedWith (InvalidQbitReference (spanAt 1 72))
+
+  test "a mutable borrow is rejected when an inferred element type becomes a qbit reference" $
+    signaturesAndBodiesOutcome "fn f() { let mut e = []; let r = &mut e; let b: [&qbit; 0] = e; }"
+      `shouldBe` rejectedWith (InvalidQbitReference (spanAt 1 34))
 
   test "a borrow of a linear qubit has the unqualified type &qbit" $
     bimap show (localBindingTypes "r") (signaturesAndBodiesTables "fn f(q: qbit) -> qbit { let r = &q; q }")
@@ -1666,9 +1699,6 @@ referenceTests = Test.do
   test "a slot of a shared slice of qubit references cannot be replaced" $
     signaturesAndBodiesOutcome "fn f(a: &[&qbit], q: &qbit) { a[0] = q; }"
       `shouldBe` rejectedWith (AssignmentThroughQbitReference (spanAt 1 31))
-
-  test "a slot of a mutable slice of qubit references can be replaced" $
-    signaturesAndBodiesOutcome "fn f(a: &mut [&qbit], q: &qbit) { a[0] = q; }" `shouldBe` accepted
 
   test "a classical component behind a qbit reference cannot be assigned" $
     signaturesAndBodiesOutcome "fn f(p: &(qbit, i32)) { p.1 = 5; }"
@@ -2145,11 +2175,6 @@ callTests = Test.do
   test "a shared reference to qbit references is threaded" $
     bimap show describeCallResolutions
       (signaturesAndBodiesTables "fn g(rs: &[&qbit]) {} fn f(rs: &[&qbit]) { g(rs); }")
-      `shouldBe` Right ["function g, arguments [\"threaded\"]"]
-
-  test "a mutable reference to qbit references is threaded" $
-    bimap show describeCallResolutions
-      (signaturesAndBodiesTables "fn g(rs: &mut [&qbit]) {} fn f(rs: &mut [&qbit]) { g(rs); }")
       `shouldBe` Right ["function g, arguments [\"threaded\"]"]
 
   -- The value is moved into the callee, as in Rust; lowering finds the referents the callee

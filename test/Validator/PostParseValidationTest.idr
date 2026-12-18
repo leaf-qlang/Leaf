@@ -130,6 +130,44 @@ runPostParseValidationTests = runTests $ Test.do
   test "a mutable reference to a tuple without quantum data is accepted" $
     validationMessages "fn f(p: &mut (i32, bool)) {}" `shouldBe` Right []
 
+  -- A reference to a qbit reference is a qbit reference, so it is mutable by default too.
+  test "a mutable reference to a qbit reference is rejected" $
+    validationMessages "fn f(r: &mut &qbit) {}" `shouldBe` Right [mutQbitReferenceAt (1, 9)]
+
+  test "mutable references to an array and a slice of qbit references are rejected" $
+    validationMessages "fn f(a: &mut [&qbit; 2], s: &mut [&qbit]) {}" `shouldBe`
+      Right [mutQbitReferenceAt (1, 9), mutQbitReferenceAt (1, 29)]
+
+  test "a mutable reference to a tuple holding a qbit reference is rejected" $
+    validationMessages "fn f(p: &mut (&qbit, i32)) {}" `shouldBe` Right [mutQbitReferenceAt (1, 9)]
+
+  test "a mutable reference to a reference to qbits in a let annotation is rejected" $
+    validationMessages "fn f() { let r: &mut &[qbit] = p; }" `shouldBe` Right [mutQbitReferenceAt (1, 17)]
+
+  test "a mutable reference to a mutable qbit reference is rejected at both references" $
+    validationMessages "fn f(r: &mut &mut qbit) {}" `shouldBe`
+      Right [mutQbitReferenceAt (1, 9), mutQbitReferenceAt (1, 14)]
+
+  test "mutable references to classical references are accepted" $
+    validationMessages "fn f(r: &mut &i32, m: &mut &mut [i32]) {}" `shouldBe` Right []
+
+  -- Each `&mut` is checked on its own: it is rejected when a qbit is behind it at any depth.
+  test "a mutable reference to a reference to a qbit reference is rejected" $
+    validationMessages "fn f(r: &mut & &qbit) {}" `shouldBe` Right [mutQbitReferenceAt (1, 9)]
+
+  test "every mutable reference over a qbit reference three levels deep is rejected" $
+    validationMessages "fn f(r: &mut &mut &qbit, s: & &mut &qbit) {}" `shouldBe`
+      Right [mutQbitReferenceAt (1, 9), mutQbitReferenceAt (1, 14), mutQbitReferenceAt (1, 31)]
+
+  test "mutable references over three levels of classical references are accepted" $
+    validationMessages "fn f(r: &mut & &i32, s: &mut &mut &mut i32) {}" `shouldBe` Right []
+
+  test "shared references to qbit references are accepted" $
+    validationMessages "fn f(r: & &qbit, a: &[&qbit], p: &(&qbit, i32)) {}" `shouldBe` Right []
+
+  test "a mutable reference to a function taking a qbit reference is accepted" $
+    validationMessages "fn f(g: &mut fn(q: &qbit)) {}" `shouldBe` Right []
+
   test "a quantum usage qualifier repeated in a let type annotation is rejected" $
     validationMessages "fn f() {let linear q: linear qbit = qalloc();}" `shouldBe`
       Right [repeatedQualifierAt (1, 23) "linear" "linear"]

@@ -404,7 +404,7 @@ let invalid = a[i];          // INVALID: no implicit u32-to-usize conversion
 //
 // QUBIT EXCEPTION: qubit references are mutable by default,
 // so a qubit slice is written &[qbit] and is already mutable. 'mut' is never
-// written on a qubit reference: there is no &mut [qbit] and no &mut qbit.
+// written on a qubit reference: there is no &mut [qbit], no &mut qbit and no &mut [&qbit].
 // For every other element type slices behave exactly like Rust: &[T] is
 // read-only and &mut [T] is required to mutate.
 
@@ -569,6 +569,7 @@ let r: &mut qbit = &mut q;                                     // INVALID, write
 let v: &mut [qbit] = &mut qs[..];                              // INVALID, write: let v: &[qbit] = &qs[..];
 let a: &mut [qbit; 2] = &mut qs;                               // INVALID, write: let a: &[qbit; 2] = &qs;
 H(&mut q);                                                     // INVALID, write: H(&q);
+let m: &mut &qbit = &mut r;                                    // INVALID, nor over a qubit reference, write: let m: & &qbit = &r;
 
 // '*' is rejected whenever the type behind the reference holds a qubit
 let r: &qbit = &q;

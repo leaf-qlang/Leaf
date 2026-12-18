@@ -194,7 +194,7 @@ data TypeError
   | IntegerLiteralOutOfRange Integer LeafType SourceSpan       -- literal value, target type
   | InvalidCast LeafType LeafType SourceSpan                   -- source type, target type
   | InvalidQuantumQualifier String LeafType SourceSpan         -- qualifier, annotated type, ex: let scratch n: i32 = 5;
-  | InvalidQbitReference SourceSpan                           -- explicit 'mut' on a qbit reference, ex: &mut qbit or &mut [qbit]
+  | InvalidQbitReference SourceSpan                            -- explicit 'mut' on a qbit reference, ex: &mut q where q: qbit or q: &qbit
   | InvalidConditionType String LeafType SourceSpan            -- construct if/qif/sif/etc., actual type, ex: if q { ... } where q: qbit
   | QuantumWidthMismatch String Nat Nat SourceSpan             -- context, expected width, actual width. ex: ctrl(&q0, &q1).on(bs"1").apply(H)(&target);
   | EffectViolation FunctionEffect FunctionEffect SourceSpan   -- enclosing effect restriction, offending operation's effect, ex: measr(&q) inside a unitary function,
