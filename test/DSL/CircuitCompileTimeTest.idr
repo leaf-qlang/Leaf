@@ -178,11 +178,11 @@ discardRemovesOneWire = Discard [0]
 -- Rejects a gate after a discard on a wire index that no longer exists.
 failing "Can't find an implementation for So"
   gateAfterDiscardUsesRemovedWire : Circuit [] 2 1 UnitTy
-  gateAfterDiscardUsesRemovedWire = Sequence (Discard [1]) (SingleGate (X 1))
+  gateAfterDiscardUsesRemovedWire = Sequence (Discard [1]) (SingleGate (ApplyGate X [1]))
 
 -- Accepts a gate after a discard on a wire that remains.
 gateAfterDiscardUsesRemainingWire : Circuit [] 2 1 UnitTy
-gateAfterDiscardUsesRemainingWire = Sequence (Discard [1]) (SingleGate (X 0))
+gateAfterDiscardUsesRemainingWire = Sequence (Discard [1]) (SingleGate (ApplyGate X [0]))
 
 -- Accepts discarding a freshly allocated wire, which restores the original width.
 discardAfterAllocation : Circuit [] 1 1 UnitTy
@@ -247,7 +247,7 @@ bindDropsOutcome = Bind (Measure 0) EmptyCircuit
 
 -- Accepts measuring, flipping another wire, and returning the outcome.
 measureThenFlipOther : Circuit [] 2 2 BitTy
-measureThenFlipOther = Bind (Measure 0) (Sequence (SingleGate (X 1)) (Return Here))
+measureThenFlipOther = Bind (Measure 0) (Sequence (SingleGate (ApplyGate X [1])) (Return Here))
 
 -- Accepts measuring two wires and returning the first outcome.
 measureTwiceReturnFirst : Circuit [] 2 2 BitTy
@@ -272,13 +272,13 @@ failing "Can't find an implementation for So"
 -- inv decides which circuits have an inverse.
 
 -- The inverse of a gate is its adjoint.
-inverseOfSGateIsSDaggerGate : inv (SingleGate (S {n = 1} 0)) = Just (SingleGate (SDG 0))
+inverseOfSGateIsSDaggerGate : inv (SingleGate (ApplyGate {n = 1} S [0])) = Just (SingleGate (ApplyGate SDG [0]))
 inverseOfSGateIsSDaggerGate = Refl
 
 -- Inverting a concrete rotation evaluates its negated angle as well.
 inverseOfLiteralRotationReduces :
-  inv (SingleGate (RZ {ctx = []} {n = 1} (Const (angleFromFractionOfPi 32 1 7)) 0))
-    = Just (SingleGate (RZ (Const (angleFromFractionOfPi 32 (-1) 7)) 0))
+  inv (SingleGate (ApplyGate {ctx = []} {n = 1} (RZ (Const (angleFromFractionOfPi 32 1 7))) [0]))
+    = Just (SingleGate (ApplyGate (RZ (Const (angleFromFractionOfPi 32 (-1) 7))) [0]))
 inverseOfLiteralRotationReduces = Refl
 
 -- Resetting a wire cannot be inverted.
@@ -300,26 +300,26 @@ inverseOfIdentityIsIdentity = Refl
 
 -- Inverting a sequence reverses its order and takes each gate's adjoint.
 inverseReversesSequence : {n : Nat} -> (q : Fin n) ->
-  inv (Sequence (SingleGate (S q)) (SingleGate (T q)))
-    = Just (Sequence (SingleGate (TDG q)) (SingleGate (SDG q)))
+  inv (Sequence (SingleGate (ApplyGate S [q])) (SingleGate (ApplyGate T [q])))
+    = Just (Sequence (SingleGate (ApplyGate TDG [q])) (SingleGate (ApplyGate SDG [q])))
 inverseReversesSequence q = Refl
 
 -- Rejects an equation in which inverting a sequence keeps its original order.
 failing "Mismatch between"
   inverseKeepsSequenceOrder :
-    inv (Sequence (SingleGate (S {n = 1} 0)) (SingleGate (T 0)))
-      = Just (Sequence (SingleGate (SDG 0)) (SingleGate (TDG 0)))
+    inv (Sequence (SingleGate (ApplyGate {n = 1} S [0])) (SingleGate (ApplyGate T [0])))
+      = Just (Sequence (SingleGate (ApplyGate SDG [0])) (SingleGate (ApplyGate TDG [0])))
   inverseKeepsSequenceOrder = Refl
 
 -- Inverting a parallel composition inverts each side in place.
 inverseOfParallelInvertsEachSide :
-  inv (Parallel (SingleGate (S {n = 1} 0)) (SingleGate (T {n = 1} 0)))
-    = Just (Parallel (SingleGate (SDG {n = 1} 0)) (SingleGate (TDG {n = 1} 0)))
+  inv (Parallel (SingleGate (ApplyGate {n = 1} S [0])) (SingleGate (ApplyGate {n = 1} T [0])))
+    = Just (Parallel (SingleGate (ApplyGate {n = 1} SDG [0])) (SingleGate (ApplyGate {n = 1} TDG [0])))
 inverseOfParallelInvertsEachSide = Refl
 
 -- A circuit that measures has no inverse, even when its other gates do.
 inverseOfSequenceWithMeasurementIsNothing : {n : Nat} -> (q : Fin n) ->
-  inv (Sequence {ctx = []} (SingleGate (H q)) (Bind (Measure q) EmptyCircuit)) = Nothing
+  inv (Sequence {ctx = []} (SingleGate (ApplyGate H [q])) (Bind (Measure q) EmptyCircuit)) = Nothing
 inverseOfSequenceWithMeasurementIsNothing q = Refl
 
 -- Binding a measurement outcome cannot be inverted.
@@ -346,8 +346,8 @@ inverseOfEmptyAllocationIsIdentity = Refl
 -- An empty allocation inside a sequence does not prevent inverting the sequence:
 -- the inverse of "allocate nothing, then H" is "H, then the empty circuit".
 inverseOfEmptyAllocationBeforeHadamard :
-  inv (Sequence (Allocate {n = 1} []) (SingleGate (H 0)))
-    = Just (Sequence (SingleGate (H 0)) EmptyCircuit)
+  inv (Sequence (Allocate {n = 1} []) (SingleGate (ApplyGate H [0])))
+    = Just (Sequence (SingleGate (ApplyGate H [0])) EmptyCircuit)
 inverseOfEmptyAllocationBeforeHadamard = Refl
 
 -- Discarding a wire cannot be inverted.
@@ -398,14 +398,14 @@ failing "Mismatch between"
 -- Rejects a width change in a circuit that neither allocates nor discards.
 failing "Mismatch between"
   widthChangeWithoutAllocationOrDiscard : Circuit [] 2 3 UnitTy
-  widthChangeWithoutAllocationOrDiscard = Sequence (SingleGate (H 0)) (Bind (Measure 1) (SingleGate (X 0)))
+  widthChangeWithoutAllocationOrDiscard = Sequence (SingleGate (ApplyGate H [0])) (Bind (Measure 1) (SingleGate (ApplyGate X [0])))
 
 -- Rejects a measurement as a branch of a Parallel composition.
 failing "Mismatch between: BitTy and UnitTy"
   measurementBesideBranchWithoutBind : Circuit [] 2 2 UnitTy
-  measurementBesideBranchWithoutBind = Parallel (SingleGate (X {n = 1} 0)) (Measure {n = 1} 0)
+  measurementBesideBranchWithoutBind = Parallel (SingleGate (ApplyGate {n = 1} X [0])) (Measure {n = 1} 0)
 
 -- Rejects an array measurement as a branch of a Parallel composition.
 failing "Mismatch between: BitsTy"
   arrayMeasurementBesideBranchWithoutBind : Circuit [] 2 2 UnitTy
-  arrayMeasurementBesideBranchWithoutBind = Parallel (MeasureMany {n = 1} [0]) (SingleGate (X {n = 1} 0))
+  arrayMeasurementBesideBranchWithoutBind = Parallel (MeasureMany {n = 1} [0]) (SingleGate (ApplyGate {n = 1} X [0]))

@@ -57,84 +57,84 @@ emptyCircuit = EmptyCircuit
 
 public export
 identity : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ctx n n UnitTy
-identity q = SingleGate (Id q)
+identity q = SingleGate (ApplyGate Id [q])
 
 public export
 x : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ctx n n UnitTy
-x q = SingleGate (X q)
+x q = SingleGate (ApplyGate X [q])
 
 public export
 y : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ctx n n UnitTy
-y q = SingleGate (Y q)
+y q = SingleGate (ApplyGate Y [q])
 
 public export
 z : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ctx n n UnitTy
-z q = SingleGate (Z q)
+z q = SingleGate (ApplyGate Z [q])
 
 public export
 h : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ctx n n UnitTy
-h q = SingleGate (H q)
+h q = SingleGate (ApplyGate H [q])
 
 public export
 s : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ctx n n UnitTy
-s q = SingleGate (S q)
+s q = SingleGate (ApplyGate S [q])
 
 public export
 t : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ctx n n UnitTy
-t q = SingleGate (T q)
+t q = SingleGate (ApplyGate T [q])
 
 public export
 sdg : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ctx n n UnitTy
-sdg q = SingleGate (SDG q)
+sdg q = SingleGate (ApplyGate SDG [q])
 
 public export
 tdg : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ctx n n UnitTy
-tdg q = SingleGate (TDG q)
+tdg q = SingleGate (ApplyGate TDG [q])
 
 public export
 sx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ctx n n UnitTy
-sx q = SingleGate (SX q)
+sx q = SingleGate (ApplyGate SX [q])
 
 public export
 sxdg : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ctx n n UnitTy
-sxdg q = SingleGate (SXDG q)
+sxdg q = SingleGate (ApplyGate SXDG [q])
 
 public export
 rx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> (q : Fin n) -> Circuit ctx n n UnitTy
-rx theta q = SingleGate (RX theta q)
+rx theta q = SingleGate (ApplyGate (RX theta) [q])
 
 public export
 ry : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> (q : Fin n) -> Circuit ctx n n UnitTy
-ry theta q = SingleGate (RY theta q)
+ry theta q = SingleGate (ApplyGate (RY theta) [q])
 
 public export
 rz : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> (q : Fin n) -> Circuit ctx n n UnitTy
-rz theta q = SingleGate (RZ theta q)
+rz theta q = SingleGate (ApplyGate (RZ theta) [q])
 
 public export
 u : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> AngleExpr ctx -> AngleExpr ctx -> (q : Fin n) -> Circuit ctx n n UnitTy
-u theta phi lambda q = SingleGate (U theta phi lambda q)
+u theta phi lambda q = SingleGate (ApplyGate (U theta phi lambda) [q])
 
 public export
 u1 : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> (q : Fin n) -> Circuit ctx n n UnitTy
-u1 lambda q = SingleGate (U1 lambda q)
+u1 lambda q = SingleGate (ApplyGate (U1 lambda) [q])
 
 public export
 u2 : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> AngleExpr ctx -> (q : Fin n) -> Circuit ctx n n UnitTy
-u2 phi lambda q = SingleGate (U2 phi lambda q)
+u2 phi lambda q = SingleGate (ApplyGate (U2 phi lambda) [q])
 
 public export
 u3 : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> AngleExpr ctx -> AngleExpr ctx -> (q : Fin n) -> Circuit ctx n n UnitTy
-u3 theta phi lambda q = SingleGate (U3 theta phi lambda q)
+u3 theta phi lambda q = SingleGate (ApplyGate (U3 theta phi lambda) [q])
 
 -- Global phase: it uses no wire, so it takes only the angle.
 public export
 gphase : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> Circuit ctx n n UnitTy
-gphase theta = SingleGate (GPHASE theta)
+gphase theta = SingleGate (ApplyGate (GPHASE theta) [])
 
 public export
 p : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> (q : Fin n) -> Circuit ctx n n UnitTy
-p lambda q = SingleGate (P lambda q)
+p lambda q = SingleGate (ApplyGate (P lambda) [q])
 
 public export
 measure : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ctx n n BitTy
@@ -184,95 +184,95 @@ parallel left right = Parallel left right
 
 public export
 cx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
-cx c t = SingleGate (CX c t)
+cx c t = SingleGate (ApplyGate CX [c, t])
 
 public export
 cy : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
-cy c t = SingleGate (CY c t)
+cy c t = SingleGate (ApplyGate CY [c, t])
 
 public export
 cz : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
-cz c t = SingleGate (CZ c t)
+cz c t = SingleGate (ApplyGate CZ [c, t])
 
 public export
 swap : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (a, b : Fin n) -> {auto 0 neq : Not (a = b)} -> Circuit ctx n n UnitTy
-swap a b = SingleGate (SWAP a b)
+swap a b = SingleGate (ApplyGate SWAP [a, b])
 
 public export
 ch : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
-ch c t = SingleGate (CH c t)
+ch c t = SingleGate (ApplyGate CH [c, t])
 
 public export
 cs : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
-cs c t = SingleGate (CS c t)
+cs c t = SingleGate (ApplyGate CS [c, t])
 
 public export
 csdg : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
-csdg c t = SingleGate (CSDG c t)
+csdg c t = SingleGate (ApplyGate CSDG [c, t])
 
 public export
 ct : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
-ct c t = SingleGate (CT c t)
+ct c t = SingleGate (ApplyGate CT [c, t])
 
 public export
 ctdg : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
-ctdg c t = SingleGate (CTDG c t)
+ctdg c t = SingleGate (ApplyGate CTDG [c, t])
 
 public export
 csx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
-csx c t = SingleGate (CSX c t)
+csx c t = SingleGate (ApplyGate CSX [c, t])
 
 public export
 csxdg : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
-csxdg c t = SingleGate (CSXDG c t)
+csxdg c t = SingleGate (ApplyGate CSXDG [c, t])
 
 public export
 crx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
-crx theta c t = SingleGate (CRX theta c t)
+crx theta c t = SingleGate (ApplyGate (CRX theta) [c, t])
 
 public export
 cry : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
-cry theta c t = SingleGate (CRY theta c t)
+cry theta c t = SingleGate (ApplyGate (CRY theta) [c, t])
 
 public export
 crz : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
-crz theta c t = SingleGate (CRZ theta c t)
+crz theta c t = SingleGate (ApplyGate (CRZ theta) [c, t])
 
 public export
 cu1 : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
-cu1 lambda c t = SingleGate (CU1 lambda c t)
+cu1 lambda c t = SingleGate (ApplyGate (CU1 lambda) [c, t])
 
 public export
 cu2 : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> AngleExpr ctx -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
-cu2 phi lambda c t = SingleGate (CU2 phi lambda c t)
+cu2 phi lambda c t = SingleGate (ApplyGate (CU2 phi lambda) [c, t])
 
 public export
 cu3 : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> AngleExpr ctx -> AngleExpr ctx -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
-cu3 theta phi lambda c t = SingleGate (CU3 theta phi lambda c t)
+cu3 theta phi lambda c t = SingleGate (ApplyGate (CU3 theta phi lambda) [c, t])
 
 public export
 cu : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> AngleExpr ctx -> AngleExpr ctx -> AngleExpr ctx -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
-cu theta phi lambda gamma c t = SingleGate (CU theta phi lambda gamma c t)
+cu theta phi lambda gamma c t = SingleGate (ApplyGate (CU theta phi lambda gamma) [c, t])
 
 public export
 cp : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
-cp lambda c t = SingleGate (CP lambda c t)
+cp lambda c t = SingleGate (ApplyGate (CP lambda) [c, t])
 
 public export
 rxx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> (a, b : Fin n) -> {auto 0 neq : Not (a = b)} -> Circuit ctx n n UnitTy
-rxx theta a b = SingleGate (RXX theta a b)
+rxx theta a b = SingleGate (ApplyGate (RXX theta) [a, b])
 
 public export
 ryy : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> (a, b : Fin n) -> {auto 0 neq : Not (a = b)} -> Circuit ctx n n UnitTy
-ryy theta a b = SingleGate (RYY theta a b)
+ryy theta a b = SingleGate (ApplyGate (RYY theta) [a, b])
 
 public export
 rzz : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> (a, b : Fin n) -> {auto 0 neq : Not (a = b)} -> Circuit ctx n n UnitTy
-rzz theta a b = SingleGate (RZZ theta a b)
+rzz theta a b = SingleGate (ApplyGate (RZZ theta) [a, b])
 
 public export
 rzx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> (a, b : Fin n) -> {auto 0 neq : Not (a = b)} -> Circuit ctx n n UnitTy
-rzx theta a b = SingleGate (RZX theta a b)
+rzx theta a b = SingleGate (ApplyGate (RZX theta) [a, b])
 
 public export
 ccx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c1, c2, t : Fin n)
@@ -280,7 +280,7 @@ ccx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c1, c2, t : Fin n)
         -> {auto 0 d1t : Not (c1 = t)}
         -> {auto 0 d2t : Not (c2 = t)}
         -> Circuit ctx n n UnitTy
-ccx c1 c2 t = SingleGate (CCX c1 c2 t)
+ccx c1 c2 t = SingleGate (ApplyGate CCX [c1, c2, t])
 
 public export
 cswap : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, a, b : Fin n)
@@ -288,18 +288,18 @@ cswap : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, a, b : Fin n)
         -> {auto 0 ca  : Not (c = a)}
         -> {auto 0 cb  : Not (c = b)}
         -> Circuit ctx n n UnitTy
-cswap c a b = SingleGate (CSWAP c a b)
+cswap c a b = SingleGate (ApplyGate CSWAP [c, a, b])
 
 public export
 ctrl : {0 ctx : ClassicalContext} ->
        {0 n : Nat} ->
-       {k : Nat} ->
+       {k, arity : Nat} ->
        (cs : Vect k (Fin n)) ->               -- control wires
        (bs : Vect k QState) ->                -- required qubits states
-       (inner : UnitaryGate ctx n) ->         -- gate to be controlled
+       (kind : GateKind ctx arity) ->         -- gate to be controlled
+       (targets : Vect arity (Fin n)) ->      -- wires of the gate to be controlled
        {auto 0 hasControls : IsSucc k} ->
-       {auto 0 distinct : AllDistinct cs} ->
-       {auto 0 disjoint : Disjoint cs (snd (wiresUnitary inner))} ->
+       {auto 0 distinct : AllDistinct (cs ++ targets)} ->
        Circuit ctx n n UnitTy
-ctrl cs bs inner {hasControls} {distinct} {disjoint} =
-  SingleGate (Controlled cs bs inner {hasControls = hasControls} {distinct = distinct} {disjoint = disjoint})
+ctrl cs bs kind targets {hasControls} {distinct} =
+  SingleGate (ApplyGate (Controlled bs kind {hasControls = hasControls}) (cs ++ targets) {distinct = distinct})

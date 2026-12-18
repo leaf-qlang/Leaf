@@ -7,6 +7,7 @@ import Data.Vect
 import Compiler.Backend.OpenQASM3.UnitaryGateSerializer
 import DSL.Circuit -- Circuit, ClassicalType, etc.
 import DSL.Core    -- QState, etc.
+import DSL.WireDeletion -- deleteAtDistinctWires
 
 %default total
 

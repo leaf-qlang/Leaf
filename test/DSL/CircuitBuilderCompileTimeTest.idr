@@ -39,10 +39,10 @@ emptyCircuitOperationIsEmptyCircuit : emptyCircuit {ctx = []} {n = 1} = EmptyCir
 emptyCircuitOperationIsEmptyCircuit = Refl
 
 -- A gate operation is the single-gate circuit.
-singleGateOperationIsSingleGateCircuit : x {ctx = []} {n = 1} 0 = SingleGate (X 0)
+singleGateOperationIsSingleGateCircuit : x {ctx = []} {n = 1} 0 = SingleGate (ApplyGate X [0])
 singleGateOperationIsSingleGateCircuit = Refl
 
-identityOperationIsSingleGateCircuit : identity {ctx = []} {n = 1} 0 = SingleGate (Id 0)
+identityOperationIsSingleGateCircuit : identity {ctx = []} {n = 1} 0 = SingleGate (ApplyGate Id [0])
 identityOperationIsSingleGateCircuit = Refl
 
 -- The reset operation is the reset circuit of its wires.
@@ -68,7 +68,7 @@ allocateQubitsOperationIsAllocationCircuit = Refl
 -- The parallel operation is the parallel circuit.
 parallelOperationIsParallelCircuit :
   parallel {ctx = []} (x {n = 1} 0) (h {n = 2} 1)
-    = Parallel (SingleGate (X {n = 1} 0)) (SingleGate (H {n = 2} 1))
+    = Parallel (SingleGate (ApplyGate {n = 1} X [0])) (SingleGate (ApplyGate {n = 2} H [1]))
 parallelOperationIsParallelCircuit = Refl
 
 -- An allocation grows the register, and a parallel line splits it into two parts.
@@ -80,13 +80,13 @@ allocateThenRunInParallel = do
 allocatingThenRunningInParallelSequencesBoth :
   allocateThenRunInParallel {ctx = []}
     = Sequence (Allocate {ctx = []} {n = 1} [Zero, One])
-        (Parallel (SingleGate (H {n = 1} 0)) (SingleGate (CX {n = 2} 0 1)))
+        (Parallel (SingleGate (ApplyGate {n = 1} H [0])) (SingleGate (ApplyGate {n = 2} CX [0, 1])))
 allocatingThenRunningInParallelSequencesBoth = Refl
 
 -- A do block runs its lines in order.
 doBlockSequencesGatesInOrder :
   the (Circuit [] 2 2 UnitTy) (do h 0; cx 0 1)
-    = Sequence (SingleGate (H 0)) (SingleGate (CX 0 1))
+    = Sequence (SingleGate (ApplyGate H [0])) (SingleGate (ApplyGate CX [0, 1]))
 doBlockSequencesGatesInOrder = Refl
 
 -- Measurements anywhere in a block, with gates after them, each outcome named.
@@ -114,13 +114,13 @@ measureThreeTimesReturnLast = do
 returnedFirstOutcomeIsTwoStepsOut :
   measureThreeTimesReturnFirst {ctx = []}
     = Sequence (Allocate {ctx = []} {n = 0} [Zero, Zero, Zero])
-        (Sequence (SingleGate (H 0))
+        (Sequence (SingleGate (ApplyGate H [0]))
           (Bind (Measure 0)
-            (Sequence (SingleGate (CX 0 1))
+            (Sequence (SingleGate (ApplyGate CX [0, 1]))
               (Bind (Measure 1)
-                (Sequence (SingleGate (X 2))
+                (Sequence (SingleGate (ApplyGate X [2]))
                   (Bind (Measure 2)
-                    (Sequence (SingleGate (H 0))
+                    (Sequence (SingleGate (ApplyGate H [0]))
                       (Return (There (There Here))))))))))
 returnedFirstOutcomeIsTwoStepsOut = Refl
 
@@ -140,7 +140,7 @@ measureInTheMiddle = do
 
 measuringInTheMiddleBindsTheOutcome :
   measureInTheMiddle {ctx = []}
-    = Sequence (SingleGate (H 0)) (Bind (Measure 0) (SingleGate (X 0)))
+    = Sequence (SingleGate (ApplyGate H [0])) (Bind (Measure 0) (SingleGate (ApplyGate X [0])))
 measuringInTheMiddleBindsTheOutcome = Refl
 
 -- An array of qubits measured together; the array of outcomes is the block's result.
@@ -153,7 +153,7 @@ measureManyDirectly = do
 arrayMeasurementIsOneNode :
   measureManyDirectly {ctx = []}
     = Sequence (Allocate {ctx = []} {n = 0} [Zero, Zero, Zero, Zero])
-        (Sequence (SingleGate (H 0)) (MeasureMany [0, 1, 2, 3]))
+        (Sequence (SingleGate (ApplyGate H [0])) (MeasureMany [0, 1, 2, 3]))
 arrayMeasurementIsOneNode = Refl
 
 -- An array of qubits measured together, bound, followed by a gate, and returned.
@@ -167,7 +167,7 @@ measureManyBindReturn = do
 boundArrayIsInnermost :
   measureManyBindReturn {ctx = []}
     = Sequence (Allocate {ctx = []} {n = 0} [Zero, Zero, Zero])
-        (Bind (MeasureMany [0, 1, 2]) (Sequence (SingleGate (H 0)) (Return Here)))
+        (Bind (MeasureMany [0, 1, 2]) (Sequence (SingleGate (ApplyGate H [0])) (Return Here)))
 boundArrayIsInnermost = Refl
 
 -- Separately measured bits returned together, in any order.
@@ -214,7 +214,7 @@ arrayReturnedAfterFurtherBindings = do
 
 arrayAfterFurtherBindingsResolves :
   arrayReturnedAfterFurtherBindings {ctx = []}
-    = Bind (MeasureMany [0, 1]) (Bind (Measure 2) (Sequence (SingleGate (X 2)) (Return (There Here))))
+    = Bind (MeasureMany [0, 1]) (Bind (Measure 2) (Sequence (SingleGate (ApplyGate X [2])) (Return (There Here))))
 arrayAfterFurtherBindingsResolves = Refl
 
 -- A bound outcome survives discarding a wire, and the register shrinks by one.
@@ -242,7 +242,7 @@ measuringThenDiscardingQubitsKeepsTheOutcome = Refl
 -- A circuit can be a line of a do block, and its wires are those of the block.
 doBlockRunsCircuitLine : {n : Nat} -> (circuit : Circuit [] n n UnitTy) -> (q : Fin n) ->
   the (Circuit [] n n UnitTy) (do circuit; h q)
-    = Sequence circuit (SingleGate (H q))
+    = Sequence circuit (SingleGate (ApplyGate H [q]))
 doBlockRunsCircuitLine circuit q = Refl
 
 -- Do blocks preserve the constructors' proof obligations.
@@ -265,20 +265,20 @@ automaticFredkinBuilder = cswap 2 1 0
 -- Rejects the builder ctrl with a repeated control wire.
 failing "Can't find an implementation for AllDistinct"
   builderDuplicateControls : Circuit [] 2 2 UnitTy
-  builderDuplicateControls = ctrl [0, 0] [One, Zero] (X 1)
+  builderDuplicateControls = ctrl [0, 0] [One, Zero] X [1]
 
 -- Accepts the builder ctrl with two different control wires.
 builderDistinctControls : Circuit [] 3 3 UnitTy
-builderDistinctControls = ctrl [0, 1] [One, Zero] (X 2)
+builderDistinctControls = ctrl [0, 1] [One, Zero] X [2]
 
 -- Rejects the builder ctrl with a control on the target wire.
-failing "Can't find an implementation for All ("
+failing "Can't find an implementation for AllDistinct"
   builderControlOverlapsTarget : Circuit [] 1 1 UnitTy
-  builderControlOverlapsTarget = ctrl [0] [One] singleWireGate
+  builderControlOverlapsTarget = ctrl [0] [One] X [0]
 
 -- Accepts the builder ctrl with a control separate from the target.
 builderControlDisjointFromTarget : Circuit [] 2 2 UnitTy
-builderControlDisjointFromTarget = ctrl [0] [One] (X 1)
+builderControlDisjointFromTarget = ctrl [0] [One] X [1]
 
 -- Do blocks keep the register widths and classical contexts of their lines.
 
@@ -435,7 +435,7 @@ measurementWithErasedWidthAndContext wire = do
 -- is builderControlDisjointFromTarget.
 failing "Can't find an implementation for IsSucc"
   builderEmptyControls : Circuit [] 2 2 UnitTy
-  builderEmptyControls = DSL.CircuitBuilder.ctrl [] [] (X 1)
+  builderEmptyControls = DSL.CircuitBuilder.ctrl [] [] X [1]
 
 -- Single-wire helpers, including the rotations, the U family and the phase gate, append the gate
 -- their name gives, on the wire and with the angles they are passed.
@@ -455,27 +455,27 @@ singleWireHelpersBuildTheirGate :
   , the (Circuit [] 2 2 UnitTy) (DSL.CircuitBuilder.u3 (Const (angleFromFractionOfPi 32 1 7)) (Const (angleFromFractionOfPi 32 2 7)) (Const (angleFromFractionOfPi 32 3 7)) 0)
   , the (Circuit [] 2 2 UnitTy) (DSL.CircuitBuilder.p (Const (angleFromFractionOfPi 32 1 7)) 0)
   ]
-  = [ SingleGate (Y 0)
-  , SingleGate (Z 0)
-  , SingleGate (SDG 0)
-  , SingleGate (TDG 0)
-  , SingleGate (SX 0)
-  , SingleGate (SXDG 0)
-  , SingleGate (RX (Const (angleFromFractionOfPi 32 1 7)) 0)
-  , SingleGate (RY (Const (angleFromFractionOfPi 32 1 7)) 0)
-  , SingleGate (RZ (Const (angleFromFractionOfPi 32 1 7)) 0)
-  , SingleGate (U (Const (angleFromFractionOfPi 32 1 7)) (Const (angleFromFractionOfPi 32 2 7)) (Const (angleFromFractionOfPi 32 3 7)) 0)
-  , SingleGate (U1 (Const (angleFromFractionOfPi 32 1 7)) 0)
-  , SingleGate (U2 (Const (angleFromFractionOfPi 32 1 7)) (Const (angleFromFractionOfPi 32 2 7)) 0)
-  , SingleGate (U3 (Const (angleFromFractionOfPi 32 1 7)) (Const (angleFromFractionOfPi 32 2 7)) (Const (angleFromFractionOfPi 32 3 7)) 0)
-  , SingleGate (P (Const (angleFromFractionOfPi 32 1 7)) 0)
+  = [ SingleGate (ApplyGate Y [0])
+  , SingleGate (ApplyGate Z [0])
+  , SingleGate (ApplyGate SDG [0])
+  , SingleGate (ApplyGate TDG [0])
+  , SingleGate (ApplyGate SX [0])
+  , SingleGate (ApplyGate SXDG [0])
+  , SingleGate (ApplyGate (RX (Const (angleFromFractionOfPi 32 1 7))) [0])
+  , SingleGate (ApplyGate (RY (Const (angleFromFractionOfPi 32 1 7))) [0])
+  , SingleGate (ApplyGate (RZ (Const (angleFromFractionOfPi 32 1 7))) [0])
+  , SingleGate (ApplyGate (U (Const (angleFromFractionOfPi 32 1 7)) (Const (angleFromFractionOfPi 32 2 7)) (Const (angleFromFractionOfPi 32 3 7))) [0])
+  , SingleGate (ApplyGate (U1 (Const (angleFromFractionOfPi 32 1 7))) [0])
+  , SingleGate (ApplyGate (U2 (Const (angleFromFractionOfPi 32 1 7)) (Const (angleFromFractionOfPi 32 2 7))) [0])
+  , SingleGate (ApplyGate (U3 (Const (angleFromFractionOfPi 32 1 7)) (Const (angleFromFractionOfPi 32 2 7)) (Const (angleFromFractionOfPi 32 3 7))) [0])
+  , SingleGate (ApplyGate (P (Const (angleFromFractionOfPi 32 1 7))) [0])
   ]
 singleWireHelpersBuildTheirGate = Refl
 
 -- The global phase operation is the single-gate circuit of a global phase. It
 -- takes no wire, so it also fits a register with no wires.
 gphaseOperationIsSingleGateCircuit :
-  the (Circuit [] 0 0 UnitTy) (DSL.CircuitBuilder.gphase (Const (angleFromFractionOfPi 32 1 7))) = SingleGate (GPHASE (Const (angleFromFractionOfPi 32 1 7)))
+  the (Circuit [] 0 0 UnitTy) (DSL.CircuitBuilder.gphase (Const (angleFromFractionOfPi 32 1 7))) = SingleGate (ApplyGate (GPHASE (Const (angleFromFractionOfPi 32 1 7))) [])
 gphaseOperationIsSingleGateCircuit = Refl
 
 -- Controlled helpers with a fixed gate append the controlled gate of their name.
@@ -490,15 +490,15 @@ fixedControlledHelpersBuildTheirGate :
   , the (Circuit [] 2 2 UnitTy) (DSL.CircuitBuilder.csx 0 1)
   , the (Circuit [] 2 2 UnitTy) (DSL.CircuitBuilder.csxdg 0 1)
   ]
-  = [ SingleGate (CY 0 1)
-  , SingleGate (CZ 0 1)
-  , SingleGate (CH 0 1)
-  , SingleGate (CS 0 1)
-  , SingleGate (CSDG 0 1)
-  , SingleGate (CT 0 1)
-  , SingleGate (CTDG 0 1)
-  , SingleGate (CSX 0 1)
-  , SingleGate (CSXDG 0 1)
+  = [ SingleGate (ApplyGate CY [0, 1])
+  , SingleGate (ApplyGate CZ [0, 1])
+  , SingleGate (ApplyGate CH [0, 1])
+  , SingleGate (ApplyGate CS [0, 1])
+  , SingleGate (ApplyGate CSDG [0, 1])
+  , SingleGate (ApplyGate CT [0, 1])
+  , SingleGate (ApplyGate CTDG [0, 1])
+  , SingleGate (ApplyGate CSX [0, 1])
+  , SingleGate (ApplyGate CSXDG [0, 1])
   ]
 fixedControlledHelpersBuildTheirGate = Refl
 
@@ -517,17 +517,17 @@ parametricTwoWireHelpersBuildTheirGate :
   , the (Circuit [] 2 2 UnitTy) (DSL.CircuitBuilder.rzz (Const (angleFromFractionOfPi 32 1 7)) 0 1)
   , the (Circuit [] 2 2 UnitTy) (DSL.CircuitBuilder.rzx (Const (angleFromFractionOfPi 32 1 7)) 0 1)
   ]
-  = [ SingleGate (CRX (Const (angleFromFractionOfPi 32 1 7)) 0 1)
-  , SingleGate (CRY (Const (angleFromFractionOfPi 32 1 7)) 0 1)
-  , SingleGate (CRZ (Const (angleFromFractionOfPi 32 1 7)) 0 1)
-  , SingleGate (CU1 (Const (angleFromFractionOfPi 32 1 7)) 0 1)
-  , SingleGate (CU2 (Const (angleFromFractionOfPi 32 1 7)) (Const (angleFromFractionOfPi 32 2 7)) 0 1)
-  , SingleGate (CU3 (Const (angleFromFractionOfPi 32 1 7)) (Const (angleFromFractionOfPi 32 2 7)) (Const (angleFromFractionOfPi 32 3 7)) 0 1)
-  , SingleGate (CU (Const (angleFromFractionOfPi 32 1 7)) (Const (angleFromFractionOfPi 32 2 7)) (Const (angleFromFractionOfPi 32 3 7)) (Const (angleFromFractionOfPi 32 4 7)) 0 1)
-  , SingleGate (CP (Const (angleFromFractionOfPi 32 1 7)) 0 1)
-  , SingleGate (RXX (Const (angleFromFractionOfPi 32 1 7)) 0 1)
-  , SingleGate (RYY (Const (angleFromFractionOfPi 32 1 7)) 0 1)
-  , SingleGate (RZZ (Const (angleFromFractionOfPi 32 1 7)) 0 1)
-  , SingleGate (RZX (Const (angleFromFractionOfPi 32 1 7)) 0 1)
+  = [ SingleGate (ApplyGate (CRX (Const (angleFromFractionOfPi 32 1 7))) [0, 1])
+  , SingleGate (ApplyGate (CRY (Const (angleFromFractionOfPi 32 1 7))) [0, 1])
+  , SingleGate (ApplyGate (CRZ (Const (angleFromFractionOfPi 32 1 7))) [0, 1])
+  , SingleGate (ApplyGate (CU1 (Const (angleFromFractionOfPi 32 1 7))) [0, 1])
+  , SingleGate (ApplyGate (CU2 (Const (angleFromFractionOfPi 32 1 7)) (Const (angleFromFractionOfPi 32 2 7))) [0, 1])
+  , SingleGate (ApplyGate (CU3 (Const (angleFromFractionOfPi 32 1 7)) (Const (angleFromFractionOfPi 32 2 7)) (Const (angleFromFractionOfPi 32 3 7))) [0, 1])
+  , SingleGate (ApplyGate (CU (Const (angleFromFractionOfPi 32 1 7)) (Const (angleFromFractionOfPi 32 2 7)) (Const (angleFromFractionOfPi 32 3 7)) (Const (angleFromFractionOfPi 32 4 7))) [0, 1])
+  , SingleGate (ApplyGate (CP (Const (angleFromFractionOfPi 32 1 7))) [0, 1])
+  , SingleGate (ApplyGate (RXX (Const (angleFromFractionOfPi 32 1 7))) [0, 1])
+  , SingleGate (ApplyGate (RYY (Const (angleFromFractionOfPi 32 1 7))) [0, 1])
+  , SingleGate (ApplyGate (RZZ (Const (angleFromFractionOfPi 32 1 7))) [0, 1])
+  , SingleGate (ApplyGate (RZX (Const (angleFromFractionOfPi 32 1 7))) [0, 1])
   ]
 parametricTwoWireHelpersBuildTheirGate = Refl

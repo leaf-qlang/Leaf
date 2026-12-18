@@ -6,6 +6,7 @@ module DSL.ClassicalCompileTimeTest
 -- at test time.
 
 import DSL.Classical
+import DSL.Proofs.Classical
 
 %default total
 

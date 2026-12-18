@@ -3,9 +3,9 @@ module Run
 import Data.String
 import System
 
--- import Backend.OpenQasm3CircuitProgramTest
--- import Backend.OpenQasm3UnitaryGateSerializerTest
--- import Backend.OpenQasm3SingleGateProgramTest
+import Backend.OpenQasm3CircuitProgramTest
+import Backend.OpenQasm3UnitaryGateSerializerTest
+import Backend.OpenQasm3SingleGateProgramTest
 import DSL.AdjointCompileTimeTest
 import DSL.AngleCompileTimeTest
 import DSL.CircuitBuilderCompileTimeTest
@@ -41,9 +41,9 @@ suites : List (String, IO Bool)
 suites =
   [ ("Lexer.LexerTest", runLexerTests)
   , ("Lexer.UnicodeNormalizationTest", runUnicodeNormalizationTests)
-  -- , ("Backend.OpenQasm3UnitaryGateSerializerTest", runOpenQasm3UnitaryGateSerializerTests)
-  -- , ("Backend.OpenQasm3SingleGateProgramTest", runOpenQasm3SingleGateProgramTests)
-  -- , ("Backend.OpenQasm3CircuitProgramTest", runOpenQasm3CircuitProgramTests)
+  , ("Backend.OpenQasm3UnitaryGateSerializerTest", runOpenQasm3UnitaryGateSerializerTests)
+  , ("Backend.OpenQasm3SingleGateProgramTest", runOpenQasm3SingleGateProgramTests)
+  , ("Backend.OpenQasm3CircuitProgramTest", runOpenQasm3CircuitProgramTests)
   , ("Parser.ExpressionParseTest", runExpressionParseTests)
   , ("Utils.ASTDebugPrinterTest", runASTDebugPrinterTests)
   , ("Utils.ASTPrettyPrinterTest", runASTPrettyPrinterTests)

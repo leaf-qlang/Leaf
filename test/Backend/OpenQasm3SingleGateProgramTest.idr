@@ -73,48 +73,48 @@ singleQubitGateProgramTests = Test.do
 singleQubitParametricGateProgramTests : List TestResult
 singleQubitParametricGateProgramTests = Test.do
   test "rx becomes a program with an rx statement and no gate definitions" $
-    circuitToOpenQasm3 "q" (the (Circuit [] 1 1 UnitTy) (rx (quartersOfPiAngle32 1) 0)) `shouldBe`
+    circuitToOpenQasm3 "q" (the (Circuit [] 1 1 UnitTy) (rx (Const (quartersOfPiAngle32 1)) 0)) `shouldBe`
       programWithoutGateDefinitions 1 "rx(angle[32](pi/4)) q[0];"
 
   test "ry becomes a program with an ry statement and no gate definitions" $
-    circuitToOpenQasm3 "q" (the (Circuit [] 1 1 UnitTy) (ry (quartersOfPiAngle32 1) 0)) `shouldBe`
+    circuitToOpenQasm3 "q" (the (Circuit [] 1 1 UnitTy) (ry (Const (quartersOfPiAngle32 1)) 0)) `shouldBe`
       programWithoutGateDefinitions 1 "ry(angle[32](pi/4)) q[0];"
 
   test "rz becomes a program with an rz statement and no gate definitions" $
-    circuitToOpenQasm3 "q" (the (Circuit [] 1 1 UnitTy) (rz (quartersOfPiAngle32 1) 0)) `shouldBe`
+    circuitToOpenQasm3 "q" (the (Circuit [] 1 1 UnitTy) (rz (Const (quartersOfPiAngle32 1)) 0)) `shouldBe`
       programWithoutGateDefinitions 1 "rz(angle[32](pi/4)) q[0];"
 
   test "u becomes a program with a built-in U statement and no gate definitions" $
     circuitToOpenQasm3 "q" (the (Circuit [] 1 1 UnitTy)
-      (u (quartersOfPiAngle32 1) (quartersOfPiAngle32 2) (quartersOfPiAngle32 3) 0)) `shouldBe`
+      (u (Const (quartersOfPiAngle32 1)) (Const (quartersOfPiAngle32 2)) (Const (quartersOfPiAngle32 3)) 0)) `shouldBe`
       programWithoutGateDefinitions 1 "U(angle[32](pi/4), angle[32](pi/2), angle[32](3*pi/4)) q[0];"
 
   test "u1 becomes a program with a u1 statement and no gate definitions" $
-    circuitToOpenQasm3 "q" (the (Circuit [] 1 1 UnitTy) (u1 (quartersOfPiAngle32 1) 0)) `shouldBe`
+    circuitToOpenQasm3 "q" (the (Circuit [] 1 1 UnitTy) (u1 (Const (quartersOfPiAngle32 1)) 0)) `shouldBe`
       programWithoutGateDefinitions 1 "u1(angle[32](pi/4)) q[0];"
 
   test "u2 becomes a program with a u2 statement and no gate definitions" $
-    circuitToOpenQasm3 "q" (the (Circuit [] 1 1 UnitTy) (u2 (quartersOfPiAngle32 1) (quartersOfPiAngle32 2) 0)) `shouldBe`
+    circuitToOpenQasm3 "q" (the (Circuit [] 1 1 UnitTy) (u2 (Const (quartersOfPiAngle32 1)) (Const (quartersOfPiAngle32 2)) 0)) `shouldBe`
       programWithoutGateDefinitions 1 "u2(angle[32](pi/4), angle[32](pi/2)) q[0];"
 
   test "u3 becomes a program with a u3 statement and no gate definitions" $
     circuitToOpenQasm3 "q" (the (Circuit [] 1 1 UnitTy)
-      (u3 (quartersOfPiAngle32 1) (quartersOfPiAngle32 2) (quartersOfPiAngle32 3) 0)) `shouldBe`
+      (u3 (Const (quartersOfPiAngle32 1)) (Const (quartersOfPiAngle32 2)) (Const (quartersOfPiAngle32 3)) 0)) `shouldBe`
       programWithoutGateDefinitions 1 "u3(angle[32](pi/4), angle[32](pi/2), angle[32](3*pi/4)) q[0];"
 
 -- The global phase and the phase gates
 phaseGateProgramTests : List TestResult
 phaseGateProgramTests = Test.do
   test "gphase becomes a program with a gphase statement and no gate definitions" $
-    circuitToOpenQasm3 "q" (the (Circuit [] 1 1 UnitTy) (gphase (quartersOfPiAngle32 1))) `shouldBe`
+    circuitToOpenQasm3 "q" (the (Circuit [] 1 1 UnitTy) (gphase (Const (quartersOfPiAngle32 1)))) `shouldBe`
       programWithoutGateDefinitions 1 "gphase(angle[32](pi/4));"
 
   test "p becomes a program with a p statement and no gate definitions" $
-    circuitToOpenQasm3 "q" (the (Circuit [] 1 1 UnitTy) (p (quartersOfPiAngle32 1) 0)) `shouldBe`
+    circuitToOpenQasm3 "q" (the (Circuit [] 1 1 UnitTy) (p (Const (quartersOfPiAngle32 1)) 0)) `shouldBe`
       programWithoutGateDefinitions 1 "p(angle[32](pi/4)) q[0];"
 
   test "cp becomes a program with a cp statement and no gate definitions" $
-    circuitToOpenQasm3 "q" (the (Circuit [] 2 2 UnitTy) (cp (quartersOfPiAngle32 1) 0 1)) `shouldBe`
+    circuitToOpenQasm3 "q" (the (Circuit [] 2 2 UnitTy) (cp (Const (quartersOfPiAngle32 1)) 0 1)) `shouldBe`
       programWithoutGateDefinitions 2 "cp(angle[32](pi/4)) q[0], q[1];"
 
 -- 2-qubit controlled gates without angles
@@ -164,26 +164,26 @@ twoQubitControlledGateProgramTests = Test.do
 twoQubitControlledParametricGateProgramTests : List TestResult
 twoQubitControlledParametricGateProgramTests = Test.do
   test "crx becomes a program with a crx statement and no gate definitions" $
-    circuitToOpenQasm3 "q" (the (Circuit [] 2 2 UnitTy) (crx (quartersOfPiAngle32 1) 0 1)) `shouldBe`
+    circuitToOpenQasm3 "q" (the (Circuit [] 2 2 UnitTy) (crx (Const (quartersOfPiAngle32 1)) 0 1)) `shouldBe`
       programWithoutGateDefinitions 2 "crx(angle[32](pi/4)) q[0], q[1];"
 
   test "cry becomes a program with a cry statement and no gate definitions" $
-    circuitToOpenQasm3 "q" (the (Circuit [] 2 2 UnitTy) (cry (quartersOfPiAngle32 1) 0 1)) `shouldBe`
+    circuitToOpenQasm3 "q" (the (Circuit [] 2 2 UnitTy) (cry (Const (quartersOfPiAngle32 1)) 0 1)) `shouldBe`
       programWithoutGateDefinitions 2 "cry(angle[32](pi/4)) q[0], q[1];"
 
   test "crz becomes a program with a crz statement and no gate definitions" $
-    circuitToOpenQasm3 "q" (the (Circuit [] 2 2 UnitTy) (crz (quartersOfPiAngle32 1) 0 1)) `shouldBe`
+    circuitToOpenQasm3 "q" (the (Circuit [] 2 2 UnitTy) (crz (Const (quartersOfPiAngle32 1)) 0 1)) `shouldBe`
       programWithoutGateDefinitions 2 "crz(angle[32](pi/4)) q[0], q[1];"
 
   test "cu1 becomes a program that defines cu1 before using it" $
-    circuitToOpenQasm3 "q" (the (Circuit [] 2 2 UnitTy) (cu1 (quartersOfPiAngle32 1) 0 1)) `shouldBe`
+    circuitToOpenQasm3 "q" (the (Circuit [] 2 2 UnitTy) (cu1 (Const (quartersOfPiAngle32 1)) 0 1)) `shouldBe`
       programWithGateDefinition "gate cu1(lambda) a, b { ctrl @ u1(lambda) a, b; }" 2 "cu1(angle[32](pi/4)) q[0], q[1];"
 
   -- Each angle is halved before it is negated: a target computes -phi/2 as
   -- (-phi)/2, which at a fixed angle size is π - φ/2.
   test "cu2 becomes a program that defines cu2 before using it" $
     circuitToOpenQasm3 "q" (the (Circuit [] 2 2 UnitTy)
-      (cu2 (quartersOfPiAngle32 1) (quartersOfPiAngle32 2) 0 1)) `shouldBe`
+      (cu2 (Const (quartersOfPiAngle32 1)) (Const (quartersOfPiAngle32 2)) 0 1)) `shouldBe`
       programWithGateDefinition
         ("gate cu2(phi, lambda) a, b { "
           ++ "p(-(pi/4)) a; p(-(phi/2)) a; p(-(lambda/2)) a; ctrl @ U(pi/2, phi, lambda) a, b; }") 2
@@ -191,7 +191,7 @@ twoQubitControlledParametricGateProgramTests = Test.do
 
   test "cu3 becomes a program that defines cu3 before using it" $
     circuitToOpenQasm3 "q" (the (Circuit [] 2 2 UnitTy)
-      (cu3 (quartersOfPiAngle32 1) (quartersOfPiAngle32 2) (quartersOfPiAngle32 3) 0 1)) `shouldBe`
+      (cu3 (Const (quartersOfPiAngle32 1)) (Const (quartersOfPiAngle32 2)) (Const (quartersOfPiAngle32 3)) 0 1)) `shouldBe`
       programWithGateDefinition
         ("gate cu3(theta, phi, lambda) a, b { "
           ++ "p(-(theta/2)) a; p(-(phi/2)) a; p(-(lambda/2)) a; ctrl @ U(theta, phi, lambda) a, b; }") 2
@@ -199,7 +199,7 @@ twoQubitControlledParametricGateProgramTests = Test.do
 
   test "cu becomes a program with a cu statement and no gate definitions" $
     circuitToOpenQasm3 "q" (the (Circuit [] 2 2 UnitTy)
-      (cu (quartersOfPiAngle32 1) (quartersOfPiAngle32 2) (quartersOfPiAngle32 3) (quartersOfPiAngle32 4) 0 1)) `shouldBe`
+      (cu (Const (quartersOfPiAngle32 1)) (Const (quartersOfPiAngle32 2)) (Const (quartersOfPiAngle32 3)) (Const (quartersOfPiAngle32 4)) 0 1)) `shouldBe`
       programWithoutGateDefinitions 2 "cu(angle[32](pi/4), angle[32](pi/2), angle[32](3*pi/4), angle[32](pi)) q[0], q[1];"
 
 -- 2-qubit gates that are not controlled gates
@@ -210,25 +210,25 @@ twoQubitInteractionGateProgramTests = Test.do
       programWithoutGateDefinitions 2 "swap q[0], q[1];"
 
   test "rxx becomes a program that defines rxx before using it" $
-    circuitToOpenQasm3 "q" (the (Circuit [] 2 2 UnitTy) (rxx (quartersOfPiAngle32 1) 0 1)) `shouldBe`
+    circuitToOpenQasm3 "q" (the (Circuit [] 2 2 UnitTy) (rxx (Const (quartersOfPiAngle32 1)) 0 1)) `shouldBe`
       programWithGateDefinition
         "gate rxx(theta) a, b { h a; h b; cx a, b; rz(theta) b; cx a, b; h a; h b; }" 2
         "rxx(angle[32](pi/4)) q[0], q[1];"
 
   test "ryy becomes a program that defines ryy before using it" $
-    circuitToOpenQasm3 "q" (the (Circuit [] 2 2 UnitTy) (ryy (quartersOfPiAngle32 1) 0 1)) `shouldBe`
+    circuitToOpenQasm3 "q" (the (Circuit [] 2 2 UnitTy) (ryy (Const (quartersOfPiAngle32 1)) 0 1)) `shouldBe`
       programWithGateDefinition
         ("gate ryy(theta) a, b { rx(pi/2) a; rx(pi/2) b; cx a, b; rz(theta) b; "
           ++ "cx a, b; rx(-pi/2) a; rx(-pi/2) b; }") 2
         "ryy(angle[32](pi/4)) q[0], q[1];"
 
   test "rzz becomes a program that defines rzz before using it" $
-    circuitToOpenQasm3 "q" (the (Circuit [] 2 2 UnitTy) (rzz (quartersOfPiAngle32 1) 0 1)) `shouldBe`
+    circuitToOpenQasm3 "q" (the (Circuit [] 2 2 UnitTy) (rzz (Const (quartersOfPiAngle32 1)) 0 1)) `shouldBe`
       programWithGateDefinition "gate rzz(theta) a, b { cx a, b; rz(theta) b; cx a, b; }" 2
         "rzz(angle[32](pi/4)) q[0], q[1];"
 
   test "rzx becomes a program that defines rzx before using it" $
-    circuitToOpenQasm3 "q" (the (Circuit [] 2 2 UnitTy) (rzx (quartersOfPiAngle32 1) 0 1)) `shouldBe`
+    circuitToOpenQasm3 "q" (the (Circuit [] 2 2 UnitTy) (rzx (Const (quartersOfPiAngle32 1)) 0 1)) `shouldBe`
       programWithGateDefinition "gate rzx(theta) a, b { h b; cx a, b; rz(theta) b; cx a, b; h b; }" 2
         "rzx(angle[32](pi/4)) q[0], q[1];"
 
@@ -247,7 +247,7 @@ threeQubitGateProgramTests = Test.do
 controlledGateProgramTests : List TestResult
 controlledGateProgramTests = Test.do
   test "ctrl becomes a program with a ctrl-modified statement and no gate definitions" $
-    circuitToOpenQasm3 "q" (the (Circuit [] 2 2 UnitTy) (ctrl [0] [One] (H 1))) `shouldBe`
+    circuitToOpenQasm3 "q" (the (Circuit [] 2 2 UnitTy) (ctrl [0] [One] H [1])) `shouldBe`
       programWithoutGateDefinitions 2 "ctrl @ h q[0], q[1];"
 
 export

@@ -72,7 +72,7 @@ programLayoutTests = Test.do
     let
       sampleCircuit : Circuit [] 0 0 UnitTy
       sampleCircuit = do
-        gphase (quartersOfPiAngle32 1)
+        gphase (Const (quartersOfPiAngle32 1))
     in
       circuitToOpenQasm3 "q" sampleCircuit `shouldBe` """
         OPENQASM 3.0;
@@ -124,7 +124,7 @@ programLayoutTests = Test.do
     let
       sampleCircuit : Circuit [] 2 2 UnitTy
       sampleCircuit = do
-        rzz (quartersOfPiAngle32 1) 0 1
+        rzz (Const (quartersOfPiAngle32 1)) 0 1
         cs 0 1
     in
       circuitToOpenQasm3 "q" sampleCircuit `shouldBe` """
@@ -145,7 +145,7 @@ programLayoutTests = Test.do
     let
       sampleCircuit : Circuit [] 3 3 UnitTy
       sampleCircuit = do
-        ctrl [0] [One] (CU1 (quartersOfPiAngle32 1) 1 2)
+        ctrl [0] [One] (CU1 (Const (quartersOfPiAngle32 1))) [1, 2]
     in
       circuitToOpenQasm3 "q" sampleCircuit `shouldBe` """
         OPENQASM 3.0;
@@ -332,7 +332,7 @@ angleWrappingTests = Test.do
       sampleCircuit : Circuit [] 0 2 BitTy
       sampleCircuit = do
         allocate [Plus, Zero]
-        cu3 (quartersOfPiAngle32 0) (quartersOfPiAngle32 (-8)) (quartersOfPiAngle32 0) 0 1
+        cu3 (Const (quartersOfPiAngle32 0)) (Const (quartersOfPiAngle32 (-8))) (Const (quartersOfPiAngle32 0)) 0 1
         h 0
         outcome <- measure 0
         return outcome
@@ -366,7 +366,7 @@ angleWrappingTests = Test.do
       sampleCircuit : Circuit [] 0 2 BitTy
       sampleCircuit = do
         allocate [Plus, Zero]
-        cu3 (quartersOfPiAngle32 0) (quartersOfPiAngle32 0) (quartersOfPiAngle32 4) 0 1
+        cu3 (Const (quartersOfPiAngle32 0)) (Const (quartersOfPiAngle32 0)) (Const (quartersOfPiAngle32 4)) 0 1
         sdg 0
         h 0
         outcome <- measure 0
@@ -401,7 +401,7 @@ angleWrappingTests = Test.do
       sampleCircuit : Circuit [] 0 2 BitTy
       sampleCircuit = do
         allocate [Plus, Zero]
-        ctrl [0] [One] (U3 (quartersOfPiAngle32 0) (quartersOfPiAngle32 4) (quartersOfPiAngle32 4) 1)
+        ctrl [0] [One] (U3 (Const (quartersOfPiAngle32 0)) (Const (quartersOfPiAngle32 4)) (Const (quartersOfPiAngle32 4))) [1]
         h 0
         outcome <- measure 0
         return outcome

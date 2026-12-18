@@ -102,11 +102,17 @@ modules = Main,
           DSL.Circuit,
           DSL.CircuitBuilder,
           DSL.CircuitInverse,
+          DSL.CircuitInversion,
           DSL.Classical,
           DSL.Control,
           DSL.Core,
           DSL.Examples.Deutsch,
-          DSL.Gates
+          DSL.Gates,
+          DSL.Proofs.CircuitInverse,
+          DSL.Proofs.Classical,
+          DSL.Proofs.Control,
+          DSL.Proofs.WireInequality,
+          DSL.WireDeletion
 
 main = Main
 executable = leaf

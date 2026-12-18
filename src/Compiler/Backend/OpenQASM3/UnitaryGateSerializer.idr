@@ -75,10 +75,13 @@ record AngleInOpenQasmRange where
 -- shift by 2π. So such an angle is written as 0, shifted by 2π once more, and
 -- the target has no boundary case left to round, not even a tie. That is the
 -- case when n/d >= 2 - 2^-w, for the numerator n moved into range and the
--- denominator d. The target also computes the written multiple of π as a
--- double, which for a width above about 50 bits can be 2π for an angle more
--- than half a step below 2π. The double computed here approximates that one,
--- since the order in which the target computes k*pi/d is not specified.
+-- denominator d. The target also computes the written multiple of pi as a
+-- double, which for a width above about 50 bits can be 2pi for an angle more
+-- than half a step below 2pi. The double computed here is the one of the
+-- written expression: OpenQASM groups k*pi/d as (k*pi)/d, and so does Idris
+-- for the computation below. Multiplying or dividing by 1 is exact, so the
+-- computation also matches the written forms pi/d and k*pi. Only the use of
+-- doubles by the target is assumed.
 angleInOpenQasmRange : Angle -> AngleInOpenQasmRange
 angleInOpenQasmRange theta =
   let shiftedByTwoPi = numerator theta < 0
@@ -89,7 +92,7 @@ angleInOpenQasmRange theta =
       roundsUpToTwoPi =
         numeratorInRange * stepsInTwoPi >= (2 * stepsInTwoPi - 1) * denominator theta
       radiansComputedByTarget : Double
-      radiansComputedByTarget = cast numeratorInRange / cast (denominator theta) * Prelude.pi
+      radiansComputedByTarget = cast numeratorInRange * Prelude.pi / cast (denominator theta)
   in if roundsUpToTwoPi || radiansComputedByTarget >= 2 * Prelude.pi
        then MkAngleInOpenQasmRange 0 (not shiftedByTwoPi)
        else MkAngleInOpenQasmRange numeratorInRange shiftedByTwoPi
@@ -191,14 +194,91 @@ u3AsBuiltInUWithPhase theta phi lambda qubit =
     (Just (u3Phase theta phi lambda))
 
 --------------------------------------------------------------------------------
+-- Angle expressions without variables
+--
+-- An angle expression that reads no variable is evaluated at compile time, and
+-- its gate is written with the resulting angle like any constant angle:
+-- through GateAngle, angleToStr, the sign correction and u3Phase. The value of
+-- an expression that reads a variable is known only at run time, and such an
+-- expression is not written yet (see "TODO: writing AngleExpr angles" below).
+--
+-- The expression is evaluated exactly, and only its value is rounded to an
+-- Angle. Rounding after each step would let Times multiply the rounding error,
+-- and would make the result depend on how the expression is grouped.
+--------------------------------------------------------------------------------
+
+-- An angle numerator*pi/denominator, kept modulo 4pi in [-2pi, 2pi) and in
+-- lowest terms like an Angle, but whose denominator may exceed
+-- largestAngleDenominator, so that no step of an evaluation loses anything.
+record ExactAngle where
+  constructor MkExactAngle
+  exactNumerator : Integer
+  exactDenominator : Integer
+  exactBitWidth : Nat
+  0 validExactBitWidth : So (exactBitWidth >= 32 && exactBitWidth <= 64)
+
+-- The exact angle numerator*pi/denominator, for a positive denominator, reduced
+-- modulo 4pi into [-2pi, 2pi) and to lowest terms, as angleFromFractionOfPi
+-- reduces an Angle, but with no bound on the denominator.
+exactAngleFromFractionOfPi :
+  (bitWidth : Nat) -> (0 validBitWidth : So (bitWidth >= 32 && bitWidth <= 64)) ->
+  (numerator, denominator : Integer) -> ExactAngle
+exactAngleFromFractionOfPi bitWidth validBitWidth numerator denominator =
+  let numeratorInRange = (numerator + 2 * denominator) `mod` (4 * denominator) - 2 * denominator
+      commonDivisor = greatestCommonDivisor numeratorInRange denominator
+  in MkExactAngle (numeratorInRange `div` commonDivisor) (denominator `div` commonDivisor) bitWidth validBitWidth
+
+-- The exact value of an expression without variables; Nothing for an
+-- expression that reads a variable. Add takes the bit width of its left
+-- operand, the width that halfPiAngleExprWithBitWidthOf assumes for Add.
+exactAngleOf : AngleExpr ctx -> Maybe ExactAngle
+exactAngleOf (Const (MkAngle numerator denominator bitWidth _ _ _ _ validBitWidth)) =
+  Just (MkExactAngle numerator denominator bitWidth validBitWidth)
+exactAngleOf (Var _) = Nothing
+exactAngleOf (Neg angle) = do
+  MkExactAngle numerator denominator bitWidth validBitWidth <- exactAngleOf angle
+  pure (exactAngleFromFractionOfPi bitWidth validBitWidth (negate numerator) denominator)
+exactAngleOf (Add left right) = do
+  MkExactAngle leftNumerator leftDenominator leftBitWidth validBitWidth <- exactAngleOf left
+  MkExactAngle rightNumerator rightDenominator _ _ <- exactAngleOf right
+  pure (exactAngleFromFractionOfPi leftBitWidth validBitWidth
+          (leftNumerator * rightDenominator + rightNumerator * leftDenominator)
+          (leftDenominator * rightDenominator))
+exactAngleOf (Times multiplier angle) = do
+  MkExactAngle numerator denominator bitWidth validBitWidth <- exactAngleOf angle
+  pure (exactAngleFromFractionOfPi bitWidth validBitWidth (multiplier * numerator) denominator)
+
+-- An exact angle as an Angle: exact if its denominator is at most
+-- largestAngleDenominator, and otherwise rounded to the nearest multiple of
+-- pi/largestAngleDenominator, halfway cases up, as in u3Phase. The denominator
+-- of an exact angle is positive, so the crash cannot happen; Idris cannot prove
+-- this about Integer arithmetic.
+angleRoundedToLargestDenominator : ExactAngle -> Angle
+angleRoundedToLargestDenominator (MkExactAngle numerator denominator bitWidth validBitWidth) =
+  let roundedNumerator =
+        (2 * numerator * largestAngleDenominator + denominator) `div` (2 * denominator)
+  in case (soIfTrue (denominator > 0), soIfTrue (denominator <= largestAngleDenominator)) of
+       (Just denominatorPos, Just denominatorBounded) =>
+         angleFromFractionOfPi bitWidth numerator denominator
+       (Just _, Nothing) =>
+         angleFromFractionOfPi bitWidth roundedNumerator largestAngleDenominator
+       (Nothing, _) =>
+         assert_total (idris_crash "angleRoundedToLargestDenominator: the denominator of an exact angle is not positive")
+
+-- The angle of an expression without variables, evaluated exactly and rounded
+-- once at the end; Nothing for an expression that reads a variable.
+constantAngleOf : AngleExpr ctx -> Maybe Angle
+constantAngleOf expression = map angleRoundedToLargestDenominator (exactAngleOf expression)
+
+--------------------------------------------------------------------------------
 -- TODO: writing AngleExpr angles
 --
--- Gate angles are now AngleExpr ctx values, not Angle values, and this
--- serializer does not write them yet. Until it does, a gate with angles is
--- written as a call of a gate named TODO_AngleExpr_<gate name>, without
--- parameters. No OpenQASM program defines such a gate, so the output is
--- obviously not a valid program. Each placeholder follows the commented-out
--- line that wrote the gate when its angles were Angle values.
+-- Gate angles are AngleExpr ctx values. An expression without variables is
+-- written as its constant angle (see "Angle expressions without variables"
+-- above), but an expression that reads a variable is not written yet. Until it
+-- is, a gate with such an angle is written as a call of a gate named
+-- TODO_AngleExpr_<gate name>, without parameters. No OpenQASM program defines
+-- such a gate, so the output is obviously not a valid program.
 --
 -- The plan for writing an AngleExpr:
 --
@@ -212,7 +292,7 @@ u3AsBuiltInUWithPhase theta phi lambda qubit =
 -- 1. An expression without variables is evaluated to an Angle at compile time
 --    and written exactly as before: through GateAngle, angleToStr, the sign
 --    correction and u3Phase. The output for circuits whose angles are all
---    constant does not change.
+--    constant does not change. This step is done: see constantAngleOf.
 --
 -- 2. An angle variable of type AngleTy w is an OpenQASM angle[w] that holds
 --    HALF the angle: theta/2 for the angle theta. theta/2 modulo 2pi gives
@@ -260,206 +340,231 @@ u3AsBuiltInUWithPhase theta phi lambda qubit =
 --   - unitaryToOpenQasmGateCall needs the names of the OpenQASM variables in
 --     scope, such as the OpenQasmVariablesInScope ctx of CircuitSerializer.
 --     That changes its signature and the signature of unitaryToOpenQasm3.
---   - The width of an Add whose operands have different widths.
+--   - The width of an Add that reads a variable and whose operands have
+--     different widths. A sum of constants takes the width of its left
+--     operand (see exactAngleOf).
 --------------------------------------------------------------------------------
 
 --------------------------------------------------------------------------------
 -- Flatten UnitaryGate (including Controlled wrapper) into OpenQasmGateCall
 --------------------------------------------------------------------------------
 
-public export
-unitaryToOpenQasmGateCall : UnitaryGate ctx n -> OpenQasmGateCall n
+-- Private: its wires carry no proof that they are distinct, so clients go
+-- through unitaryToOpenQasmGateCall, whose ApplyGate carries that proof.
+gateKindToOpenQasmGateCall : GateKind ctx arity -> Vect arity (Fin n) -> OpenQasmGateCall n
 
 -- 1-qubit (Clifford + T and friends)
 
-unitaryToOpenQasmGateCall (Id q)    = MkOpenQasmGateCall [] "id"   Nothing 0 [] [q] Nothing
-unitaryToOpenQasmGateCall (X q)     = MkOpenQasmGateCall [] "x"    Nothing 0 [] [q] Nothing
-unitaryToOpenQasmGateCall (Y q)     = MkOpenQasmGateCall [] "y"    Nothing 0 [] [q] Nothing
-unitaryToOpenQasmGateCall (Z q)     = MkOpenQasmGateCall [] "z"    Nothing 0 [] [q] Nothing
-unitaryToOpenQasmGateCall (H q)     = MkOpenQasmGateCall [] "h"    Nothing 0 [] [q] Nothing
-unitaryToOpenQasmGateCall (S q)     = MkOpenQasmGateCall [] "s"    Nothing 0 [] [q] Nothing
-unitaryToOpenQasmGateCall (SDG q)   = MkOpenQasmGateCall [] "sdg"  Nothing 0 [] [q] Nothing
-unitaryToOpenQasmGateCall (T q)     = MkOpenQasmGateCall [] "t"    Nothing 0 [] [q] Nothing
-unitaryToOpenQasmGateCall (TDG q)   = MkOpenQasmGateCall [] "tdg"  Nothing 0 [] [q] Nothing
-unitaryToOpenQasmGateCall (SX q)    = MkOpenQasmGateCall [] "sx"   Nothing 0 [] [q] Nothing
-unitaryToOpenQasmGateCall (SXDG q)  =
+gateKindToOpenQasmGateCall Id [q]    = MkOpenQasmGateCall [] "id"   Nothing 0 [] [q] Nothing
+gateKindToOpenQasmGateCall X [q]     = MkOpenQasmGateCall [] "x"    Nothing 0 [] [q] Nothing
+gateKindToOpenQasmGateCall Y [q]     = MkOpenQasmGateCall [] "y"    Nothing 0 [] [q] Nothing
+gateKindToOpenQasmGateCall Z [q]     = MkOpenQasmGateCall [] "z"    Nothing 0 [] [q] Nothing
+gateKindToOpenQasmGateCall H [q]     = MkOpenQasmGateCall [] "h"    Nothing 0 [] [q] Nothing
+gateKindToOpenQasmGateCall S [q]     = MkOpenQasmGateCall [] "s"    Nothing 0 [] [q] Nothing
+gateKindToOpenQasmGateCall SDG [q]   = MkOpenQasmGateCall [] "sdg"  Nothing 0 [] [q] Nothing
+gateKindToOpenQasmGateCall T [q]     = MkOpenQasmGateCall [] "t"    Nothing 0 [] [q] Nothing
+gateKindToOpenQasmGateCall TDG [q]   = MkOpenQasmGateCall [] "tdg"  Nothing 0 [] [q] Nothing
+gateKindToOpenQasmGateCall SX [q]    = MkOpenQasmGateCall [] "sx"   Nothing 0 [] [q] Nothing
+gateKindToOpenQasmGateCall SXDG [q]  =
   MkOpenQasmGateCall [] "sxdg" (Just sxdgGateDefinition) 0 [] [q] Nothing
 
 -- Parametric 1-qubit rotations
 
--- TODO: AngleExpr (see "TODO: writing AngleExpr angles" above)
--- unitaryToOpenQasmGateCall (RX th q) = MkOpenQasmGateCall [] "rx" Nothing 0 [FourPiPeriodic th] [q] Nothing
--- unitaryToOpenQasmGateCall (RY th q) = MkOpenQasmGateCall [] "ry" Nothing 0 [FourPiPeriodic th] [q] Nothing
--- unitaryToOpenQasmGateCall (RZ th q) = MkOpenQasmGateCall [] "rz" Nothing 0 [FourPiPeriodic th] [q] Nothing
-unitaryToOpenQasmGateCall (RX th q) = MkOpenQasmGateCall [] "TODO_AngleExpr_rx" Nothing 0 [] [q] Nothing
-unitaryToOpenQasmGateCall (RY th q) = MkOpenQasmGateCall [] "TODO_AngleExpr_ry" Nothing 0 [] [q] Nothing
-unitaryToOpenQasmGateCall (RZ th q) = MkOpenQasmGateCall [] "TODO_AngleExpr_rz" Nothing 0 [] [q] Nothing
+gateKindToOpenQasmGateCall (RX th) [q] =
+  case constantAngleOf th of
+    Just theta => MkOpenQasmGateCall [] "rx" Nothing 0 [FourPiPeriodic theta] [q] Nothing
+    -- TODO: angle variables (see "TODO: writing AngleExpr angles" above)
+    Nothing => MkOpenQasmGateCall [] "TODO_AngleExpr_rx" Nothing 0 [] [q] Nothing
+
+gateKindToOpenQasmGateCall (RY th) [q] =
+  case constantAngleOf th of
+    Just theta => MkOpenQasmGateCall [] "ry" Nothing 0 [FourPiPeriodic theta] [q] Nothing
+    -- TODO: angle variables (see "TODO: writing AngleExpr angles" above)
+    Nothing => MkOpenQasmGateCall [] "TODO_AngleExpr_ry" Nothing 0 [] [q] Nothing
+
+gateKindToOpenQasmGateCall (RZ th) [q] =
+  case constantAngleOf th of
+    Just theta => MkOpenQasmGateCall [] "rz" Nothing 0 [FourPiPeriodic theta] [q] Nothing
+    -- TODO: angle variables (see "TODO: writing AngleExpr angles" above)
+    Nothing => MkOpenQasmGateCall [] "TODO_AngleExpr_rz" Nothing 0 [] [q] Nothing
 
 -- U-family
 
--- TODO: AngleExpr (see "TODO: writing AngleExpr angles" above)
--- unitaryToOpenQasmGateCall (U th ph la q) =
---   MkOpenQasmGateCall [] "U" Nothing 0 [TwoPiPeriodic th, TwoPiPeriodic ph, TwoPiPeriodic la] [q] Nothing
-unitaryToOpenQasmGateCall (U th ph la q) =
-  MkOpenQasmGateCall [] "TODO_AngleExpr_U" Nothing 0 [] [q] Nothing
+gateKindToOpenQasmGateCall (U th ph la) [q] =
+  case (constantAngleOf th, constantAngleOf ph, constantAngleOf la) of
+    (Just theta, Just phi, Just lambda) =>
+      MkOpenQasmGateCall [] "U" Nothing 0
+        [TwoPiPeriodic theta, TwoPiPeriodic phi, TwoPiPeriodic lambda] [q] Nothing
+    -- TODO: angle variables (see "TODO: writing AngleExpr angles" above)
+    _ => MkOpenQasmGateCall [] "TODO_AngleExpr_U" Nothing 0 [] [q] Nothing
 
--- TODO: AngleExpr (see "TODO: writing AngleExpr angles" above)
--- unitaryToOpenQasmGateCall (U1 la q) =
---   MkOpenQasmGateCall [] "u1" Nothing 0 [TwoPiPeriodic la] [q] Nothing
-unitaryToOpenQasmGateCall (U1 la q) =
-  MkOpenQasmGateCall [] "TODO_AngleExpr_u1" Nothing 0 [] [q] Nothing
+gateKindToOpenQasmGateCall (U1 la) [q] =
+  case constantAngleOf la of
+    Just lambda => MkOpenQasmGateCall [] "u1" Nothing 0 [TwoPiPeriodic lambda] [q] Nothing
+    -- TODO: angle variables (see "TODO: writing AngleExpr angles" above)
+    Nothing => MkOpenQasmGateCall [] "TODO_AngleExpr_u1" Nothing 0 [] [q] Nothing
 
--- TODO: AngleExpr (see "TODO: writing AngleExpr angles" above)
--- unitaryToOpenQasmGateCall (U2 ph la q) =
---   MkOpenQasmGateCall [] "u2" Nothing 0 [FourPiPeriodic ph, FourPiPeriodic la] [q] Nothing
-unitaryToOpenQasmGateCall (U2 ph la q) =
-  MkOpenQasmGateCall [] "TODO_AngleExpr_u2" Nothing 0 [] [q] Nothing
+gateKindToOpenQasmGateCall (U2 ph la) [q] =
+  case (constantAngleOf ph, constantAngleOf la) of
+    (Just phi, Just lambda) =>
+      MkOpenQasmGateCall [] "u2" Nothing 0 [FourPiPeriodic phi, FourPiPeriodic lambda] [q] Nothing
+    -- TODO: angle variables (see "TODO: writing AngleExpr angles" above)
+    _ => MkOpenQasmGateCall [] "TODO_AngleExpr_u2" Nothing 0 [] [q] Nothing
 
--- TODO: AngleExpr (see "TODO: writing AngleExpr angles" above)
--- unitaryToOpenQasmGateCall (U3 th ph la q) =
---   MkOpenQasmGateCall [] "u3" Nothing 0
---     [FourPiPeriodic th, FourPiPeriodic ph, FourPiPeriodic la] [q] Nothing
-unitaryToOpenQasmGateCall (U3 th ph la q) =
-  MkOpenQasmGateCall [] "TODO_AngleExpr_u3" Nothing 0 [] [q] Nothing
+gateKindToOpenQasmGateCall (U3 th ph la) [q] =
+  case (constantAngleOf th, constantAngleOf ph, constantAngleOf la) of
+    (Just theta, Just phi, Just lambda) =>
+      MkOpenQasmGateCall [] "u3" Nothing 0
+        [FourPiPeriodic theta, FourPiPeriodic phi, FourPiPeriodic lambda] [q] Nothing
+    -- TODO: angle variables (see "TODO: writing AngleExpr angles" above)
+    _ => MkOpenQasmGateCall [] "TODO_AngleExpr_u3" Nothing 0 [] [q] Nothing
 
 -- Global phase: no qubit operands
 
--- TODO: AngleExpr (see "TODO: writing AngleExpr angles" above)
--- unitaryToOpenQasmGateCall (GPHASE th) =
---   MkOpenQasmGateCall [] "gphase" Nothing 0 [TwoPiPeriodic th] [] Nothing
-unitaryToOpenQasmGateCall (GPHASE th) =
-  MkOpenQasmGateCall [] "TODO_AngleExpr_gphase" Nothing 0 [] [] Nothing
+gateKindToOpenQasmGateCall (GPHASE th) [] =
+  case constantAngleOf th of
+    Just theta => MkOpenQasmGateCall [] "gphase" Nothing 0 [TwoPiPeriodic theta] [] Nothing
+    -- TODO: angle variables (see "TODO: writing AngleExpr angles" above)
+    Nothing => MkOpenQasmGateCall [] "TODO_AngleExpr_gphase" Nothing 0 [] [] Nothing
 
 -- P (phase) gate is equivalent to controlled GPHASE(λ)
 
--- TODO: AngleExpr (see "TODO: writing AngleExpr angles" above)
--- unitaryToOpenQasmGateCall (P la q) =
---   MkOpenQasmGateCall [] "p" Nothing 0 [TwoPiPeriodic la] [q] Nothing
-unitaryToOpenQasmGateCall (P la q) =
-  MkOpenQasmGateCall [] "TODO_AngleExpr_p" Nothing 0 [] [q] Nothing
+gateKindToOpenQasmGateCall (P la) [q] =
+  case constantAngleOf la of
+    Just lambda => MkOpenQasmGateCall [] "p" Nothing 0 [TwoPiPeriodic lambda] [q] Nothing
+    -- TODO: angle variables (see "TODO: writing AngleExpr angles" above)
+    Nothing => MkOpenQasmGateCall [] "TODO_AngleExpr_p" Nothing 0 [] [q] Nothing
 
 -- 2-qubit gates
 
-unitaryToOpenQasmGateCall (CX c t {neq}) =
+gateKindToOpenQasmGateCall CX [c, t] =
   MkOpenQasmGateCall [] "cx" Nothing 1 [] [c, t] Nothing
 
-unitaryToOpenQasmGateCall (CY c t {neq}) =
+gateKindToOpenQasmGateCall CY [c, t] =
   MkOpenQasmGateCall [] "cy" Nothing 1 [] [c, t] Nothing
 
-unitaryToOpenQasmGateCall (CZ c t {neq}) =
+gateKindToOpenQasmGateCall CZ [c, t] =
   MkOpenQasmGateCall [] "cz" Nothing 1 [] [c, t] Nothing
 
-unitaryToOpenQasmGateCall (CH c t {neq}) =
+gateKindToOpenQasmGateCall CH [c, t] =
   MkOpenQasmGateCall [] "ch" Nothing 1 [] [c, t] Nothing
 
-unitaryToOpenQasmGateCall (CS c t {neq}) =
+gateKindToOpenQasmGateCall CS [c, t] =
   MkOpenQasmGateCall [] "cs" (Just csGateDefinition) 1 [] [c, t] Nothing
 
-unitaryToOpenQasmGateCall (CSDG c t {neq}) =
+gateKindToOpenQasmGateCall CSDG [c, t] =
   MkOpenQasmGateCall [] "csdg" (Just csdgGateDefinition) 1 [] [c, t] Nothing
 
-unitaryToOpenQasmGateCall (CT c t {neq}) =
+gateKindToOpenQasmGateCall CT [c, t] =
   MkOpenQasmGateCall [] "ct" (Just ctGateDefinition) 1 [] [c, t] Nothing
 
-unitaryToOpenQasmGateCall (CTDG c t {neq}) =
+gateKindToOpenQasmGateCall CTDG [c, t] =
   MkOpenQasmGateCall [] "ctdg" (Just ctdgGateDefinition) 1 [] [c, t] Nothing
 
-unitaryToOpenQasmGateCall (CSX c t {neq}) =
+gateKindToOpenQasmGateCall CSX [c, t] =
   MkOpenQasmGateCall [] "csx" (Just csxGateDefinition) 1 [] [c, t] Nothing
 
-unitaryToOpenQasmGateCall (CSXDG c t {neq}) =
+gateKindToOpenQasmGateCall CSXDG [c, t] =
   MkOpenQasmGateCall [] "csxdg" (Just csxdgGateDefinition) 1 [] [c, t] Nothing
 
 -- Controlled parametric rotations / U-family
 
--- TODO: AngleExpr (see "TODO: writing AngleExpr angles" above)
--- unitaryToOpenQasmGateCall (CRX th c t {neq}) =
---   MkOpenQasmGateCall [] "crx" Nothing 1 [FourPiPeriodic th] [c, t] Nothing
-unitaryToOpenQasmGateCall (CRX th c t {neq}) =
-  MkOpenQasmGateCall [] "TODO_AngleExpr_crx" Nothing 1 [] [c, t] Nothing
+gateKindToOpenQasmGateCall (CRX th) [c, t] =
+  case constantAngleOf th of
+    Just theta => MkOpenQasmGateCall [] "crx" Nothing 1 [FourPiPeriodic theta] [c, t] Nothing
+    -- TODO: angle variables (see "TODO: writing AngleExpr angles" above)
+    Nothing => MkOpenQasmGateCall [] "TODO_AngleExpr_crx" Nothing 1 [] [c, t] Nothing
 
--- TODO: AngleExpr (see "TODO: writing AngleExpr angles" above)
--- unitaryToOpenQasmGateCall (CRY th c t {neq}) =
---   MkOpenQasmGateCall [] "cry" Nothing 1 [FourPiPeriodic th] [c, t] Nothing
-unitaryToOpenQasmGateCall (CRY th c t {neq}) =
-  MkOpenQasmGateCall [] "TODO_AngleExpr_cry" Nothing 1 [] [c, t] Nothing
+gateKindToOpenQasmGateCall (CRY th) [c, t] =
+  case constantAngleOf th of
+    Just theta => MkOpenQasmGateCall [] "cry" Nothing 1 [FourPiPeriodic theta] [c, t] Nothing
+    -- TODO: angle variables (see "TODO: writing AngleExpr angles" above)
+    Nothing => MkOpenQasmGateCall [] "TODO_AngleExpr_cry" Nothing 1 [] [c, t] Nothing
 
--- TODO: AngleExpr (see "TODO: writing AngleExpr angles" above)
--- unitaryToOpenQasmGateCall (CRZ th c t {neq}) =
---   MkOpenQasmGateCall [] "crz" Nothing 1 [FourPiPeriodic th] [c, t] Nothing
-unitaryToOpenQasmGateCall (CRZ th c t {neq}) =
-  MkOpenQasmGateCall [] "TODO_AngleExpr_crz" Nothing 1 [] [c, t] Nothing
+gateKindToOpenQasmGateCall (CRZ th) [c, t] =
+  case constantAngleOf th of
+    Just theta => MkOpenQasmGateCall [] "crz" Nothing 1 [FourPiPeriodic theta] [c, t] Nothing
+    -- TODO: angle variables (see "TODO: writing AngleExpr angles" above)
+    Nothing => MkOpenQasmGateCall [] "TODO_AngleExpr_crz" Nothing 1 [] [c, t] Nothing
 
--- TODO: AngleExpr (see "TODO: writing AngleExpr angles" above)
--- unitaryToOpenQasmGateCall (CU1 la c t {neq}) =
---   MkOpenQasmGateCall [] "cu1" (Just cu1GateDefinition) 1 [TwoPiPeriodic la] [c, t] Nothing
-unitaryToOpenQasmGateCall (CU1 la c t {neq}) =
-  MkOpenQasmGateCall [] "TODO_AngleExpr_cu1" Nothing 1 [] [c, t] Nothing
+gateKindToOpenQasmGateCall (CU1 la) [c, t] =
+  case constantAngleOf la of
+    Just lambda =>
+      MkOpenQasmGateCall [] "cu1" (Just cu1GateDefinition) 1 [TwoPiPeriodic lambda] [c, t] Nothing
+    -- TODO: angle variables (see "TODO: writing AngleExpr angles" above)
+    Nothing => MkOpenQasmGateCall [] "TODO_AngleExpr_cu1" Nothing 1 [] [c, t] Nothing
 
--- TODO: AngleExpr (see "TODO: writing AngleExpr angles" above)
--- unitaryToOpenQasmGateCall (CU2 ph la c t {neq}) =
---   MkOpenQasmGateCall [] "cu2" (Just cu2GateDefinition) 1
---     [FourPiPeriodic ph, FourPiPeriodic la] [c, t] Nothing
-unitaryToOpenQasmGateCall (CU2 ph la c t {neq}) =
-  MkOpenQasmGateCall [] "TODO_AngleExpr_cu2" Nothing 1 [] [c, t] Nothing
+gateKindToOpenQasmGateCall (CU2 ph la) [c, t] =
+  case (constantAngleOf ph, constantAngleOf la) of
+    (Just phi, Just lambda) =>
+      MkOpenQasmGateCall [] "cu2" (Just cu2GateDefinition) 1
+        [FourPiPeriodic phi, FourPiPeriodic lambda] [c, t] Nothing
+    -- TODO: angle variables (see "TODO: writing AngleExpr angles" above)
+    _ => MkOpenQasmGateCall [] "TODO_AngleExpr_cu2" Nothing 1 [] [c, t] Nothing
 
--- TODO: AngleExpr (see "TODO: writing AngleExpr angles" above)
--- unitaryToOpenQasmGateCall (CU3 th ph la c t {neq}) =
---   MkOpenQasmGateCall [] "cu3" (Just cu3GateDefinition) 1
---     [FourPiPeriodic th, FourPiPeriodic ph, FourPiPeriodic la] [c, t] Nothing
-unitaryToOpenQasmGateCall (CU3 th ph la c t {neq}) =
-  MkOpenQasmGateCall [] "TODO_AngleExpr_cu3" Nothing 1 [] [c, t] Nothing
+gateKindToOpenQasmGateCall (CU3 th ph la) [c, t] =
+  case (constantAngleOf th, constantAngleOf ph, constantAngleOf la) of
+    (Just theta, Just phi, Just lambda) =>
+      MkOpenQasmGateCall [] "cu3" (Just cu3GateDefinition) 1
+        [FourPiPeriodic theta, FourPiPeriodic phi, FourPiPeriodic lambda] [c, t] Nothing
+    -- TODO: angle variables (see "TODO: writing AngleExpr angles" above)
+    _ => MkOpenQasmGateCall [] "TODO_AngleExpr_cu3" Nothing 1 [] [c, t] Nothing
 
--- TODO: AngleExpr (see "TODO: writing AngleExpr angles" above)
--- unitaryToOpenQasmGateCall (CU th ph la ga c t {neq}) =
---   MkOpenQasmGateCall [] "cu" Nothing 1
---     [FourPiPeriodic th, TwoPiPeriodic ph, TwoPiPeriodic la, TwoPiPeriodic ga] [c, t] Nothing
-unitaryToOpenQasmGateCall (CU th ph la ga c t {neq}) =
-  MkOpenQasmGateCall [] "TODO_AngleExpr_cu" Nothing 1 [] [c, t] Nothing
+gateKindToOpenQasmGateCall (CU th ph la ga) [c, t] =
+  case (constantAngleOf th, constantAngleOf ph, constantAngleOf la, constantAngleOf ga) of
+    (Just theta, Just phi, Just lambda, Just gamma) =>
+      MkOpenQasmGateCall [] "cu" Nothing 1
+        [FourPiPeriodic theta, TwoPiPeriodic phi, TwoPiPeriodic lambda, TwoPiPeriodic gamma] [c, t] Nothing
+    -- TODO: angle variables (see "TODO: writing AngleExpr angles" above)
+    _ => MkOpenQasmGateCall [] "TODO_AngleExpr_cu" Nothing 1 [] [c, t] Nothing
 
 -- Controlled phase gate
 
--- TODO: AngleExpr (see "TODO: writing AngleExpr angles" above)
--- unitaryToOpenQasmGateCall (CP la c t {neq}) =
---   MkOpenQasmGateCall [] "cp" Nothing 1 [TwoPiPeriodic la] [c, t] Nothing
-unitaryToOpenQasmGateCall (CP la c t {neq}) =
-  MkOpenQasmGateCall [] "TODO_AngleExpr_cp" Nothing 1 [] [c, t] Nothing
+gateKindToOpenQasmGateCall (CP la) [c, t] =
+  case constantAngleOf la of
+    Just lambda => MkOpenQasmGateCall [] "cp" Nothing 1 [TwoPiPeriodic lambda] [c, t] Nothing
+    -- TODO: angle variables (see "TODO: writing AngleExpr angles" above)
+    Nothing => MkOpenQasmGateCall [] "TODO_AngleExpr_cp" Nothing 1 [] [c, t] Nothing
 
 -- Two-qubit non-controlled interactions
 
-unitaryToOpenQasmGateCall (SWAP a b {neq}) =
+gateKindToOpenQasmGateCall SWAP [a, b] =
   MkOpenQasmGateCall [] "swap" Nothing 0 [] [a, b] Nothing
 
--- TODO: AngleExpr (see "TODO: writing AngleExpr angles" above)
--- unitaryToOpenQasmGateCall (RXX th a b {neq}) =
---   MkOpenQasmGateCall [] "rxx" (Just rxxGateDefinition) 0 [FourPiPeriodic th] [a, b] Nothing
-unitaryToOpenQasmGateCall (RXX th a b {neq}) =
-  MkOpenQasmGateCall [] "TODO_AngleExpr_rxx" Nothing 0 [] [a, b] Nothing
+gateKindToOpenQasmGateCall (RXX th) [a, b] =
+  case constantAngleOf th of
+    Just theta =>
+      MkOpenQasmGateCall [] "rxx" (Just rxxGateDefinition) 0 [FourPiPeriodic theta] [a, b] Nothing
+    -- TODO: angle variables (see "TODO: writing AngleExpr angles" above)
+    Nothing => MkOpenQasmGateCall [] "TODO_AngleExpr_rxx" Nothing 0 [] [a, b] Nothing
 
--- TODO: AngleExpr (see "TODO: writing AngleExpr angles" above)
--- unitaryToOpenQasmGateCall (RYY th a b {neq}) =
---   MkOpenQasmGateCall [] "ryy" (Just ryyGateDefinition) 0 [FourPiPeriodic th] [a, b] Nothing
-unitaryToOpenQasmGateCall (RYY th a b {neq}) =
-  MkOpenQasmGateCall [] "TODO_AngleExpr_ryy" Nothing 0 [] [a, b] Nothing
+gateKindToOpenQasmGateCall (RYY th) [a, b] =
+  case constantAngleOf th of
+    Just theta =>
+      MkOpenQasmGateCall [] "ryy" (Just ryyGateDefinition) 0 [FourPiPeriodic theta] [a, b] Nothing
+    -- TODO: angle variables (see "TODO: writing AngleExpr angles" above)
+    Nothing => MkOpenQasmGateCall [] "TODO_AngleExpr_ryy" Nothing 0 [] [a, b] Nothing
 
--- TODO: AngleExpr (see "TODO: writing AngleExpr angles" above)
--- unitaryToOpenQasmGateCall (RZZ th a b {neq}) =
---   MkOpenQasmGateCall [] "rzz" (Just rzzGateDefinition) 0 [FourPiPeriodic th] [a, b] Nothing
-unitaryToOpenQasmGateCall (RZZ th a b {neq}) =
-  MkOpenQasmGateCall [] "TODO_AngleExpr_rzz" Nothing 0 [] [a, b] Nothing
+gateKindToOpenQasmGateCall (RZZ th) [a, b] =
+  case constantAngleOf th of
+    Just theta =>
+      MkOpenQasmGateCall [] "rzz" (Just rzzGateDefinition) 0 [FourPiPeriodic theta] [a, b] Nothing
+    -- TODO: angle variables (see "TODO: writing AngleExpr angles" above)
+    Nothing => MkOpenQasmGateCall [] "TODO_AngleExpr_rzz" Nothing 0 [] [a, b] Nothing
 
--- TODO: AngleExpr (see "TODO: writing AngleExpr angles" above)
--- unitaryToOpenQasmGateCall (RZX th a b {neq}) =
---   MkOpenQasmGateCall [] "rzx" (Just rzxGateDefinition) 0 [FourPiPeriodic th] [a, b] Nothing
-unitaryToOpenQasmGateCall (RZX th a b {neq}) =
-  MkOpenQasmGateCall [] "TODO_AngleExpr_rzx" Nothing 0 [] [a, b] Nothing
+gateKindToOpenQasmGateCall (RZX th) [a, b] =
+  case constantAngleOf th of
+    Just theta =>
+      MkOpenQasmGateCall [] "rzx" (Just rzxGateDefinition) 0 [FourPiPeriodic theta] [a, b] Nothing
+    -- TODO: angle variables (see "TODO: writing AngleExpr angles" above)
+    Nothing => MkOpenQasmGateCall [] "TODO_AngleExpr_rzx" Nothing 0 [] [a, b] Nothing
 
 -- 3-qubit gates
 
-unitaryToOpenQasmGateCall (CCX c1 c2 t {d12} {d1t} {d2t}) =
+gateKindToOpenQasmGateCall CCX [c1, c2, t] =
   MkOpenQasmGateCall [] "ccx" Nothing 2 [] [c1, c2, t] Nothing
 
-unitaryToOpenQasmGateCall (CSWAP c a b {ab} {ca} {cb}) =
+gateKindToOpenQasmGateCall CSWAP [c, a, b] =
   MkOpenQasmGateCall [] "cswap" Nothing 1 [] [c, a, b] Nothing
 
 -- Calls of gate definitions
@@ -467,7 +572,7 @@ unitaryToOpenQasmGateCall (CSWAP c a b {ab} {ca} {cb}) =
 -- TODO: write the gate declaration of the definition, the call with its
 -- arguments (see "TODO: writing AngleExpr angles" above), and inv @ when the
 -- call is inverted.
-unitaryToOpenQasmGateCall (CallGate definition inverted arguments wires) =
+gateKindToOpenQasmGateCall (CallGate definition inverted arguments) wires =
   MkOpenQasmGateCall [] "TODO_CallGate" Nothing 0 [] (toList wires) Nothing
 
 -- Generic Controlled wrapper:
@@ -482,20 +587,26 @@ unitaryToOpenQasmGateCall (CallGate definition inverted arguments wires) =
 -- gate's, except for U2 and U3, which become the built-in U with their phase
 -- (see "U2 and U3 under a Controlled wrapper" above).
 
-unitaryToOpenQasmGateCall (Controlled {k} cs bs inner) =
-  { ctrls $= (toList bs ++), qubits $= (toList cs ++) } (controlledGateToOpenQasmGateCall inner)
+gateKindToOpenQasmGateCall (Controlled {k} bs inner) wires =
+  let (controlWires, innerWires) = splitAt k wires
+  in { ctrls $= (toList bs ++), qubits $= (toList controlWires ++) } (controlledGateToOpenQasmGateCall inner innerWires)
   where
-    controlledGateToOpenQasmGateCall : UnitaryGate ctx n -> OpenQasmGateCall n
-    -- TODO: AngleExpr (see "TODO: writing AngleExpr angles" above)
-    -- controlledGateToOpenQasmGateCall (U2 phi lambda q) =
-    --   u3AsBuiltInUWithPhase (halfPiAngleWithBitWidthOf phi) phi lambda q
-    -- controlledGateToOpenQasmGateCall (U3 theta phi lambda q) =
-    --   u3AsBuiltInUWithPhase theta phi lambda q
-    controlledGateToOpenQasmGateCall (U2 phi lambda q) =
-      MkOpenQasmGateCall [] "TODO_AngleExpr_U_for_u2" Nothing 0 [] [q] Nothing
-    controlledGateToOpenQasmGateCall (U3 theta phi lambda q) =
-      MkOpenQasmGateCall [] "TODO_AngleExpr_U_for_u3" Nothing 0 [] [q] Nothing
-    controlledGateToOpenQasmGateCall gate = unitaryToOpenQasmGateCall gate
+    controlledGateToOpenQasmGateCall : GateKind ctx innerArity -> Vect innerArity (Fin n) -> OpenQasmGateCall n
+    controlledGateToOpenQasmGateCall (U2 ph la) [q] =
+      case (constantAngleOf ph, constantAngleOf la) of
+        (Just phi, Just lambda) => u3AsBuiltInUWithPhase (halfPiAngleWithBitWidthOf phi) phi lambda q
+        -- TODO: angle variables (see "TODO: writing AngleExpr angles" above)
+        _ => MkOpenQasmGateCall [] "TODO_AngleExpr_U_for_u2" Nothing 0 [] [q] Nothing
+    controlledGateToOpenQasmGateCall (U3 th ph la) [q] =
+      case (constantAngleOf th, constantAngleOf ph, constantAngleOf la) of
+        (Just theta, Just phi, Just lambda) => u3AsBuiltInUWithPhase theta phi lambda q
+        -- TODO: angle variables (see "TODO: writing AngleExpr angles" above)
+        _ => MkOpenQasmGateCall [] "TODO_AngleExpr_U_for_u3" Nothing 0 [] [q] Nothing
+    controlledGateToOpenQasmGateCall gate gateWires = gateKindToOpenQasmGateCall gate gateWires
+
+public export
+unitaryToOpenQasmGateCall : UnitaryGate ctx n -> OpenQasmGateCall n
+unitaryToOpenQasmGateCall (ApplyGate kind wires) = gateKindToOpenQasmGateCall kind wires
 
 --------------------------------------------------------------------------------
 -- OpenQasmGateCall -> OpenQASM 3 statements

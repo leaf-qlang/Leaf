@@ -4,22 +4,23 @@ module DSL.Helper
 -- is run; a broken fixture stops the test package from compiling.
 
 import Data.Fin
+import Data.Vect
 import DSL.Circuit
 import DSL.Core
 import DSL.Gates
 
 %default total
 
--- Export fixture definitions so proof search can reduce their wire lists.
+-- Export fixture definitions so that type checking can reduce them.
 -- Keep them outside failing blocks so an invalid fixture cannot satisfy a
 -- rejection test intended to check an outer construction.
 public export
 singleWireGate : {0 ctx : ClassicalContext} -> UnitaryGate ctx 1
-singleWireGate = X 0
+singleWireGate = ApplyGate X [0]
 
 public export
 innerCnot : {0 ctx : ClassicalContext} -> UnitaryGate ctx 2
-innerCnot = CX 0 1
+innerCnot = ApplyGate CX [0, 1]
 
 public export
 oneWireCircuit : Circuit [] 1 1 UnitTy

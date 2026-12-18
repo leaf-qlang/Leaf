@@ -1,10 +1,10 @@
 module DSL.GatesCompileTimeTest
 
--- Compile-time checks for DSL.Gates. The types of the gate constructors reject
--- wires outside the register, repeated wires, controls that overlap the
--- controlled gate, control states that do not match the controls, and
--- nonunitary operations under quantum control. The function wiresUnitary
--- evaluates while this module type checks.
+-- Compile-time checks for DSL.Gates. ApplyGate rejects wires outside the
+-- register and repeated wires, which include controls that overlap the wires
+-- of the controlled gate. Controlled rejects control states that do not match
+-- the controls, and nonunitary operations under quantum control. The function
+-- wiresUnitary evaluates while this module type checks.
 --
 -- Each rejection sits in a failing block, which the compiler accepts only if
 -- the code inside fails to type check with the expected error. Each rejection
@@ -31,610 +31,558 @@ import DSL.Helper
 
 %default total
 
--- Explicit proofs isolate the invalid obligation in pairwise rejection tests.
--- Automatic construction uses the production hint in DSL.Control.
-zeroNotSuccessor : {n : Nat} -> {q : Fin n} -> Not (FZ = FS q)
-zeroNotSuccessor Refl impossible
-
-successorNotZero : {n : Nat} -> {q : Fin n} -> Not (FS q = FZ)
-successorNotZero Refl impossible
-
--- Fixtures are public export so that proof search can reduce their wire
--- lists. They stay outside failing blocks so that an invalid fixture cannot
--- satisfy a rejection test intended to check an outer construction.
+-- The angle fixture is public export so that type checking can reduce it. It
+-- stays outside failing blocks so that an invalid fixture cannot satisfy a
+-- rejection test intended to check an outer construction.
 public export
 testAngle : AngleExpr []
 testAngle = Const (angleFromFractionOfPi 32 1 7)
-
-public export
-innerControlledRotation : UnitaryGate [] 3
-innerControlledRotation = Controlled [1] [One] (RZ testAngle 2)
-
-public export
-innerSwap : UnitaryGate [] 2
-innerSwap = SWAP 0 1
-
-public export
-innerToffoli : UnitaryGate [] 3
-innerToffoli = CCX 0 1 2
-
-public export
-innerFredkin : UnitaryGate [] 3
-innerFredkin = CSWAP 0 1 2
 
 -- Wire bounds apply to gate operands and control wires.
 
 -- Rejects a gate on wire 0 of a register with no wires.
 failing "Can't find an implementation for So"
   unitaryGateInEmptyRegister : UnitaryGate [] 0
-  unitaryGateInEmptyRegister = X 0
+  unitaryGateInEmptyRegister = ApplyGate X [0]
 
 -- Accepts a gate on wire 0 once the register has one wire.
 unitaryGateInSingleWireRegister : UnitaryGate [] 1
-unitaryGateInSingleWireRegister = X 0
+unitaryGateInSingleWireRegister = ApplyGate X [0]
 
 -- Rejects a wire index equal to the register width (off-by-one bound).
 failing "Can't find an implementation for So"
   wireAtRegisterBound : UnitaryGate [] 2
-  wireAtRegisterBound = X 2
+  wireAtRegisterBound = ApplyGate X [2]
 
 -- Rejects a wire index strictly greater than the register width.
 failing "Can't find an implementation for So"
   wireBeyondRegisterBound : UnitaryGate [] 2
-  wireBeyondRegisterBound = X 3
+  wireBeyondRegisterBound = ApplyGate X [3]
 
 -- Accepts the same wire index once it is the last wire of a wider register.
 lastWireInRegister : UnitaryGate [] 3
-lastWireInRegister = X 2
+lastWireInRegister = ApplyGate X [2]
 
 -- Rejects a control wire outside the register even when the target is valid.
 failing "Can't find an implementation for So"
   controlWireOutOfBounds : UnitaryGate [] 2
-  controlWireOutOfBounds = Controlled [2] [One] (X 1)
+  controlWireOutOfBounds = ApplyGate (Controlled [One] X) [2, 1]
 
 -- Accepts a control on the last wire inside the register.
 controlOnLastWire : UnitaryGate [] 2
-controlOnLastWire = Controlled [1] [One] (X 0)
+controlOnLastWire = ApplyGate (Controlled [One] X) [1, 0]
 
 -- Every two-wire primitive requires distinct operands.
 
 -- Rejects CX with the same wire as control and target.
-failing "Can't find an implementation for Void"
+failing "Can't find an implementation for AllDistinct"
   cxWithRepeatedWire : UnitaryGate [] 1
-  cxWithRepeatedWire = CX 0 0
+  cxWithRepeatedWire = ApplyGate CX [0, 0]
 
 -- Accepts CX on two distinct wires.
 cxWithDistinctWires : UnitaryGate [] 2
-cxWithDistinctWires = CX 0 1
+cxWithDistinctWires = ApplyGate CX [0, 1]
 
 -- Rejects CY with the same wire as control and target.
-failing "Can't find an implementation for Void"
+failing "Can't find an implementation for AllDistinct"
   cyWithRepeatedWire : UnitaryGate [] 1
-  cyWithRepeatedWire = CY 0 0
+  cyWithRepeatedWire = ApplyGate CY [0, 0]
 
 -- Accepts CY on two distinct wires.
 cyWithDistinctWires : UnitaryGate [] 2
-cyWithDistinctWires = CY 0 1
+cyWithDistinctWires = ApplyGate CY [0, 1]
 
 -- Rejects CZ with the same wire as control and target.
-failing "Can't find an implementation for Void"
+failing "Can't find an implementation for AllDistinct"
   czWithRepeatedWire : UnitaryGate [] 1
-  czWithRepeatedWire = CZ 0 0
+  czWithRepeatedWire = ApplyGate CZ [0, 0]
 
 -- Accepts CZ on two distinct wires.
 czWithDistinctWires : UnitaryGate [] 2
-czWithDistinctWires = CZ 0 1
+czWithDistinctWires = ApplyGate CZ [0, 1]
 
 -- Rejects CH with the same wire as control and target.
-failing "Can't find an implementation for Void"
+failing "Can't find an implementation for AllDistinct"
   chWithRepeatedWire : UnitaryGate [] 1
-  chWithRepeatedWire = CH 0 0
+  chWithRepeatedWire = ApplyGate CH [0, 0]
 
 -- Accepts CH on two distinct wires.
 chWithDistinctWires : UnitaryGate [] 2
-chWithDistinctWires = CH 0 1
+chWithDistinctWires = ApplyGate CH [0, 1]
 
 -- Rejects CS with the same wire as control and target.
-failing "Can't find an implementation for Void"
+failing "Can't find an implementation for AllDistinct"
   csWithRepeatedWire : UnitaryGate [] 1
-  csWithRepeatedWire = CS 0 0
+  csWithRepeatedWire = ApplyGate CS [0, 0]
 
 -- Accepts CS on two distinct wires.
 csWithDistinctWires : UnitaryGate [] 2
-csWithDistinctWires = CS 0 1
+csWithDistinctWires = ApplyGate CS [0, 1]
 
 -- Rejects CSDG with the same wire as control and target.
-failing "Can't find an implementation for Void"
+failing "Can't find an implementation for AllDistinct"
   csdgWithRepeatedWire : UnitaryGate [] 1
-  csdgWithRepeatedWire = CSDG 0 0
+  csdgWithRepeatedWire = ApplyGate CSDG [0, 0]
 
 -- Accepts CSDG on two distinct wires.
 csdgWithDistinctWires : UnitaryGate [] 2
-csdgWithDistinctWires = CSDG 0 1
+csdgWithDistinctWires = ApplyGate CSDG [0, 1]
 
 -- Rejects CT with the same wire as control and target.
-failing "Can't find an implementation for Void"
+failing "Can't find an implementation for AllDistinct"
   ctWithRepeatedWire : UnitaryGate [] 1
-  ctWithRepeatedWire = CT 0 0
+  ctWithRepeatedWire = ApplyGate CT [0, 0]
 
 -- Accepts CT on two distinct wires.
 ctWithDistinctWires : UnitaryGate [] 2
-ctWithDistinctWires = CT 0 1
+ctWithDistinctWires = ApplyGate CT [0, 1]
 
 -- Rejects CTDG with the same wire as control and target.
-failing "Can't find an implementation for Void"
+failing "Can't find an implementation for AllDistinct"
   ctdgWithRepeatedWire : UnitaryGate [] 1
-  ctdgWithRepeatedWire = CTDG 0 0
+  ctdgWithRepeatedWire = ApplyGate CTDG [0, 0]
 
 -- Accepts CTDG on two distinct wires.
 ctdgWithDistinctWires : UnitaryGate [] 2
-ctdgWithDistinctWires = CTDG 0 1
+ctdgWithDistinctWires = ApplyGate CTDG [0, 1]
 
 -- Rejects CSX with the same wire as control and target.
-failing "Can't find an implementation for Void"
+failing "Can't find an implementation for AllDistinct"
   csxWithRepeatedWire : UnitaryGate [] 1
-  csxWithRepeatedWire = CSX 0 0
+  csxWithRepeatedWire = ApplyGate CSX [0, 0]
 
 -- Accepts CSX on two distinct wires.
 csxWithDistinctWires : UnitaryGate [] 2
-csxWithDistinctWires = CSX 0 1
+csxWithDistinctWires = ApplyGate CSX [0, 1]
 
 -- Rejects CSXDG with the same wire as control and target.
-failing "Can't find an implementation for Void"
+failing "Can't find an implementation for AllDistinct"
   csxdgWithRepeatedWire : UnitaryGate [] 1
-  csxdgWithRepeatedWire = CSXDG 0 0
+  csxdgWithRepeatedWire = ApplyGate CSXDG [0, 0]
 
 -- Accepts CSXDG on two distinct wires.
 csxdgWithDistinctWires : UnitaryGate [] 2
-csxdgWithDistinctWires = CSXDG 0 1
+csxdgWithDistinctWires = ApplyGate CSXDG [0, 1]
 
 -- Rejects CRX with the same wire as control and target.
-failing "Can't find an implementation for Void"
+failing "Can't find an implementation for AllDistinct"
   crxWithRepeatedWire : UnitaryGate [] 1
-  crxWithRepeatedWire = CRX testAngle 0 0
+  crxWithRepeatedWire = ApplyGate (CRX testAngle) [0, 0]
 
 -- Accepts CRX on two distinct wires.
 crxWithDistinctWires : UnitaryGate [] 2
-crxWithDistinctWires = CRX testAngle 0 1
+crxWithDistinctWires = ApplyGate (CRX testAngle) [0, 1]
 
 -- Rejects CRY with the same wire as control and target.
-failing "Can't find an implementation for Void"
+failing "Can't find an implementation for AllDistinct"
   cryWithRepeatedWire : UnitaryGate [] 1
-  cryWithRepeatedWire = CRY testAngle 0 0
+  cryWithRepeatedWire = ApplyGate (CRY testAngle) [0, 0]
 
 -- Accepts CRY on two distinct wires.
 cryWithDistinctWires : UnitaryGate [] 2
-cryWithDistinctWires = CRY testAngle 0 1
+cryWithDistinctWires = ApplyGate (CRY testAngle) [0, 1]
 
 -- Rejects CRZ with the same wire as control and target.
-failing "Can't find an implementation for Void"
+failing "Can't find an implementation for AllDistinct"
   crzWithRepeatedWire : UnitaryGate [] 1
-  crzWithRepeatedWire = CRZ testAngle 0 0
+  crzWithRepeatedWire = ApplyGate (CRZ testAngle) [0, 0]
 
 -- Accepts CRZ on two distinct wires.
 crzWithDistinctWires : UnitaryGate [] 2
-crzWithDistinctWires = CRZ testAngle 0 1
+crzWithDistinctWires = ApplyGate (CRZ testAngle) [0, 1]
 
 -- Rejects CU1 with the same wire as control and target.
-failing "Can't find an implementation for Void"
+failing "Can't find an implementation for AllDistinct"
   cu1WithRepeatedWire : UnitaryGate [] 1
-  cu1WithRepeatedWire = CU1 testAngle 0 0
+  cu1WithRepeatedWire = ApplyGate (CU1 testAngle) [0, 0]
 
 -- Accepts CU1 on two distinct wires.
 cu1WithDistinctWires : UnitaryGate [] 2
-cu1WithDistinctWires = CU1 testAngle 0 1
+cu1WithDistinctWires = ApplyGate (CU1 testAngle) [0, 1]
 
 -- Rejects CP with the same wire as control and target.
-failing "Can't find an implementation for Void"
+failing "Can't find an implementation for AllDistinct"
   cpWithRepeatedWire : UnitaryGate [] 1
-  cpWithRepeatedWire = CP testAngle 0 0
+  cpWithRepeatedWire = ApplyGate (CP testAngle) [0, 0]
 
 -- Accepts CP on two distinct wires.
 cpWithDistinctWires : UnitaryGate [] 2
-cpWithDistinctWires = CP testAngle 0 1
+cpWithDistinctWires = ApplyGate (CP testAngle) [0, 1]
 
 -- Rejects CU2 with the same wire as control and target.
-failing "Can't find an implementation for Void"
+failing "Can't find an implementation for AllDistinct"
   cu2WithRepeatedWire : UnitaryGate [] 1
-  cu2WithRepeatedWire = CU2 testAngle testAngle 0 0
+  cu2WithRepeatedWire = ApplyGate (CU2 testAngle testAngle) [0, 0]
 
 -- Accepts CU2 on two distinct wires.
 cu2WithDistinctWires : UnitaryGate [] 2
-cu2WithDistinctWires = CU2 testAngle testAngle 0 1
+cu2WithDistinctWires = ApplyGate (CU2 testAngle testAngle) [0, 1]
 
 -- Rejects CU3 with the same wire as control and target.
-failing "Can't find an implementation for Void"
+failing "Can't find an implementation for AllDistinct"
   cu3WithRepeatedWire : UnitaryGate [] 1
-  cu3WithRepeatedWire = CU3 testAngle testAngle testAngle 0 0
+  cu3WithRepeatedWire = ApplyGate (CU3 testAngle testAngle testAngle) [0, 0]
 
 -- Accepts CU3 on two distinct wires.
 cu3WithDistinctWires : UnitaryGate [] 2
-cu3WithDistinctWires = CU3 testAngle testAngle testAngle 0 1
+cu3WithDistinctWires = ApplyGate (CU3 testAngle testAngle testAngle) [0, 1]
 
 -- Rejects CU with the same wire as control and target.
-failing "Can't find an implementation for Void"
+failing "Can't find an implementation for AllDistinct"
   cuWithRepeatedWire : UnitaryGate [] 1
-  cuWithRepeatedWire = CU testAngle testAngle testAngle testAngle 0 0
+  cuWithRepeatedWire = ApplyGate (CU testAngle testAngle testAngle testAngle) [0, 0]
 
 -- Accepts CU on two distinct wires.
 cuWithDistinctWires : UnitaryGate [] 2
-cuWithDistinctWires = CU testAngle testAngle testAngle testAngle 0 1
+cuWithDistinctWires = ApplyGate (CU testAngle testAngle testAngle testAngle) [0, 1]
 
 -- Rejects SWAP of a wire with itself.
-failing "Can't find an implementation for Void"
+failing "Can't find an implementation for AllDistinct"
   swapWithRepeatedWire : UnitaryGate [] 1
-  swapWithRepeatedWire = SWAP 0 0
+  swapWithRepeatedWire = ApplyGate SWAP [0, 0]
 
 -- Accepts SWAP of two distinct wires.
 swapWithDistinctWires : UnitaryGate [] 2
-swapWithDistinctWires = SWAP 0 1
+swapWithDistinctWires = ApplyGate SWAP [0, 1]
 
 -- Rejects RXX acting twice on the same wire.
-failing "Can't find an implementation for Void"
+failing "Can't find an implementation for AllDistinct"
   rxxWithRepeatedWire : UnitaryGate [] 1
-  rxxWithRepeatedWire = RXX testAngle 0 0
+  rxxWithRepeatedWire = ApplyGate (RXX testAngle) [0, 0]
 
 -- Accepts RXX on two distinct wires.
 rxxWithDistinctWires : UnitaryGate [] 2
-rxxWithDistinctWires = RXX testAngle 0 1
+rxxWithDistinctWires = ApplyGate (RXX testAngle) [0, 1]
 
 -- Rejects RYY acting twice on the same wire.
-failing "Can't find an implementation for Void"
+failing "Can't find an implementation for AllDistinct"
   ryyWithRepeatedWire : UnitaryGate [] 1
-  ryyWithRepeatedWire = RYY testAngle 0 0
+  ryyWithRepeatedWire = ApplyGate (RYY testAngle) [0, 0]
 
 -- Accepts RYY on two distinct wires.
 ryyWithDistinctWires : UnitaryGate [] 2
-ryyWithDistinctWires = RYY testAngle 0 1
+ryyWithDistinctWires = ApplyGate (RYY testAngle) [0, 1]
 
 -- Rejects RZZ acting twice on the same wire.
-failing "Can't find an implementation for Void"
+failing "Can't find an implementation for AllDistinct"
   rzzWithRepeatedWire : UnitaryGate [] 1
-  rzzWithRepeatedWire = RZZ testAngle 0 0
+  rzzWithRepeatedWire = ApplyGate (RZZ testAngle) [0, 0]
 
 -- Accepts RZZ on two distinct wires.
 rzzWithDistinctWires : UnitaryGate [] 2
-rzzWithDistinctWires = RZZ testAngle 0 1
+rzzWithDistinctWires = ApplyGate (RZZ testAngle) [0, 1]
 
 -- Rejects RZX acting twice on the same wire.
-failing "Can't find an implementation for Void"
+failing "Can't find an implementation for AllDistinct"
   rzxWithRepeatedWire : UnitaryGate [] 1
-  rzxWithRepeatedWire = RZX testAngle 0 0
+  rzxWithRepeatedWire = ApplyGate (RZX testAngle) [0, 0]
 
 -- Accepts RZX on two distinct wires.
 rzxWithDistinctWires : UnitaryGate [] 2
-rzxWithDistinctWires = RZX testAngle 0 1
+rzxWithDistinctWires = ApplyGate (RZX testAngle) [0, 1]
 
--- Isolate each pairwise inequality of the three-wire primitives. The remaining
--- pairs have explicit proofs, leaving only one obligation for search.
+-- Every pair of operands of a three-wire primitive must differ.
 
 -- Rejects a Toffoli gate whose two controls are the same wire.
-failing "Can't find an implementation for Void"
+failing "Can't find an implementation for AllDistinct"
   toffoliWithRepeatedControls : UnitaryGate [] 2
-  toffoliWithRepeatedControls = CCX 0 0 1
-    {d1t = zeroNotSuccessor} {d2t = zeroNotSuccessor}
+  toffoliWithRepeatedControls = ApplyGate CCX [0, 0, 1]
 
--- Accepts a Toffoli gate whose controls differ, with only that inequality
--- left to proof search.
+-- Accepts a Toffoli gate whose controls differ.
 toffoliWithDistinctControls : UnitaryGate [] 3
-toffoliWithDistinctControls = CCX 1 2 0
-  {d1t = successorNotZero} {d2t = successorNotZero}
+toffoliWithDistinctControls = ApplyGate CCX [1, 2, 0]
 
 -- Rejects a Toffoli gate whose first control is also the target.
-failing "Can't find an implementation for Void"
+failing "Can't find an implementation for AllDistinct"
   toffoliFirstControlIsTarget : UnitaryGate [] 2
-  toffoliFirstControlIsTarget = CCX 0 1 0
-    {d12 = zeroNotSuccessor} {d2t = successorNotZero}
+  toffoliFirstControlIsTarget = ApplyGate CCX [0, 1, 0]
 
--- Accepts a Toffoli gate whose first control differs from the target, with
--- only that inequality left to proof search.
+-- Accepts a Toffoli gate whose first control differs from the target.
 toffoliFirstControlDiffersFromTarget : UnitaryGate [] 3
-toffoliFirstControlDiffersFromTarget = CCX 1 0 2
-  {d12 = successorNotZero} {d2t = zeroNotSuccessor}
+toffoliFirstControlDiffersFromTarget = ApplyGate CCX [1, 0, 2]
 
 -- Rejects a Toffoli gate whose second control is also the target.
-failing "Can't find an implementation for Void"
+failing "Can't find an implementation for AllDistinct"
   toffoliSecondControlIsTarget : UnitaryGate [] 2
-  toffoliSecondControlIsTarget = CCX 0 1 1
-    {d12 = zeroNotSuccessor} {d1t = zeroNotSuccessor}
+  toffoliSecondControlIsTarget = ApplyGate CCX [0, 1, 1]
 
--- Accepts a Toffoli gate whose second control differs from the target, with
--- only that inequality left to proof search.
+-- Accepts a Toffoli gate whose second control differs from the target.
 toffoliSecondControlDiffersFromTarget : UnitaryGate [] 3
-toffoliSecondControlDiffersFromTarget = CCX 0 1 2
-  {d12 = zeroNotSuccessor} {d1t = zeroNotSuccessor}
+toffoliSecondControlDiffersFromTarget = ApplyGate CCX [0, 1, 2]
 
 -- Rejects a Fredkin gate that swaps a wire with itself.
-failing "Can't find an implementation for Void"
+failing "Can't find an implementation for AllDistinct"
   fredkinWithRepeatedTargets : UnitaryGate [] 2
-  fredkinWithRepeatedTargets = CSWAP 0 1 1
-    {ca = zeroNotSuccessor} {cb = zeroNotSuccessor}
+  fredkinWithRepeatedTargets = ApplyGate CSWAP [0, 1, 1]
 
--- Accepts a Fredkin gate with distinct swap targets, with only that
--- inequality left to proof search.
+-- Accepts a Fredkin gate with distinct swap targets.
 fredkinWithDistinctTargets : UnitaryGate [] 3
-fredkinWithDistinctTargets = CSWAP 0 1 2
-  {ca = zeroNotSuccessor} {cb = zeroNotSuccessor}
+fredkinWithDistinctTargets = ApplyGate CSWAP [0, 1, 2]
 
 -- Rejects a Fredkin gate whose control is also its first swap target.
-failing "Can't find an implementation for Void"
+failing "Can't find an implementation for AllDistinct"
   fredkinControlIsFirstTarget : UnitaryGate [] 2
-  fredkinControlIsFirstTarget = CSWAP 0 0 1
-    {ab = zeroNotSuccessor} {cb = zeroNotSuccessor}
+  fredkinControlIsFirstTarget = ApplyGate CSWAP [0, 0, 1]
 
--- Accepts a Fredkin gate whose control differs from its first swap target,
--- with only that inequality left to proof search.
+-- Accepts a Fredkin gate whose control differs from its first swap target.
 fredkinControlDiffersFromFirstTarget : UnitaryGate [] 3
-fredkinControlDiffersFromFirstTarget = CSWAP 1 2 0
-  {ab = successorNotZero} {cb = successorNotZero}
+fredkinControlDiffersFromFirstTarget = ApplyGate CSWAP [1, 2, 0]
 
 -- Rejects a Fredkin gate whose control is also its second swap target.
-failing "Can't find an implementation for Void"
+failing "Can't find an implementation for AllDistinct"
   fredkinControlIsSecondTarget : UnitaryGate [] 2
-  fredkinControlIsSecondTarget = CSWAP 0 1 0
-    {ab = successorNotZero} {ca = zeroNotSuccessor}
+  fredkinControlIsSecondTarget = ApplyGate CSWAP [0, 1, 0]
 
--- Accepts a Fredkin gate whose control differs from its second swap target,
--- with only that inequality left to proof search.
+-- Accepts a Fredkin gate whose control differs from its second swap target.
 fredkinControlDiffersFromSecondTarget : UnitaryGate [] 3
-fredkinControlDiffersFromSecondTarget = CSWAP 1 0 2
-  {ab = zeroNotSuccessor} {ca = successorNotZero}
+fredkinControlDiffersFromSecondTarget = ApplyGate CSWAP [1, 0, 2]
 
 -- Generic controls must be unique and disjoint from every inner wire.
 
 -- Rejects a control placed on the wire of the gate it controls.
-failing "Can't find an implementation for All ("
+failing "Can't find an implementation for AllDistinct"
   controlOverlapsTarget : UnitaryGate [] 1
-  controlOverlapsTarget = Controlled [0] [One] (X 0)
+  controlOverlapsTarget = ApplyGate (Controlled [One] X) [0, 0]
 
 -- Accepts a control on a wire separate from the controlled gate.
 controlDisjointFromTarget : UnitaryGate [] 2
-controlDisjointFromTarget = Controlled [0] [One] (X 1)
+controlDisjointFromTarget = ApplyGate (Controlled [One] X) [0, 1]
 
 -- Rejects the same control wire listed twice in a row.
 failing "Can't find an implementation for AllDistinct"
   duplicateControls : UnitaryGate [] 2
-  duplicateControls = Controlled [0, 0] [One, Zero] (X 1)
+  duplicateControls = ApplyGate (Controlled [One, Zero] X) [0, 0, 1]
 
 -- Accepts two different control wires.
 distinctControls : UnitaryGate [] 3
-distinctControls = Controlled [0, 1] [One, Zero] (X 2)
+distinctControls = ApplyGate (Controlled [One, Zero] X) [0, 1, 2]
 
 -- Rejects a control wire repeated with another control in between.
 failing "Can't find an implementation for AllDistinct"
   nonAdjacentDuplicateControls : UnitaryGate [] 3
-  nonAdjacentDuplicateControls = Controlled [0, 1, 0] [One, Zero, Plus] (X 2)
+  nonAdjacentDuplicateControls = ApplyGate (Controlled [One, Zero, Plus] X) [0, 1, 0, 2]
 
 -- Accepts three different control wires.
 nonAdjacentDistinctControls : UnitaryGate [] 4
-nonAdjacentDistinctControls = Controlled [0, 1, 2] [One, Zero, Plus] (X 3)
+nonAdjacentDistinctControls = ApplyGate (Controlled [One, Zero, Plus] X) [0, 1, 2, 3]
 
 -- Rejects a later control, not just the first, that overlaps the target.
-failing "Can't find an implementation for All ("
+failing "Can't find an implementation for AllDistinct"
   secondControlOverlapsTarget : UnitaryGate [] 3
-  secondControlOverlapsTarget = Controlled [0, 2] [One, Zero] (X 2)
+  secondControlOverlapsTarget = ApplyGate (Controlled [One, Zero] X) [0, 2, 2]
 
 -- Accepts the same controls once the target uses a different wire.
 secondControlDisjointFromTarget : UnitaryGate [] 3
-secondControlDisjointFromTarget = Controlled [0, 2] [One, Zero] (X 1)
+secondControlDisjointFromTarget = ApplyGate (Controlled [One, Zero] X) [0, 2, 1]
 
 -- Rejects an outer control on the control wire of an inner CX.
-failing "Can't find an implementation for All ("
+failing "Can't find an implementation for AllDistinct"
   controlOverlapsPrimitiveControl : UnitaryGate [] 2
-  controlOverlapsPrimitiveControl = Controlled [0] [One] innerCnot
+  controlOverlapsPrimitiveControl = ApplyGate (Controlled [One] CX) [0, 0, 1]
 
 -- Rejects an outer control on the target wire of an inner CX.
-failing "Can't find an implementation for All ("
+failing "Can't find an implementation for AllDistinct"
   controlOverlapsPrimitiveTarget : UnitaryGate [] 2
-  controlOverlapsPrimitiveTarget = Controlled [1] [One] innerCnot
+  controlOverlapsPrimitiveTarget = ApplyGate (Controlled [One] CX) [1, 0, 1]
 
 -- Accepts an outer control on a wire unused by the inner CX.
 controlAfterPrimitiveWires : UnitaryGate [] 3
-controlAfterPrimitiveWires = Controlled [2] [One] (CX 0 1)
+controlAfterPrimitiveWires = ApplyGate (Controlled [One] CX) [2, 0, 1]
 
 -- Rejects a control on the first wire of an inner SWAP.
-failing "Can't find an implementation for All ("
+failing "Can't find an implementation for AllDistinct"
   controlOverlapsFirstSwapWire : UnitaryGate [] 2
-  controlOverlapsFirstSwapWire = Controlled [0] [One] innerSwap
+  controlOverlapsFirstSwapWire = ApplyGate (Controlled [One] SWAP) [0, 0, 1]
 
 -- Rejects a control on the second wire of an inner SWAP.
-failing "Can't find an implementation for All ("
+failing "Can't find an implementation for AllDistinct"
   controlOverlapsSecondSwapWire : UnitaryGate [] 2
-  controlOverlapsSecondSwapWire = Controlled [1] [One] innerSwap
+  controlOverlapsSecondSwapWire = ApplyGate (Controlled [One] SWAP) [1, 0, 1]
 
 -- Accepts a control on a wire unused by the inner SWAP.
 controlAfterSwapWires : UnitaryGate [] 3
-controlAfterSwapWires = Controlled [2] [One] (SWAP 0 1)
+controlAfterSwapWires = ApplyGate (Controlled [One] SWAP) [2, 0, 1]
 
 -- Rejects a control on the first control wire of an inner Toffoli.
-failing "Can't find an implementation for All ("
+failing "Can't find an implementation for AllDistinct"
   controlOverlapsFirstToffoliControl : UnitaryGate [] 3
-  controlOverlapsFirstToffoliControl = Controlled [0] [One] innerToffoli
+  controlOverlapsFirstToffoliControl = ApplyGate (Controlled [One] CCX) [0, 0, 1, 2]
 
 -- Rejects a control on the second control wire of an inner Toffoli.
-failing "Can't find an implementation for All ("
+failing "Can't find an implementation for AllDistinct"
   controlOverlapsSecondToffoliControl : UnitaryGate [] 3
-  controlOverlapsSecondToffoliControl = Controlled [1] [One] innerToffoli
+  controlOverlapsSecondToffoliControl = ApplyGate (Controlled [One] CCX) [1, 0, 1, 2]
 
 -- Rejects a control on the target wire of an inner Toffoli.
-failing "Can't find an implementation for All ("
+failing "Can't find an implementation for AllDistinct"
   controlOverlapsToffoliTarget : UnitaryGate [] 3
-  controlOverlapsToffoliTarget = Controlled [2] [One] innerToffoli
+  controlOverlapsToffoliTarget = ApplyGate (Controlled [One] CCX) [2, 0, 1, 2]
 
 -- Accepts a control on a wire unused by the inner Toffoli.
 controlAfterToffoliWires : UnitaryGate [] 4
-controlAfterToffoliWires = Controlled [3] [One] (CCX 0 1 2)
+controlAfterToffoliWires = ApplyGate (Controlled [One] CCX) [3, 0, 1, 2]
 
 -- Rejects a control on the control wire of an inner Fredkin.
-failing "Can't find an implementation for All ("
+failing "Can't find an implementation for AllDistinct"
   controlOverlapsFredkinControl : UnitaryGate [] 3
-  controlOverlapsFredkinControl = Controlled [0] [One] innerFredkin
+  controlOverlapsFredkinControl = ApplyGate (Controlled [One] CSWAP) [0, 0, 1, 2]
 
 -- Rejects a control on the first swap target of an inner Fredkin.
-failing "Can't find an implementation for All ("
+failing "Can't find an implementation for AllDistinct"
   controlOverlapsFirstFredkinTarget : UnitaryGate [] 3
-  controlOverlapsFirstFredkinTarget = Controlled [1] [One] innerFredkin
+  controlOverlapsFirstFredkinTarget = ApplyGate (Controlled [One] CSWAP) [1, 0, 1, 2]
 
 -- Rejects a control on the second swap target of an inner Fredkin.
-failing "Can't find an implementation for All ("
+failing "Can't find an implementation for AllDistinct"
   controlOverlapsSecondFredkinTarget : UnitaryGate [] 3
-  controlOverlapsSecondFredkinTarget = Controlled [2] [One] innerFredkin
+  controlOverlapsSecondFredkinTarget = ApplyGate (Controlled [One] CSWAP) [2, 0, 1, 2]
 
 -- Accepts a control on a wire unused by the inner Fredkin.
 controlAfterFredkinWires : UnitaryGate [] 4
-controlAfterFredkinWires = Controlled [3] [One] (CSWAP 0 1 2)
+controlAfterFredkinWires = ApplyGate (Controlled [One] CSWAP) [3, 0, 1, 2]
 
 -- Rejects an outer control on the control wire of a nested Controlled gate.
-failing "Can't find an implementation for All ("
+failing "Can't find an implementation for AllDistinct"
   controlOverlapsNestedControl : UnitaryGate [] 3
-  controlOverlapsNestedControl = Controlled [1] [Zero] innerControlledRotation
+  controlOverlapsNestedControl = ApplyGate (Controlled [Zero] (Controlled [One] (RZ testAngle))) [1, 1, 2]
 
 -- Rejects an outer control on the target wire of a nested Controlled gate.
-failing "Can't find an implementation for All ("
+failing "Can't find an implementation for AllDistinct"
   controlOverlapsNestedTarget : UnitaryGate [] 3
-  controlOverlapsNestedTarget = Controlled [2] [One] innerControlledRotation
+  controlOverlapsNestedTarget = ApplyGate (Controlled [One] (Controlled [One] (RZ testAngle))) [2, 1, 2]
 
 -- Accepts an outer control on a wire unused by the nested Controlled gate.
 nestedControlledRotation : UnitaryGate [] 3
-nestedControlledRotation = Controlled [0] [Zero] innerControlledRotation
+nestedControlledRotation = ApplyGate (Controlled [Zero] (Controlled [One] (RZ testAngle))) [0, 1, 2]
 
--- Control states and controls have the same length; all gates use the same
--- register width, and only unitary gates can be placed under quantum control.
+-- Control states and controls have the same length, and only unitary gates
+-- can be placed under quantum control.
 -- Nonunitary gates have no accepted counterpart under quantum control.
 
 -- Rejects fewer control states than control wires.
 failing "Mismatch between"
   controlsWithTooFewStates : UnitaryGate [] 3
-  controlsWithTooFewStates = Controlled {k = 2} [0, 1] [One] (X 2)
+  controlsWithTooFewStates = ApplyGate (Controlled {k = 2} [One] X) [0, 1, 2]
 
 -- Rejects more control states than control wires.
 failing "Mismatch between"
   controlsWithTooManyStates : UnitaryGate [] 3
-  controlsWithTooManyStates = Controlled {k = 2} [0, 1] [One, Zero, Plus] (X 2)
+  controlsWithTooManyStates = ApplyGate (Controlled {k = 2} [One, Zero, Plus] X) [0, 1, 2]
 
 -- Accepts one control state per control wire, using non-computational bases.
 mixedBasisControls : UnitaryGate [] 3
-mixedBasisControls = Controlled [0, 1] [Plus, MinusI] (X 2)
+mixedBasisControls = ApplyGate (Controlled [Plus, MinusI] X) [0, 1, 2]
 
 -- Rejects a control state given without any control wire.
 failing "Mismatch between"
   emptyControlsWithState : UnitaryGate [] 1
-  emptyControlsWithState = Controlled {k = 0} [] [One] singleWireGate
+  emptyControlsWithState = ApplyGate (Controlled {k = 0} [One] X) [0]
 
 -- Rejects an empty control list, even with an empty state list: a gate
 -- without controls is written as the gate itself. Its counterpart with one
 -- control on two wires is controlOnLastWire.
 failing "Can't find an implementation for IsSucc"
   emptyControls : UnitaryGate [] 1
-  emptyControls = Controlled [] [] singleWireGate
-
--- Rejects an inner gate whose register width differs from the outer gate's.
-failing "Mismatch between"
-  controlledGateWithDifferentRegisterWidth : UnitaryGate [] 2
-  controlledGateWithDifferentRegisterWidth = Controlled [0] [One] (the (UnitaryGate [] 3) (X 1))
-
--- Accepts the same inner gate when both register widths agree.
-controlledGateWithSameRegisterWidth : UnitaryGate [] 3
-controlledGateWithSameRegisterWidth = Controlled [0] [One] (the (UnitaryGate [] 3) (X 1))
+  emptyControls = ApplyGate (Controlled [] X) [0]
 
 -- Rejects a measurement under quantum control.
 failing "Mismatch between"
   controlledMeasurement : UnitaryGate [] 2
-  controlledMeasurement = Controlled [0] [One] (Measure 1)
+  controlledMeasurement = ApplyGate (Controlled [One] (Measure 1)) [0]
 
 -- Rejects a reset under quantum control.
 failing "Mismatch between"
   controlledReset : UnitaryGate [] 2
-  controlledReset = Controlled [0] [One] (Reset [1])
+  controlledReset = ApplyGate (Controlled [One] (Reset [1])) [0]
 
 -- Rejects a discard under quantum control.
 failing "Mismatch between"
   controlledDiscard : UnitaryGate [] 2
-  controlledDiscard = Controlled [0] [One] (Discard [1])
+  controlledDiscard = ApplyGate (Controlled [One] (Discard [1])) [0]
 
--- wiresUnitary computes the wire list checked by the Controlled constructor.
+-- wiresUnitary gives the wires a gate acts on, the wires ApplyGate checks.
 
 -- A single-wire gate uses exactly its operand, for any wire.
-wiresOfSingleWireGate : {0 ctx : ClassicalContext} -> {n : Nat} -> (q : Fin n) -> wiresUnitary (H {ctx} q) = (1 ** [q])
+wiresOfSingleWireGate : {0 ctx : ClassicalContext} -> {n : Nat} -> (q : Fin n) -> wiresUnitary (ApplyGate {ctx} H [q]) = (1 ** [q])
 wiresOfSingleWireGate q = Refl
 
 -- A two-wire gate lists its control before its target, for any wires.
 wiresOfTwoWireGateListControlFirst : {0 ctx : ClassicalContext} -> {n : Nat} -> (c, t : Fin n) ->
-  {auto 0 neq : Not (c = t)} -> wiresUnitary (CX {ctx} c t) = (2 ** [c, t])
+  {auto 0 neq : Not (c = t)} -> wiresUnitary (ApplyGate {ctx} CX [c, t]) = (2 ** [c, t])
 wiresOfTwoWireGateListControlFirst c t = Refl
 
 -- Rejects an equation listing the target of a two-wire gate before its control.
 failing "Mismatch between"
   wiresOfTwoWireGateListTargetFirst :
-    wiresUnitary (CX {ctx = []} {n = 2} 0 1) = (2 ** [1, 0])
+    wiresUnitary (ApplyGate {ctx = []} {n = 2} CX [0, 1]) = (2 ** [1, 0])
   wiresOfTwoWireGateListTargetFirst = Refl
 
 -- SWAP keeps its operands in the order they were given.
 wiresOfSwapKeepOperandOrder : {0 ctx : ClassicalContext} -> {n : Nat} -> (a, b : Fin n) ->
-  {auto 0 neq : Not (a = b)} -> wiresUnitary (SWAP {ctx} a b) = (2 ** [a, b])
+  {auto 0 neq : Not (a = b)} -> wiresUnitary (ApplyGate {ctx} SWAP [a, b]) = (2 ** [a, b])
 wiresOfSwapKeepOperandOrder a b = Refl
 
 -- A Toffoli gate lists both controls and then its target.
 wiresOfToffoliListControlsThenTarget : {0 ctx : ClassicalContext} -> {n : Nat} -> (c1, c2, t : Fin n) ->
   {auto 0 d12 : Not (c1 = c2)} -> {auto 0 d1t : Not (c1 = t)} ->
-  {auto 0 d2t : Not (c2 = t)} -> wiresUnitary (CCX {ctx} c1 c2 t) = (3 ** [c1, c2, t])
+  {auto 0 d2t : Not (c2 = t)} -> wiresUnitary (ApplyGate {ctx} CCX [c1, c2, t]) = (3 ** [c1, c2, t])
 wiresOfToffoliListControlsThenTarget c1 c2 t = Refl
 
 -- A Fredkin gate lists its control and then both swap targets.
 wiresOfFredkinListControlThenTargets : {0 ctx : ClassicalContext} -> {n : Nat} -> (c, a, b : Fin n) ->
   {auto 0 ab : Not (a = b)} -> {auto 0 ca : Not (c = a)} ->
-  {auto 0 cb : Not (c = b)} -> wiresUnitary (CSWAP {ctx} c a b) = (3 ** [c, a, b])
+  {auto 0 cb : Not (c = b)} -> wiresUnitary (ApplyGate {ctx} CSWAP [c, a, b]) = (3 ** [c, a, b])
 wiresOfFredkinListControlThenTargets c a b = Refl
 
 -- A global phase uses no wire, for any angle and register width.
-wiresOfGlobalPhaseIsEmpty : {0 ctx : ClassicalContext} -> {n : Nat} -> (theta : AngleExpr ctx) -> wiresUnitary (GPHASE {n} theta) = (0 ** [])
+wiresOfGlobalPhaseIsEmpty : {0 ctx : ClassicalContext} -> {n : Nat} -> (theta : AngleExpr ctx) -> wiresUnitary (ApplyGate {n} (GPHASE theta) []) = (0 ** [])
 wiresOfGlobalPhaseIsEmpty theta = Refl
 
 -- A phase gate uses only its target wire, although it is a controlled global phase.
-wiresOfPhaseGateIsItsWire : {0 ctx : ClassicalContext} -> {n : Nat} -> (lambda : AngleExpr ctx) -> (q : Fin n) -> wiresUnitary (P lambda q) = (1 ** [q])
+wiresOfPhaseGateIsItsWire : {0 ctx : ClassicalContext} -> {n : Nat} -> (lambda : AngleExpr ctx) -> (q : Fin n) -> wiresUnitary (ApplyGate (P lambda) [q]) = (1 ** [q])
 wiresOfPhaseGateIsItsWire lambda q = Refl
 
 -- Accepts a global phase in a register with no wires.
 globalPhaseInEmptyRegister : UnitaryGate [] 0
-globalPhaseInEmptyRegister = GPHASE testAngle
+globalPhaseInEmptyRegister = ApplyGate (GPHASE testAngle) []
 
 -- A controlled global phase uses exactly its control wires, since the inner
 -- gate has none, so any distinct controls are accepted.
 wiresOfControlledGlobalPhaseAreItsControls :
-  wiresUnitary (the (UnitaryGate [] 2) (Controlled [1, 0] [One, Zero] (GPHASE DSL.GatesCompileTimeTest.testAngle)))
+  wiresUnitary (the (UnitaryGate [] 2) (ApplyGate (Controlled [One, Zero] (GPHASE DSL.GatesCompileTimeTest.testAngle)) [1, 0]))
     = (2 ** [1, 0])
 wiresOfControlledGlobalPhaseAreItsControls = Refl
 
 -- Rejects a repeated control wire on a global phase: the controls must still be distinct.
 failing "Can't find an implementation for AllDistinct"
   globalPhaseWithRepeatedControl : UnitaryGate [] 2
-  globalPhaseWithRepeatedControl = Controlled [0, 0] [One, One] (GPHASE testAngle)
+  globalPhaseWithRepeatedControl = ApplyGate (Controlled [One, One] (GPHASE testAngle)) [0, 0]
 
 -- Generic controls come first, in order, followed by the inner gate's wires.
 wiresOfControlledGateListControlsFirst :
-  wiresUnitary (the (UnitaryGate [] 3) (Controlled [0, 1] [One, Zero] (X 2)))
+  wiresUnitary (the (UnitaryGate [] 3) (ApplyGate (Controlled [One, Zero] X) [0, 1, 2]))
     = (3 ** [0, 1, 2])
 wiresOfControlledGateListControlsFirst = Refl
 
 -- Nested controls are flattened, outer controls first.
 wiresOfNestedControlledGateListOuterControlsFirst :
-  wiresUnitary (the (UnitaryGate [] 4) (Controlled [0] [Zero] (Controlled [1] [One] (CX 2 3))))
+  wiresUnitary (the (UnitaryGate [] 4) (ApplyGate (Controlled [Zero] (Controlled [One] CX)) [0, 1, 2, 3]))
     = (4 ** [0, 1, 2, 3])
 wiresOfNestedControlledGateListOuterControlsFirst = Refl
 
 -- Rejects an equation that omits the wires of a nested Controlled gate.
 failing "Mismatch between"
   wiresOfNestedControlledGateOmitInnerControls :
-    wiresUnitary (the (UnitaryGate [] 4) (Controlled [0] [Zero] (Controlled [1] [One] (CX 2 3))))
+    wiresUnitary (the (UnitaryGate [] 4) (ApplyGate (Controlled [Zero] (Controlled [One] CX)) [0, 1, 2, 3]))
       = (3 ** [0, 2, 3])
   wiresOfNestedControlledGateOmitInnerControls = Refl
 
 -- Rejects an outer control on the primitive CRX control or its target. The accepted
 -- counterpart is separateRotationControl below.
-failing "Can't find an implementation for All"
+failing "Can't find an implementation for AllDistinct"
   overlappingRotationControl : UnitaryGate [] 2
-  overlappingRotationControl = Controlled [0] [One] (CRX (Const (angleFromFractionOfPi 32 1 7)) 0 1)
+  overlappingRotationControl = ApplyGate (Controlled [One] (CRX (Const (angleFromFractionOfPi 32 1 7)))) [0, 0, 1]
 
 -- Accepts the same rotation controlled from a third wire.
 separateRotationControl : UnitaryGate [] 3
-separateRotationControl = Controlled [2] [One] (CRX (Const (angleFromFractionOfPi 32 1 7)) 0 1)
+separateRotationControl = ApplyGate (Controlled [One] (CRX (Const (angleFromFractionOfPi 32 1 7)))) [2, 0, 1]
