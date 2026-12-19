@@ -5,7 +5,8 @@ import Data.Vect
 import public Data.List.Quantifiers
 
 import public DSL.AngleExpression
-import public DSL.Wires
+-- Clients must be able to reduce wire deletion when checking subroutine bodies.
+import public DSL.WireDeletion
 import DSL.Core
 import DSL.Gates
 
@@ -21,11 +22,19 @@ ClassicalArgument ctx t                  = Elem t ctx
 public export
 data Circuit : (ctx : ClassicalContext) -> (n, m : Nat) -> (t : ClassicalType) -> Type
 
+||| Each output slot must hold the wire that occupied that slot on entry.
+||| Gates, resets and measurements may change the state of those wires.
+public export
+data PreservesWireIdentity : Circuit ctx k k t -> Type
+
+||| A subroutine may allocate temporary wires, provided it discards all of
+||| them and keeps every input wire in its original position on return.
 public export
 record SubroutineDefinition (params : ClassicalContext) (k : Nat) (t : ClassicalType) where
   constructor MkSubroutineDefinition
   name : String
   body : Circuit params k k t
+  {auto 0 preservesWires : PreservesWireIdentity body}
 
 -- Quantum circuits with n inputs and m outputs
 data Circuit where
@@ -116,6 +125,7 @@ data Circuit where
                Vect k (Elem BitTy ctx) ->
                Circuit ctx n n (BitsTy k)
 
+  -- The definition guarantees that every operand retains its caller slot.
   CallSubroutine : {0 ctx : ClassicalContext} ->
                    {0 n : Nat} ->
                    {k : Nat} ->
@@ -126,6 +136,33 @@ data Circuit where
                    (wires : Vect k (Fin n)) ->
                    {auto 0 distinct : AllDistinct wires} ->
                    Circuit ctx n n t
+
+||| Track input labels through the circuit. Fresh wires have no input label.
+||| A nested call already carries its own wire preservation guarantee.
+public export
+0 wireLayoutAfter : Circuit ctx n m t -> Vect n (Maybe label) -> Vect m (Maybe label)
+wireLayoutAfter EmptyCircuit layout = layout
+wireLayoutAfter (SingleGate _) layout = layout
+wireLayoutAfter (Sequence first second) layout = wireLayoutAfter second (wireLayoutAfter first layout)
+wireLayoutAfter (Parallel {n1} left right) layout =
+  let (leftInput, rightInput) = splitAt n1 layout
+  in wireLayoutAfter left leftInput ++ wireLayoutAfter right rightInput
+wireLayoutAfter (Allocate states) layout = layout ++ replicate (length states) Nothing
+wireLayoutAfter (Discard wires {distinct}) layout = deleteAtDistinctWires wires distinct layout
+wireLayoutAfter (Reset _) layout = layout
+wireLayoutAfter (Measure _) layout = layout
+wireLayoutAfter (MeasureMany _) layout = layout
+wireLayoutAfter (Bind first body) layout = wireLayoutAfter body (wireLayoutAfter first layout)
+wireLayoutAfter (Return _) layout = layout
+wireLayoutAfter (ReturnBits _) layout = layout
+wireLayoutAfter (CallSubroutine _ _ _) layout = layout
+
+-- Label each input with its original index. A missing or displaced input
+-- changes the output layout even when the circuit has equal widths.
+data PreservesWireIdentity where
+  KeepsInputWires : {0 body : Circuit ctx k k t} ->
+    (0 sameLayout : wireLayoutAfter body (map Just (allFins k)) = map Just (allFins k)) ->
+    PreservesWireIdentity body
 
 ||| An empty circuit between two widths proved equal.
 public export

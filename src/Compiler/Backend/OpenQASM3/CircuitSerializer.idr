@@ -216,6 +216,7 @@ serializeCircuit _ (ReturnBits bitVariables) wireQubits variables = do
 serializeCircuit {t} qubitRegisterName (CallSubroutine definition arguments wires) wireQubits _ = do
   let operands = toList (map (wireOperand qubitRegisterName wireQubits) wires)
   emitStatements ["TODO_CallSubroutine \{joinBy ", " operands};"]
+  -- The definition guarantees that every operand keeps its register qubit.
   pure (wireQubits, todoCallSubroutineResultFor t)
 
 -- The declaration of the output variable that returns a circuit's result. A

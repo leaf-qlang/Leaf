@@ -3,8 +3,8 @@ module DSL.CircuitCompileTimeTest
 -- Compile-time checks for DSL.Circuit. The indices of the Circuit constructors
 -- reject wires outside the register, widths that do not fit together, and
 -- measurement results of the wrong type or out of scope, and subroutine
--- arguments of the wrong bit width. The function pow evaluates while this
--- module type checks.
+-- arguments of the wrong bit width. Subroutine bodies must preserve their
+-- input wires. The function pow evaluates while this module type checks.
 --
 -- Each rejection sits in a failing block, which the compiler accepts only if
 -- the code inside fails to type check with the expected error. Each rejection
@@ -317,6 +317,77 @@ failing "Mismatch between: BitTy and UnitTy"
 failing "Mismatch between: BitsTy"
   arrayMeasurementBesideBranchWithoutBind : Circuit [] 2 2 UnitTy
   arrayMeasurementBesideBranchWithoutBind = Parallel (MeasureMany {n = 1} [0]) (SingleGate (ApplyGate {n = 1} X [0]))
+
+-- Subroutine definitions preserve input wires in order. Ordinary circuits
+-- can still discard an input and allocate a replacement at the same width.
+
+replaceFirstWire : Circuit [] 2 2 UnitTy
+replaceFirstWire = Sequence (Discard [0]) (Allocate [Zero])
+
+replacingFirstWireShiftsSecondWire :
+  wireLayoutAfter CircuitCompileTimeTest.replaceFirstWire [Just 'a', Just 'b'] = [Just 'b', Nothing]
+replacingFirstWireShiftsSecondWire = Refl
+
+-- No explicit proof can certify the replacement either.
+0 replacingInputCannotPreserve : Not (PreservesWireIdentity CircuitCompileTimeTest.replaceFirstWire)
+replacingInputCannotPreserve (KeepsInputWires Refl) impossible
+
+failing "Can't find an implementation for PreservesWireIdentity"
+  subroutineReplacingInput : SubroutineDefinition [] 2 UnitTy
+  subroutineReplacingInput = MkSubroutineDefinition "replace_input" replaceFirstWire
+
+-- SWAP exchanges states and Reset changes a state. Both keep the input wires.
+subroutineSwappingAndResetting : SubroutineDefinition [] 2 UnitTy
+subroutineSwappingAndResetting =
+  MkSubroutineDefinition "swap_and_reset" (Sequence (SingleGate (ApplyGate SWAP [1, 0])) (Reset [0]))
+
+-- A subroutine with no inputs can allocate and release its entire register.
+subroutineWithOnlyTemporaryWires : SubroutineDefinition [] 0 UnitTy
+subroutineWithOnlyTemporaryWires =
+  MkSubroutineDefinition "only_temporary" (Sequence (Allocate [Zero, One]) (Discard [1, 0]))
+
+-- The left branch inserts a temporary wire between the two inputs. The
+-- original right input now occupies slot 2, so only slot 1 may be discarded.
+allocateBetweenInputs : Circuit [] 2 3 UnitTy
+allocateBetweenInputs = Parallel (Allocate {n = 1} [Plus]) (EmptyCircuit {n = 1})
+
+failing "Can't find an implementation for PreservesWireIdentity"
+  subroutineDiscardingRightInput : SubroutineDefinition [] 2 UnitTy
+  subroutineDiscardingRightInput =
+    MkSubroutineDefinition "discard_right" (Sequence allocateBetweenInputs (Discard [2]))
+
+subroutineDiscardingTemporaryWire : SubroutineDefinition [] 2 UnitTy
+subroutineDiscardingTemporaryWire =
+  MkSubroutineDefinition "discard_temporary" (Sequence allocateBetweenInputs (Discard [1]))
+
+-- Bind carries the layout produced by its first circuit into the continuation.
+-- The measurement result remains in scope after discarding the temporary wires.
+measureTemporaryWire : Circuit [] 1 3 BitTy
+measureTemporaryWire = Sequence (Allocate [Zero, One]) (Measure 1)
+
+failing "Can't find an implementation for PreservesWireIdentity"
+  subroutineKeepingMeasuredWireInPlaceOfInput : SubroutineDefinition [] 1 BitTy
+  subroutineKeepingMeasuredWireInPlaceOfInput =
+    MkSubroutineDefinition "keep_measured" (Bind measureTemporaryWire (Sequence (Discard [2, 0]) (Return Here)))
+
+subroutineReturningMeasurement : SubroutineDefinition [] 1 BitTy
+subroutineReturningMeasurement =
+  MkSubroutineDefinition "return_measurement" (Bind measureTemporaryWire (Sequence (Discard [2, 1]) (Return Here)))
+
+-- A nested call on nonconsecutive wires in reverse order preserves the
+-- caller's layout even when the inner body is unknown.
+subroutineCallingAnother : SubroutineDefinition [] 2 BitTy -> SubroutineDefinition [] 3 BitTy
+subroutineCallingAnother inner =
+  MkSubroutineDefinition "outer" (CallSubroutine inner [] [2, 0])
+
+-- An abstract circuit needs evidence of preservation at the definition site.
+failing "Can't find an implementation for PreservesWireIdentity"
+  subroutineWithUnknownBody : Circuit ctx n n t -> SubroutineDefinition ctx n t
+  subroutineWithUnknownBody circuit = MkSubroutineDefinition "unknown" circuit
+
+subroutineWithVerifiedBody : (circuit : Circuit ctx n n t) ->
+  (0 preserves : PreservesWireIdentity circuit) -> SubroutineDefinition ctx n t
+subroutineWithVerifiedBody circuit preserves = MkSubroutineDefinition "verified" circuit
 
 -- An angle argument of a subroutine call has the bit width of its parameter.
 
