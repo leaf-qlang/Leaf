@@ -442,6 +442,8 @@ failing "Can't find an implementation for IsSucc"
 singleWireHelpersBuildTheirGate :
   the (List (Circuit [] 2 2 UnitTy)) [ the (Circuit [] 2 2 UnitTy) (DSL.CircuitBuilder.y 0)
   , the (Circuit [] 2 2 UnitTy) (DSL.CircuitBuilder.z 0)
+  , the (Circuit [] 2 2 UnitTy) (DSL.CircuitBuilder.s 0)
+  , the (Circuit [] 2 2 UnitTy) (DSL.CircuitBuilder.t 0)
   , the (Circuit [] 2 2 UnitTy) (DSL.CircuitBuilder.sdg 0)
   , the (Circuit [] 2 2 UnitTy) (DSL.CircuitBuilder.tdg 0)
   , the (Circuit [] 2 2 UnitTy) (DSL.CircuitBuilder.sx 0)
@@ -457,6 +459,8 @@ singleWireHelpersBuildTheirGate :
   ]
   = [ SingleGate (ApplyGate Y [0])
   , SingleGate (ApplyGate Z [0])
+  , SingleGate (ApplyGate S [0])
+  , SingleGate (ApplyGate T [0])
   , SingleGate (ApplyGate SDG [0])
   , SingleGate (ApplyGate TDG [0])
   , SingleGate (ApplyGate SX [0])
@@ -501,6 +505,22 @@ fixedControlledHelpersBuildTheirGate :
   , SingleGate (ApplyGate CSXDG [0, 1])
   ]
 fixedControlledHelpersBuildTheirGate = Refl
+
+-- Each helper preserves operand order. The general controlled gate places
+-- all control wires before its targets and keeps the control states in order.
+multiWireHelpersPreserveOperandOrder :
+  the (List (Circuit [] 3 3 UnitTy))
+    [ swap 2 0
+    , ccx 2 0 1
+    , cswap 2 0 1
+    , ctrl [2, 0] [One, Zero] X [1]
+    ]
+  = [ SingleGate (ApplyGate SWAP [2, 0])
+    , SingleGate (ApplyGate CCX [2, 0, 1])
+    , SingleGate (ApplyGate CSWAP [2, 0, 1])
+    , SingleGate (ApplyGate (Controlled [One, Zero] X) [2, 0, 1])
+    ]
+multiWireHelpersPreserveOperandOrder = Refl
 
 -- Parametric controlled helpers and two-wire rotations append the gate their name gives.
 parametricTwoWireHelpersBuildTheirGate :

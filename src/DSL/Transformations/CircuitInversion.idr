@@ -1,12 +1,12 @@
-module DSL.CircuitInversion
+module DSL.Transformations.CircuitInversion
 
 import Data.Maybe
 import Data.Nat
 import Data.Vect
+import DSL.Core
 -- Proof search needs the constructors of SupportsInverse, and reducing a
 -- gate inverse in a client module needs the definition of adjointUnitary.
-import public DSL.CircuitInverse
-import DSL.Core
+import public DSL.Properties.CircuitInverse
 
 %default total
 

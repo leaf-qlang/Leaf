@@ -1,4 +1,4 @@
-module DSL.CircuitInverseSupportCompileTimeTest
+module DSL.Proofs.CircuitInverseSupportCompileTimeTest
 
 -- Compile-time checks for the inversion predicates and proofs. These cover
 -- the domain of inv, the structure of its result and support for repetition.
@@ -6,11 +6,18 @@ module DSL.CircuitInverseSupportCompileTimeTest
 import Data.Fin
 import Data.Maybe
 import Data.Vect
+import DSL.CircuitBuilder
 import DSL.Core
+import DSL.Examples.Deutsch
 import DSL.Gates
 import DSL.Proofs.CircuitInverse
 
 %default total
+
+-- Proof search unfolds both the named oracles and their builder operations.
+0 deutschOraclesSupportInversion :
+  (SupportsInverse Deutsch.constantOracle, SupportsInverse Deutsch.balancedOracle)
+deutschOraclesSupportInversion = (%search, %search)
 
 -- A sequence of two unknown supported circuits succeeds, in the same domain as inv itself.
 0 supportedSequenceSucceeds : (first : Circuit ctx a b UnitTy) -> (second : Circuit ctx b c UnitTy) ->

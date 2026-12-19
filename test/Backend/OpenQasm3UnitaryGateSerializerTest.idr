@@ -7,12 +7,10 @@ import Data.String
 import Data.Vect
 import Backend.Helper
 import Compiler.Backend.OpenQASM3.UnitaryGateSerializer
-import DSL.Adjoint
-import DSL.Angle
-import DSL.Classical
-import DSL.Wires
+import DSL.AngleExpression
 import DSL.Core
 import DSL.Gates
+import DSL.Transformations.Adjoint
 
 %default total
 
@@ -323,8 +321,8 @@ negativeAngleTests = Test.do
       "rx(angle[32](pi/7)) q[1];"
 
   -- Negating -2π gives 2π, which reduces modulo 4π to -2π again.
-  -- DSL.AdjointCompileTimeTest checks the wrap-around while type checking; this
-  -- test checks it in compiled code.
+  -- DSL.Transformations.AdjointCompileTimeTest checks this while type checking.
+  -- This test checks the wrap-around in compiled code.
   test "the adjoint of RX(-2π) is RX(-2π) again, written as 0 with a global phase of π" $
     unitaryToOpenQasm3 "q" (adjointUnitary (ApplyGate {ctx = []} {n = 2} (RX (Const (angleFromFractionOfPi 32 (-2) 1))) [1])) `shouldBe`
       "rx(angle[32](0.0)) q[1];\ngphase(pi);"

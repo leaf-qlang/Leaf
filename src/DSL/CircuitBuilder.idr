@@ -2,9 +2,7 @@ module DSL.CircuitBuilder
 
 import Data.Fin
 import Data.Vect
-import public DSL.Classical
 import public DSL.Circuit
-import public DSL.Wires
 import DSL.Core
 import DSL.Gates
 

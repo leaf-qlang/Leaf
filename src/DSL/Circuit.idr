@@ -3,15 +3,20 @@ module DSL.Circuit
 import Data.Fin
 import Data.Vect
 import public Data.List.Quantifiers
-import public Data.List.Elem
 
-import public DSL.Angle
-import public DSL.Classical
+import public DSL.AngleExpression
 import public DSL.Wires
 import DSL.Core
 import DSL.Gates
 
 %default total
+
+||| A subroutine accepts expressions for angle parameters and variables
+||| for the remaining parameters.
+public export
+ClassicalArgument : ClassicalContext -> ClassicalType -> Type
+ClassicalArgument ctx (AngleTy bitWidth) = AngleExpr ctx bitWidth
+ClassicalArgument ctx t                  = Elem t ctx
 
 public export
 data Circuit : (ctx : ClassicalContext) -> (n, m : Nat) -> (t : ClassicalType) -> Type

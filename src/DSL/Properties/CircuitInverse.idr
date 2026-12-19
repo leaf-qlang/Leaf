@@ -1,12 +1,11 @@
-module DSL.CircuitInverse
+module DSL.Properties.CircuitInverse
 
-import Data.Fin
 import Data.Nat
 import Data.Vect
-import public DSL.Adjoint
 import public DSL.Circuit
 import DSL.Core
 import DSL.Gates
+import public DSL.Transformations.Adjoint
 
 %default total
 

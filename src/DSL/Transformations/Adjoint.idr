@@ -1,10 +1,6 @@
-module DSL.Adjoint
+module DSL.Transformations.Adjoint
 
-import Data.Fin
-import Data.Vect
-import DSL.Angle
-import DSL.Classical
-import DSL.Core
+import DSL.AngleExpression
 import DSL.Gates
 
 %default total

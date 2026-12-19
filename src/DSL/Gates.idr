@@ -2,7 +2,7 @@ module DSL.Gates
 
 import Data.Fin
 import Data.Vect
-import DSL.Classical
+import DSL.AngleExpression
 import DSL.Core
 import public DSL.Wires
 

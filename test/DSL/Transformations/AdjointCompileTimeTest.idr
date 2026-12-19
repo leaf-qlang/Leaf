@@ -1,7 +1,6 @@
-module DSL.AdjointCompileTimeTest
+module DSL.Transformations.AdjointCompileTimeTest
 
--- Compile-time checks for DSL.Adjoint: adjointUnitary maps every gate to its
--- inverse.
+-- Check that DSL.Transformations.Adjoint maps every gate to its inverse.
 --
 -- Each equation is proved by Refl, so it must hold by evaluation alone; a test
 -- also fails if a function it evaluates stops being public export. Selected
@@ -13,11 +12,10 @@ module DSL.AdjointCompileTimeTest
 
 import Data.Fin
 import Data.Vect
-import DSL.Adjoint
-import DSL.Angle
-import DSL.Classical
+import DSL.AngleExpression
 import DSL.Core
 import DSL.Gates
+import DSL.Transformations.Adjoint
 
 %default total
 

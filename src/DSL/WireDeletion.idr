@@ -2,9 +2,9 @@ module DSL.WireDeletion
 
 import Data.Fin
 import Data.Vect
-import DSL.Wires
+import public DSL.Wires
 -- Clients must be able to reduce the distinctness proof that deleteAtDistinctWires matches on.
-import public DSL.Proofs.Wires
+import public DSL.Proofs.WireDeletion
 
 %default total
 

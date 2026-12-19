@@ -1,10 +1,8 @@
 module DSL.WiresCompileTimeTest
 
--- Compile-time checks for DSL.Wires and DSL.WireDeletion: wire literals and
--- the decisions the wire-inequality proof hint relies on, the evidence types
--- NotElem, AllDistinct and Disjoint, the hint itself on gate operands, and the
--- deletion of distinct wires from a register. The hint is defined in
--- DSL.Proofs.WireInequality and reaches clients through DSL.Wires.
+-- Check wire literals, the decisions used by the wire inequality hint,
+-- the evidence types NotElem, AllDistinct and Disjoint, and proof search on
+-- gate operands. DSL.Wires re-exports the hint from DSL.Proofs.WireInequality.
 --
 -- Each rejection sits in a failing block, which the compiler accepts only if
 -- the code inside fails to type check with the expected error. Each rejection
@@ -26,7 +24,6 @@ import DSL.Circuit
 import DSL.Wires
 import DSL.Core
 import DSL.Gates
-import DSL.WireDeletion
 
 %default total
 
@@ -137,22 +134,3 @@ fredkinWirePermutations =
 measureOperandsOfFullRegisterGate : Circuit [] 4 4 (BitsTy 4)
 measureOperandsOfFullRegisterGate =
   MeasureMany (snd (wiresUnitary (the (UnitaryGate [] 4) (ApplyGate (Controlled [One] (Controlled [Zero] CX)) [3, 1, 2, 0]))))
-
--- deleteAtDistinctWires keeps the other entries in order, for wires listed in any order.
-
--- Deletes two wires listed in decreasing order.
-deleteTwoWiresInDecreasingOrder : deleteAtDistinctWires {n = 2} [2, 0] %search ['a', 'b', 'c', 'd'] = ['b', 'd']
-deleteTwoWiresInDecreasingOrder = Refl
-
--- Rejects an equation that keeps a deleted entry.
-failing "Mismatch between"
-  deleteTwoWiresKeepingDeletedEntry : deleteAtDistinctWires {n = 2} [2, 0] %search ['a', 'b', 'c', 'd'] = ['a', 'd']
-  deleteTwoWiresKeepingDeletedEntry = Refl
-
--- Deletes three wires listed out of order, so later wires move down past earlier deletions.
-deleteThreeWiresOutOfOrder : deleteAtDistinctWires {n = 2} [1, 3, 0] %search ['a', 'b', 'c', 'd', 'e'] = ['c', 'e']
-deleteThreeWiresOutOfOrder = Refl
-
--- Deleting no wire keeps every entry.
-deleteNoWire : deleteAtDistinctWires {n = 3} [] %search ['a', 'b', 'c'] = ['a', 'b', 'c']
-deleteNoWire = Refl

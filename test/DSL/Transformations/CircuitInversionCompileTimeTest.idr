@@ -1,14 +1,14 @@
-module DSL.CircuitInversionCompileTimeTest
+module DSL.Transformations.CircuitInversionCompileTimeTest
 
--- Check that both inversion operations reduce in a client of DSL.CircuitInversion.
--- Import neither DSL.Adjoint nor the proof modules here. The public API must
--- expose what Idris needs for reduction and automatic proof search.
+-- DSL.Transformations.CircuitInversion must expose everything needed for
+-- reduction and automatic proof search without separate imports of the
+-- adjoint or proof modules.
 
 import Data.Fin
 import Data.Vect
-import DSL.CircuitInversion
 import DSL.Core
 import DSL.Gates
+import DSL.Transformations.CircuitInversion
 
 %default total
 

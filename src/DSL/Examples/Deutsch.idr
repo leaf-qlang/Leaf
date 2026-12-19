@@ -7,6 +7,7 @@ import DSL.CircuitBuilder
 
 %default total
 
+-- Proof search for SupportsInverse unfolds each oracle to its circuit.
 public export
 constantOracle : Circuit [] 2 2 UnitTy
 constantOracle = emptyCircuit
@@ -16,7 +17,7 @@ balancedOracle : Circuit [] 2 2 UnitTy
 balancedOracle = do
   cx 0 1
 
-public export
+export
 deutsch : Circuit [] 2 2 UnitTy -> Circuit [] 0 2 BitTy
 deutsch oracle = do
   allocate [Zero, One]
@@ -28,11 +29,11 @@ deutsch oracle = do
   return outcome
 
 ||| The measurement of wire 0 is deterministically 0.
-public export
+export
 constantExample : Circuit [] 0 2 BitTy
 constantExample = deutsch constantOracle
 
 ||| The measurement of wire 0 is deterministically 1.
-public export
+export
 balancedExample : Circuit [] 0 2 BitTy
 balancedExample = deutsch balancedOracle

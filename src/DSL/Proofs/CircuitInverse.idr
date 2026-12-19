@@ -3,8 +3,8 @@ module DSL.Proofs.CircuitInverse
 import Data.Maybe
 import Data.Nat
 import Data.Vect
-import public DSL.CircuitInversion
 import DSL.Core
+import public DSL.Transformations.CircuitInversion
 
 %default total
 
