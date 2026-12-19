@@ -5,7 +5,6 @@ import Data.Vect
 import public Data.List.Quantifiers
 import public Data.List.Elem
 
-import public DSL.Adjoint
 import public DSL.Angle
 import public DSL.Classical
 import public DSL.Wires
@@ -127,47 +126,6 @@ data Circuit where
 public export
 emptyCircuitAtEqualWidths : (0 equalWidths : n = m) -> Circuit ctx n m UnitTy
 emptyCircuitAtEqualWidths Refl = EmptyCircuit
-
--- Construct an inverse for the circuit forms described by
--- DSL.CircuitInverse.SupportsInverse. Only unit-result circuits are eligible.
-public export
-inv : Circuit ctx n m UnitTy -> Maybe (Circuit ctx m n UnitTy)
-
-inv EmptyCircuit = Just EmptyCircuit
-
-inv (SingleGate gate) = Just (SingleGate (adjointUnitary gate))
-
-inv (Sequence c1 c2) = do
-  c1' <- inv c1
-  c2' <- inv c2
-  pure (Sequence c2' c1')
-
-inv (Parallel c1 c2) = do
-  c1' <- inv c1
-  c2' <- inv c2
-  pure (Parallel c1' c2')
-
--- An empty allocation adds no wire, so its inverse is the empty circuit.
-inv {n} (Allocate[]) = Just (emptyCircuitAtEqualWidths (plusZeroRightNeutral n))
-inv (Allocate(_ :: _)) = Nothing
-
--- An empty discard removes no wire, so its inverse is the empty circuit.
-inv (Discard []) = Just EmptyCircuit
-inv (Discard (_ :: _)) = Nothing
-
--- An empty reset acts on no wire, so its inverse is the empty circuit.
-inv (Reset []) = Just EmptyCircuit
-inv (Reset (_ :: _)) = Nothing
-
--- This procedure rejects every Bind, including a binding of a gate's unit result.
-inv (Bind _ _) = Nothing
-
--- Returning a variable has no quantum effect.
-inv (Return _) = Just EmptyCircuit
-
--- A subroutine body may measure or reset, and OpenQASM applies inv @ only to
--- gates, so this procedure rejects every subroutine call.
-inv (CallSubroutine _ _ _) = Nothing
 
 -- Repeated application of a circuit
 public export

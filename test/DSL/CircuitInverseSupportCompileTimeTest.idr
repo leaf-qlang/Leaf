@@ -1,16 +1,11 @@
 module DSL.CircuitInverseSupportCompileTimeTest
 
--- Compile-time checks for DSL.CircuitInverse and DSL.CircuitInversion:
--- SupportsInverse lists the circuit forms that inv accepts, invertWithSupport
--- needs evidence for them while the module type checks, and repetition inherits
--- the support of its body. A broken check stops the test package from
--- compiling; nothing runs at test time.
+-- Compile-time checks for the inversion predicates and proofs. These cover
+-- the domain of inv, the structure of its result and support for repetition.
 
 import Data.Fin
 import Data.Maybe
 import Data.Vect
-import DSL.CircuitInverse
-import DSL.CircuitInversion
 import DSL.Core
 import DSL.Gates
 import DSL.Proofs.CircuitInverse
@@ -63,56 +58,6 @@ supportedBodySupportsPositivePower count body = powerSupportsInverse (S count)
 zeroAndOneReset :
   (inv (pow 0 (Reset {ctx = []} {n = 1} [0])) = Just EmptyCircuit, inv (pow 1 (Reset {ctx = []} {n = 1} [0])) = Nothing)
 zeroAndOneReset = (Refl, Refl)
-
--- invertWithSupport checks support for inversion while this module type checks.
-
--- Accepts a gate sequence. Its inverse reverses the order and takes each gate's adjoint.
-invertedGateSequence :
-  invertWithSupport (Sequence {ctx = []} (SingleGate (ApplyGate {n = 1} S [0])) (SingleGate (ApplyGate T [0])))
-    = Sequence (SingleGate (ApplyGate TDG [0])) (SingleGate (ApplyGate SDG [0]))
-invertedGateSequence = Refl
-
--- Accepts an empty allocation beside a return of an in-scope unit. Both invert to the empty circuit.
-invertedEmptyAllocationBesideUnitReturn :
-  invertWithSupport (Parallel {ctx = [UnitTy]} (Allocate {n = 1} []) (Return {n = 1} Here))
-    = Parallel {n1 = 1} {m1 = 1} EmptyCircuit EmptyCircuit
-invertedEmptyAllocationBesideUnitReturn = Refl
-
--- Accepts inverting an empty discard, which inverts to the empty circuit.
-invertedEmptyDiscard : invertWithSupport (Discard {ctx = []} {n = 2} []) = EmptyCircuit
-invertedEmptyDiscard = Refl
-
--- Accepts inverting an empty reset, which inverts to the empty circuit.
-invertedEmptyReset : invertWithSupport (Reset {ctx = []} {n = 2} []) = EmptyCircuit
-invertedEmptyReset = Refl
-
--- Rejects inverting a circuit that resets a wire.
-failing "Can't find an implementation for SupportsInverse"
-  invertedReset : Circuit [] 1 1 UnitTy
-  invertedReset = invertWithSupport (Sequence (SingleGate (ApplyGate H [0])) (Reset [0]))
-
--- Rejects inverting a circuit that measures a wire and binds the outcome.
-failing "Can't find an implementation for SupportsInverse"
-  invertedMeasurement : Circuit [] 1 1 UnitTy
-  invertedMeasurement = invertWithSupport (Bind (Measure 0) (SingleGate (ApplyGate X [0])))
-
--- Rejects inverting a circuit that allocates a wire, even when it discards a wire again.
-failing "Can't find an implementation for SupportsInverse"
-  invertedAllocationAndDiscard : Circuit [] 0 0 UnitTy
-  invertedAllocationAndDiscard = invertWithSupport (Sequence (Allocate [Zero]) (Discard [0]))
-
--- Accepts gates around a circuit passed in as a parameter, given evidence that
--- the parameter can be inverted. Proof search combines it with the gates.
-invertedAroundSupportedOracle : (oracle : Circuit [] 2 2 UnitTy) -> (0 oracleSupported : SupportsInverse oracle) ->
-  Circuit [] 2 2 UnitTy
-invertedAroundSupportedOracle oracle oracleSupported =
-  invertWithSupport (Sequence (SingleGate (ApplyGate H [0])) (Sequence oracle (SingleGate (ApplyGate H [0]))))
-
--- Rejects the same circuit without evidence that the parameter can be inverted.
-failing "Can't find an implementation for SupportsInverse"
-  invertedAroundUnknownOracle : (oracle : Circuit [] 2 2 UnitTy) -> Circuit [] 2 2 UnitTy
-  invertedAroundUnknownOracle oracle =
-    invertWithSupport (Sequence (SingleGate (ApplyGate H [0])) (Sequence oracle (SingleGate (ApplyGate H [0]))))
 
 -- Positive repetition requires a supported body. A positive power unfolds to a
 -- Sequence, whose only evidence of support carries the evidence for the body.

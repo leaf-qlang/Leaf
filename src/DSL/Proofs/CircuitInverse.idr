@@ -3,37 +3,16 @@ module DSL.Proofs.CircuitInverse
 import Data.Maybe
 import Data.Nat
 import Data.Vect
-import DSL.CircuitInverse
+import public DSL.CircuitInversion
 import DSL.Core
 
 %default total
-
--- Sequence and Parallel both combine two successful recursive inversions.
-0 combinedInversesExist : (combine : a -> b -> c) -> (first : Maybe a) -> (second : Maybe b) ->
-  IsJust first -> IsJust second -> IsJust (do x <- first; y <- second; pure (combine x y))
-combinedInversesExist combine (Just _) (Just _) ItIsJust ItIsJust = ItIsJust
 
 0 componentInversesExist : (combine : a -> b -> c) -> (first : Maybe a) -> (second : Maybe b) ->
   IsJust (do x <- first; y <- second; pure (combine x y)) -> (IsJust first, IsJust second)
 componentInversesExist combine Nothing _ ItIsJust impossible
 componentInversesExist combine (Just _) Nothing ItIsJust impossible
 componentInversesExist combine (Just _) (Just _) _ = (ItIsJust, ItIsJust)
-
-export
-0 supportedCircuitHasInverse : {circuit : Circuit ctx n m UnitTy} ->
-  SupportsInverse circuit -> IsJust (inv circuit)
-supportedCircuitHasInverse InvertEmptyCircuit = ItIsJust
-supportedCircuitHasInverse InvertSingleGate = ItIsJust
-supportedCircuitHasInverse (InvertSequence {first, second} firstSupported secondSupported) =
-  combinedInversesExist (flip Sequence) (inv first) (inv second)
-    (supportedCircuitHasInverse firstSupported) (supportedCircuitHasInverse secondSupported)
-supportedCircuitHasInverse (InvertParallel {left, right} leftSupported rightSupported) =
-  combinedInversesExist Parallel (inv left) (inv right)
-    (supportedCircuitHasInverse leftSupported) (supportedCircuitHasInverse rightSupported)
-supportedCircuitHasInverse InvertEmptyAllocation = ItIsJust
-supportedCircuitHasInverse InvertEmptyDiscard = ItIsJust
-supportedCircuitHasInverse InvertEmptyReset = ItIsJust
-supportedCircuitHasInverse InvertUnitReturn = ItIsJust
 
 export
 0 inverseSuccessImpliesSupport : (circuit : Circuit ctx n m UnitTy) ->

@@ -3,6 +3,7 @@ module DSL.CircuitInverse
 import Data.Fin
 import Data.Nat
 import Data.Vect
+import public DSL.Adjoint
 import public DSL.Circuit
 import DSL.Core
 import DSL.Gates
@@ -22,7 +23,7 @@ data SupportsInverse : Circuit ctx n m UnitTy -> Type where
   InvertEmptyReset : {0 distinct : AllDistinct []} -> SupportsInverse (Reset [] {distinct})
   InvertUnitReturn : SupportsInverse (Return variable)
 
-||| The structural result of inversion, including the two forms that normalize to the empty circuit.
+||| Relates a circuit to its inverse, including the cases that reduce to EmptyCircuit.
 public export
 data StructuralInverse : Circuit ctx n m UnitTy -> Circuit ctx m n UnitTy -> Type where
   EmptyIsItsInverse : StructuralInverse EmptyCircuit EmptyCircuit
