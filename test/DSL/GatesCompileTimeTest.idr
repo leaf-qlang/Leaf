@@ -3,7 +3,9 @@ module DSL.GatesCompileTimeTest
 -- Compile-time checks for DSL.Gates. ApplyGate rejects wires outside the
 -- register and repeated wires, which include controls that overlap the wires
 -- of the controlled gate. Controlled rejects control states that do not match
--- the controls, and nonunitary operations under quantum control. The function
+-- the controls, and nonunitary operations under quantum control. The angles of
+-- a gate may have different bit widths, but the operands of a sum, and a gate
+-- definition and the arguments of its call, share one. The function
 -- wiresUnitary evaluates while this module type checks.
 --
 -- Each rejection sits in a failing block, which the compiler accepts only if
@@ -35,7 +37,7 @@ import DSL.Helper
 -- stays outside failing blocks so that an invalid fixture cannot satisfy a
 -- rejection test intended to check an outer construction.
 public export
-testAngle : AngleExpr []
+testAngle : AngleExpr [] 32
 testAngle = Const (angleFromFractionOfPi 32 1 7)
 
 -- Wire bounds apply to gate operands and control wires.
@@ -535,11 +537,11 @@ wiresOfFredkinListControlThenTargets : {0 ctx : ClassicalContext} -> {n : Nat} -
 wiresOfFredkinListControlThenTargets c a b = Refl
 
 -- A global phase uses no wire, for any angle and register width.
-wiresOfGlobalPhaseIsEmpty : {0 ctx : ClassicalContext} -> {n : Nat} -> (theta : AngleExpr ctx) -> wiresUnitary (ApplyGate {n} (GPHASE theta) []) = (0 ** [])
+wiresOfGlobalPhaseIsEmpty : {0 ctx : ClassicalContext} -> {n : Nat} -> {0 thetaBitWidth : Nat} -> (theta : AngleExpr ctx thetaBitWidth) -> wiresUnitary (ApplyGate {n} (GPHASE theta) []) = (0 ** [])
 wiresOfGlobalPhaseIsEmpty theta = Refl
 
 -- A phase gate uses only its target wire, although it is a controlled global phase.
-wiresOfPhaseGateIsItsWire : {0 ctx : ClassicalContext} -> {n : Nat} -> (lambda : AngleExpr ctx) -> (q : Fin n) -> wiresUnitary (ApplyGate (P lambda) [q]) = (1 ** [q])
+wiresOfPhaseGateIsItsWire : {0 ctx : ClassicalContext} -> {n : Nat} -> {0 lambdaBitWidth : Nat} -> (lambda : AngleExpr ctx lambdaBitWidth) -> (q : Fin n) -> wiresUnitary (ApplyGate (P lambda) [q]) = (1 ** [q])
 wiresOfPhaseGateIsItsWire lambda q = Refl
 
 -- Accepts a global phase in a register with no wires.
@@ -586,3 +588,53 @@ failing "Can't find an implementation for AllDistinct"
 -- Accepts the same rotation controlled from a third wire.
 separateRotationControl : UnitaryGate [] 3
 separateRotationControl = ApplyGate (Controlled [One] (CRX (Const (angleFromFractionOfPi 32 1 7)))) [2, 0, 1]
+
+-- Bit widths of angles. Each angle of a gate has its own width, but the
+-- operands of a sum, and a gate definition and the arguments of its call,
+-- share one.
+
+-- Accepts a U3 whose angles have different bit widths.
+u3WithAnglesOfDifferentBitWidths : UnitaryGate [] 1
+u3WithAnglesOfDifferentBitWidths =
+  ApplyGate (U3 (Const (angleFromFractionOfPi 32 1 7)) (Const (angleFromFractionOfPi 64 1 7)) (Const (angleFromFractionOfPi 32 2 7))) [0]
+
+-- Rejects a sum of a 32-bit and a 64-bit angle. The accepted counterpart is
+-- sumOfAnglesOfOneBitWidth below.
+failing "Mismatch between"
+  sumOfAnglesOfDifferentBitWidths : UnitaryGate [] 1
+  sumOfAnglesOfDifferentBitWidths =
+    ApplyGate (RX (Add (Const (angleFromFractionOfPi 32 1 7)) (Const (angleFromFractionOfPi 64 1 7)))) [0]
+
+-- Accepts the same sum with both angles of 32 bits.
+sumOfAnglesOfOneBitWidth : UnitaryGate [] 1
+sumOfAnglesOfOneBitWidth =
+  ApplyGate (RX (Add (Const (angleFromFractionOfPi 32 1 7)) (Const (angleFromFractionOfPi 32 1 7)))) [0]
+
+-- Rejects a sum of a 32-bit angle variable and a 64-bit angle: a variable has
+-- the width of its context entry. The accepted counterpart is
+-- sumOfVariableAndAngleOfOneBitWidth below.
+failing "Mismatch between"
+  sumOfVariableAndAngleOfDifferentBitWidths : UnitaryGate [AngleTy 32] 1
+  sumOfVariableAndAngleOfDifferentBitWidths =
+    ApplyGate (RX (Add (Var Here) (Const (angleFromFractionOfPi 64 1 7)))) [0]
+
+-- Accepts the same sum with a 32-bit angle.
+sumOfVariableAndAngleOfOneBitWidth : UnitaryGate [AngleTy 32] 1
+sumOfVariableAndAngleOfOneBitWidth =
+  ApplyGate (RX (Add (Var Here) (Const (angleFromFractionOfPi 32 1 7)))) [0]
+
+-- A gate definition with one 32-bit angle parameter: an RX by that angle.
+rotationByParameterDefinition : GateDefinition 1 32 1
+rotationByParameterDefinition = MkGateDefinition "rotation_by_parameter" [ApplyGate (RX (Var Here)) [0]]
+
+-- Rejects a call that passes a 64-bit angle for the 32-bit parameter. The
+-- accepted counterpart is callWithArgumentOfParameterBitWidth below.
+failing "Mismatch between"
+  callWithArgumentOfOtherBitWidth : UnitaryGate [] 1
+  callWithArgumentOfOtherBitWidth =
+    ApplyGate (CallGate rotationByParameterDefinition False [Const (angleFromFractionOfPi 64 1 7)]) [0]
+
+-- Accepts the same call with a 32-bit angle.
+callWithArgumentOfParameterBitWidth : UnitaryGate [] 1
+callWithArgumentOfParameterBitWidth =
+  ApplyGate (CallGate rotationByParameterDefinition False [Const (angleFromFractionOfPi 32 1 7)]) [0]

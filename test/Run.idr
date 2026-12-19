@@ -11,9 +11,8 @@ import DSL.AngleCompileTimeTest
 import DSL.CircuitBuilderCompileTimeTest
 import DSL.CircuitCompileTimeTest
 import DSL.CircuitInverseSupportCompileTimeTest
-import DSL.ClassicalCompileTimeTest
-import DSL.ControlCompileTimeTest
 import DSL.GatesCompileTimeTest
+import DSL.WiresCompileTimeTest
 import Examples.CompileCodeExamples
 import Examples.CompileCodeExamplesTest
 import Desugarer.DesugaringTest

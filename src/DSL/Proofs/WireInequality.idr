@@ -13,7 +13,7 @@ import public Decidable.Equality
 -- Idris is still elaborating the gate's arguments.
 %hint
 public export
-wireIndicesAreDifferent : {left, right : Fin n} ->
+0 wireIndicesAreDifferent : {left, right : Fin n} ->
   {auto 0 different : So (isNo (decEq left right))} -> Not (left = right)
 wireIndicesAreDifferent {left} {right} {different} with (decEq left right)
   wireIndicesAreDifferent {different = Oh} | Yes _ impossible

@@ -332,7 +332,7 @@ contextPolymorphicCircuitAfterMeasurement = do
 -- Rejects a local closed block that uses the enclosing measurement's handle, even
 -- when its own measurement has the same result type and context depth. The accepted
 -- counterpart is outerMeasurementKeepsItsBinding below.
-failing "ContextExtension"
+failing "Can't find an implementation for Elem entry"
   capturedByIndependentMeasurement : (outerWire, innerWire : Fin n) -> Circuit [] n n BitTy
   capturedByIndependentMeasurement outerWire innerWire = do
     outer <- measure outerWire

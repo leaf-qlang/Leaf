@@ -4,7 +4,7 @@ import Data.Fin
 import Data.Vect
 import public DSL.Classical
 import public DSL.Circuit
-import public DSL.Control
+import public DSL.Wires
 import DSL.Core
 import DSL.Gates
 
@@ -20,31 +20,41 @@ import DSL.Gates
 -- the result of the block.
 
 public export
-(>>) : {0 ctx : ClassicalContext} -> {0 l, m, n : Nat} -> {0 resultType : ClassicalType} -> Circuit ctx l m UnitTy -> Circuit ctx m n resultType -> Circuit ctx l n resultType
+(>>) : {0 ctx : ClassicalContext} ->
+       {0 l, m, n : Nat} ->
+       {0 resultType : ClassicalType} ->
+       Circuit ctx l m UnitTy ->
+       Circuit ctx m n resultType ->
+       Circuit ctx l n resultType
 (>>) = Sequence
 
 -- A bound variable resolves to its position wherever it is used: there it
--- takes the context at the point of use and a proof, found automatically, that
--- this context extends the one in which the variable was bound.
+-- takes the context at the point of use, and proof search finds the position
+-- of the variable in that context.
 public export
-innermostVariableInExtendedContext : {0 boundType : ClassicalType} -> {0 ctx : ClassicalContext} -> {0 contextAtUse : ClassicalContext} -> {auto extension : ContextExtension (boundType :: ctx) contextAtUse} -> Elem boundType contextAtUse
-innermostVariableInExtendedContext = variableInExtendedContext extension Here
+variablePositionFoundByProofSearch : {0 boundType : ClassicalType} ->
+                                     {0 contextAtUse : ClassicalContext} ->
+                                     {auto position : Elem boundType contextAtUse} ->
+                                     Elem boundType contextAtUse
+variablePositionFoundByProofSearch = position
 
 -- The continuation works for a fresh, abstract context entry. Its handle is
 -- the only link between this entry and the result type. Independent bindings
 -- therefore have different entries even when both measurements produce bits.
+-- An entry occurs once in any context, so proof search finds the one position
+-- of the variable while Idris type checks.
 public export
 (>>=) : {0 ctx : ClassicalContext} -> {0 n, m, k : Nat} ->
         {boundType : ClassicalType} -> {0 resultType : ClassicalType} ->
         Circuit ctx n m boundType ->
         ({0 entry : ClassicalType} ->
           ({0 contextAtUse : ClassicalContext} ->
-           {auto extension : ContextExtension (entry :: ctx) contextAtUse} ->
+           {auto position : Elem entry contextAtUse} ->
            Elem boundType contextAtUse) ->
           Circuit (entry :: ctx) m k resultType) ->
         Circuit ctx n k resultType
 (>>=) circuit continuation =
-  Bind circuit (continuation {entry = boundType} (innermostVariableInExtendedContext {ctx = ctx}))
+  Bind circuit (continuation {entry = boundType} variablePositionFoundByProofSearch)
 
 --------------------------------------------------------------------------------
 -- Gates and measurement as circuits
@@ -100,40 +110,40 @@ sxdg : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) -> Circuit ctx n
 sxdg q = SingleGate (ApplyGate SXDG [q])
 
 public export
-rx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> (q : Fin n) -> Circuit ctx n n UnitTy
+rx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> {thetaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> (q : Fin n) -> Circuit ctx n n UnitTy
 rx theta q = SingleGate (ApplyGate (RX theta) [q])
 
 public export
-ry : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> (q : Fin n) -> Circuit ctx n n UnitTy
+ry : {0 ctx : ClassicalContext} -> {0 n : Nat} -> {thetaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> (q : Fin n) -> Circuit ctx n n UnitTy
 ry theta q = SingleGate (ApplyGate (RY theta) [q])
 
 public export
-rz : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> (q : Fin n) -> Circuit ctx n n UnitTy
+rz : {0 ctx : ClassicalContext} -> {0 n : Nat} -> {thetaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> (q : Fin n) -> Circuit ctx n n UnitTy
 rz theta q = SingleGate (ApplyGate (RZ theta) [q])
 
 public export
-u : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> AngleExpr ctx -> AngleExpr ctx -> (q : Fin n) -> Circuit ctx n n UnitTy
+u : {0 ctx : ClassicalContext} -> {0 n : Nat} -> {thetaBitWidth, phiBitWidth, lambdaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> AngleExpr ctx phiBitWidth -> AngleExpr ctx lambdaBitWidth -> (q : Fin n) -> Circuit ctx n n UnitTy
 u theta phi lambda q = SingleGate (ApplyGate (U theta phi lambda) [q])
 
 public export
-u1 : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> (q : Fin n) -> Circuit ctx n n UnitTy
+u1 : {0 ctx : ClassicalContext} -> {0 n : Nat} -> {lambdaBitWidth : Nat} -> AngleExpr ctx lambdaBitWidth -> (q : Fin n) -> Circuit ctx n n UnitTy
 u1 lambda q = SingleGate (ApplyGate (U1 lambda) [q])
 
 public export
-u2 : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> AngleExpr ctx -> (q : Fin n) -> Circuit ctx n n UnitTy
+u2 : {0 ctx : ClassicalContext} -> {0 n : Nat} -> {phiBitWidth, lambdaBitWidth : Nat} -> AngleExpr ctx phiBitWidth -> AngleExpr ctx lambdaBitWidth -> (q : Fin n) -> Circuit ctx n n UnitTy
 u2 phi lambda q = SingleGate (ApplyGate (U2 phi lambda) [q])
 
 public export
-u3 : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> AngleExpr ctx -> AngleExpr ctx -> (q : Fin n) -> Circuit ctx n n UnitTy
+u3 : {0 ctx : ClassicalContext} -> {0 n : Nat} -> {thetaBitWidth, phiBitWidth, lambdaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> AngleExpr ctx phiBitWidth -> AngleExpr ctx lambdaBitWidth -> (q : Fin n) -> Circuit ctx n n UnitTy
 u3 theta phi lambda q = SingleGate (ApplyGate (U3 theta phi lambda) [q])
 
 -- Global phase: it uses no wire, so it takes only the angle.
 public export
-gphase : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> Circuit ctx n n UnitTy
+gphase : {0 ctx : ClassicalContext} -> {0 n : Nat} -> {thetaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> Circuit ctx n n UnitTy
 gphase theta = SingleGate (ApplyGate (GPHASE theta) [])
 
 public export
-p : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> (q : Fin n) -> Circuit ctx n n UnitTy
+p : {0 ctx : ClassicalContext} -> {0 n : Nat} -> {lambdaBitWidth : Nat} -> AngleExpr ctx lambdaBitWidth -> (q : Fin n) -> Circuit ctx n n UnitTy
 p lambda q = SingleGate (ApplyGate (P lambda) [q])
 
 public export
@@ -227,51 +237,51 @@ csxdg : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (c, t : Fin n) -> {auto 0 n
 csxdg c t = SingleGate (ApplyGate CSXDG [c, t])
 
 public export
-crx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
+crx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> {thetaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
 crx theta c t = SingleGate (ApplyGate (CRX theta) [c, t])
 
 public export
-cry : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
+cry : {0 ctx : ClassicalContext} -> {0 n : Nat} -> {thetaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
 cry theta c t = SingleGate (ApplyGate (CRY theta) [c, t])
 
 public export
-crz : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
+crz : {0 ctx : ClassicalContext} -> {0 n : Nat} -> {thetaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
 crz theta c t = SingleGate (ApplyGate (CRZ theta) [c, t])
 
 public export
-cu1 : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
+cu1 : {0 ctx : ClassicalContext} -> {0 n : Nat} -> {lambdaBitWidth : Nat} -> AngleExpr ctx lambdaBitWidth -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
 cu1 lambda c t = SingleGate (ApplyGate (CU1 lambda) [c, t])
 
 public export
-cu2 : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> AngleExpr ctx -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
+cu2 : {0 ctx : ClassicalContext} -> {0 n : Nat} -> {phiBitWidth, lambdaBitWidth : Nat} -> AngleExpr ctx phiBitWidth -> AngleExpr ctx lambdaBitWidth -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
 cu2 phi lambda c t = SingleGate (ApplyGate (CU2 phi lambda) [c, t])
 
 public export
-cu3 : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> AngleExpr ctx -> AngleExpr ctx -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
+cu3 : {0 ctx : ClassicalContext} -> {0 n : Nat} -> {thetaBitWidth, phiBitWidth, lambdaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> AngleExpr ctx phiBitWidth -> AngleExpr ctx lambdaBitWidth -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
 cu3 theta phi lambda c t = SingleGate (ApplyGate (CU3 theta phi lambda) [c, t])
 
 public export
-cu : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> AngleExpr ctx -> AngleExpr ctx -> AngleExpr ctx -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
+cu : {0 ctx : ClassicalContext} -> {0 n : Nat} -> {thetaBitWidth, phiBitWidth, lambdaBitWidth, gammaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> AngleExpr ctx phiBitWidth -> AngleExpr ctx lambdaBitWidth -> AngleExpr ctx gammaBitWidth -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
 cu theta phi lambda gamma c t = SingleGate (ApplyGate (CU theta phi lambda gamma) [c, t])
 
 public export
-cp : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
+cp : {0 ctx : ClassicalContext} -> {0 n : Nat} -> {lambdaBitWidth : Nat} -> AngleExpr ctx lambdaBitWidth -> (c, t : Fin n) -> {auto 0 neq : Not (c = t)} -> Circuit ctx n n UnitTy
 cp lambda c t = SingleGate (ApplyGate (CP lambda) [c, t])
 
 public export
-rxx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> (a, b : Fin n) -> {auto 0 neq : Not (a = b)} -> Circuit ctx n n UnitTy
+rxx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> {thetaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> (a, b : Fin n) -> {auto 0 neq : Not (a = b)} -> Circuit ctx n n UnitTy
 rxx theta a b = SingleGate (ApplyGate (RXX theta) [a, b])
 
 public export
-ryy : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> (a, b : Fin n) -> {auto 0 neq : Not (a = b)} -> Circuit ctx n n UnitTy
+ryy : {0 ctx : ClassicalContext} -> {0 n : Nat} -> {thetaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> (a, b : Fin n) -> {auto 0 neq : Not (a = b)} -> Circuit ctx n n UnitTy
 ryy theta a b = SingleGate (ApplyGate (RYY theta) [a, b])
 
 public export
-rzz : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> (a, b : Fin n) -> {auto 0 neq : Not (a = b)} -> Circuit ctx n n UnitTy
+rzz : {0 ctx : ClassicalContext} -> {0 n : Nat} -> {thetaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> (a, b : Fin n) -> {auto 0 neq : Not (a = b)} -> Circuit ctx n n UnitTy
 rzz theta a b = SingleGate (ApplyGate (RZZ theta) [a, b])
 
 public export
-rzx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> AngleExpr ctx -> (a, b : Fin n) -> {auto 0 neq : Not (a = b)} -> Circuit ctx n n UnitTy
+rzx : {0 ctx : ClassicalContext} -> {0 n : Nat} -> {thetaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> (a, b : Fin n) -> {auto 0 neq : Not (a = b)} -> Circuit ctx n n UnitTy
 rzx theta a b = SingleGate (ApplyGate (RZX theta) [a, b])
 
 public export

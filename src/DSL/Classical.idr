@@ -17,16 +17,18 @@ public export
 ClassicalContext : Type
 ClassicalContext = List ClassicalType
 
+-- An angle expression of the given bit width: its constants and variables all
+-- have that width, which is the width of the OpenQASM angle[w] it is written as.
 public export
-data AngleExpr : ClassicalContext -> Type where
-  Const : Angle -> AngleExpr ctx
-  Var   : {w : Nat} -> {auto 0 validBitWidth : So (w >= 32 && w <= 64)} -> Elem (AngleTy w) ctx -> AngleExpr ctx
-  Neg   : AngleExpr ctx -> AngleExpr ctx
-  Add   : AngleExpr ctx -> AngleExpr ctx -> AngleExpr ctx
-  Times : Integer -> AngleExpr ctx -> AngleExpr ctx
+data AngleExpr : ClassicalContext -> (bitWidth : Nat) -> Type where
+  Const : Angle bitWidth -> AngleExpr ctx bitWidth
+  Var   : {auto 0 validBitWidth : So (bitWidth >= 32 && bitWidth <= 64)} -> Elem (AngleTy bitWidth) ctx -> AngleExpr ctx bitWidth
+  Neg   : AngleExpr ctx bitWidth -> AngleExpr ctx bitWidth
+  Add   : AngleExpr ctx bitWidth -> AngleExpr ctx bitWidth -> AngleExpr ctx bitWidth
+  Times : Integer -> AngleExpr ctx bitWidth -> AngleExpr ctx bitWidth
 
 public export
-negateAngleExpr : AngleExpr ctx -> AngleExpr ctx
+negateAngleExpr : AngleExpr ctx bitWidth -> AngleExpr ctx bitWidth
 negateAngleExpr (Const theta) = Const (negateAngle theta)
 negateAngleExpr (Neg e)       = e
 negateAngleExpr e             = Neg e
@@ -34,14 +36,15 @@ negateAngleExpr e             = Neg e
 -- What a def parameter accepts from the caller.
 public export
 ClassicalArgument : ClassicalContext -> ClassicalType -> Type
-ClassicalArgument ctx (AngleTy _) = AngleExpr ctx   -- any angle expression
-ClassicalArgument ctx t           = Elem t ctx      -- a variable
+ClassicalArgument ctx (AngleTy bitWidth) = AngleExpr ctx bitWidth   -- an angle expression of the parameter's width
+ClassicalArgument ctx t                  = Elem t ctx               -- a variable
 
--- pi/2, as a constant with the bit width of the given angle expression, Add takes the width of its left operand.
+-- pi/2, as a constant with the bit width of the given angle expression, whose
+-- constants and variables carry the proof that the width is valid.
 public export
-halfPiAngleExprWithBitWidthOf : AngleExpr ctx -> AngleExpr ctx
+halfPiAngleExprWithBitWidthOf : AngleExpr ctx bitWidth -> AngleExpr ctx bitWidth
 halfPiAngleExprWithBitWidthOf (Const theta) = Const (halfPiAngleWithBitWidthOf theta)
-halfPiAngleExprWithBitWidthOf (Var {w} {validBitWidth} _) = Const (MkAngle 1 2 w Oh Oh Oh Oh validBitWidth)
+halfPiAngleExprWithBitWidthOf (Var {validBitWidth} _) = Const (MkAngle 1 2 Oh Oh Oh Oh validBitWidth)
 halfPiAngleExprWithBitWidthOf (Neg angle) = halfPiAngleExprWithBitWidthOf angle
 halfPiAngleExprWithBitWidthOf (Add left _) = halfPiAngleExprWithBitWidthOf left
 halfPiAngleExprWithBitWidthOf (Times _ angle) = halfPiAngleExprWithBitWidthOf angle
@@ -51,24 +54,3 @@ public export
 AngleParameters : (q : Nat) -> (w : Nat) -> ClassicalContext
 AngleParameters 0     w = []
 AngleParameters (S q) w = AngleTy w :: AngleParameters q w
-
--- `ContextExtension ctx extended` proves that `extended` is `ctx` with zero or
--- more variables bound after it, innermost first. For given contexts there is
--- at most one proof, so automatic search cannot pick a wrong one.
-public export
-data ContextExtension : (ctx : ClassicalContext) -> (extended : ClassicalContext) -> Type where
-  ExtendedByNothing : ContextExtension ctx ctx
-  ExtendedByOneMoreVariable : ContextExtension ctx extended -> ContextExtension ctx (newType :: extended)
-
--- A variable keeps pointing at the same value in every extension of the
--- context it was bound in: each later binding moves it out by one.
-public export
-variableInExtendedContext : ContextExtension ctx extended -> Elem t ctx -> Elem t extended
-variableInExtendedContext ExtendedByNothing variable = variable
-variableInExtendedContext (ExtendedByOneMoreVariable extension) variable =
-  There (variableInExtendedContext extension variable)
-
-public export
-contextExtensionDepth : ContextExtension original extended -> Nat
-contextExtensionDepth ExtendedByNothing = 0
-contextExtensionDepth (ExtendedByOneMoreVariable extension) = S (contextExtensionDepth extension)

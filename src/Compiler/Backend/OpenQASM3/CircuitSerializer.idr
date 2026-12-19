@@ -165,7 +165,7 @@ serializeCircuit _ EmptyCircuit wireQubits _ = pure (wireQubits, ())
 
 serializeCircuit qubitRegisterName (SingleGate gate) wireQubits _ = do
   let gateCall = unitaryToOpenQasmGateCall gate
-  recordGateDefinition (gateDefinition gateCall)
+  recordGateDefinition (gateDefinitionRequiredBy gateCall)
   emitStatements (gateCallStatements (wireOperand qubitRegisterName wireQubits) gateCall)
   pure (wireQubits, ())
 

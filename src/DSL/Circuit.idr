@@ -8,7 +8,7 @@ import public Data.List.Elem
 import public DSL.Adjoint
 import public DSL.Angle
 import public DSL.Classical
-import public DSL.Control
+import public DSL.Wires
 import DSL.Core
 import DSL.Gates
 
@@ -27,11 +27,14 @@ record SubroutineDefinition (params : ClassicalContext) (k : Nat) (t : Classical
 data Circuit where
 
   -- Empty circuit: n wires and no gates
-  EmptyCircuit : {0 ctx : ClassicalContext} -> {0 n : Nat} ->
+  EmptyCircuit : {0 ctx : ClassicalContext} ->
+                 {0 n : Nat} ->
                  Circuit ctx n n UnitTy
 
   -- A single unitary gate
-  SingleGate : {0 ctx : ClassicalContext} -> {0 n : Nat} -> UnitaryGate ctx n ->
+  SingleGate : {0 ctx : ClassicalContext} ->
+               {0 n : Nat} ->
+               UnitaryGate ctx n ->
                Circuit ctx n n UnitTy
 
   -- Sequential composition
@@ -52,29 +55,40 @@ data Circuit where
              Circuit ctx (n1 + n2) (m1 + m2) UnitTy
 
   -- Append one fresh qubit per initial state, in list order.
-  Allocate : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (states : List QState) ->
+  Allocate : {0 ctx : ClassicalContext} ->
+             {0 n : Nat} ->
+             (states : List QState) ->
              Circuit ctx n (n + length states) UnitTy
 
   -- Drops the slots of distinct wires, listed in any order, preserving the order
   -- of the surviving wires. Discarding one wire q is Discard [q], of type
   -- Circuit ctx (S n) n UnitTy.
-  Discard : {0 ctx : ClassicalContext} -> {0 n, k : Nat} ->
-            (wires : Vect k (Fin (k + n))) -> {auto 0 distinct : AllDistinct wires} ->
+  Discard : {0 ctx : ClassicalContext} ->
+            {0 n, k : Nat} ->
+            (wires : Vect k (Fin (k + n))) ->
+            {auto 0 distinct : AllDistinct wires} ->
             Circuit ctx (k + n) n UnitTy
 
   -- Resets distinct wires, listed in any order, to |0>. Resetting a wire is not
   -- unitary, so a reset of at least one wire has no inverse.
-  Reset : {0 ctx : ClassicalContext} -> {0 n, k : Nat} ->
-          (wires : Vect k (Fin n)) -> {auto 0 distinct : AllDistinct wires} ->
+  Reset : {0 ctx : ClassicalContext} ->
+          {0 n, k : Nat} ->
+          (wires : Vect k (Fin n)) ->
+          {auto 0 distinct : AllDistinct wires} ->
           Circuit ctx n n UnitTy
 
   -- Measurement outcome is the circuit's result
-  Measure : {0 ctx : ClassicalContext} -> {0 n : Nat} -> (q : Fin n) ->
+  Measure : {0 ctx : ClassicalContext} ->
+            {0 n : Nat} ->
+            (q : Fin n) ->
             Circuit ctx n n BitTy
 
   -- Measures distinct wires together; the outcomes, in wire order, form an array of bits.
-  MeasureMany : {0 ctx : ClassicalContext} -> {0 n : Nat} -> {k : Nat} ->
-                (wires : Vect k (Fin n)) -> {auto 0 distinct : AllDistinct wires} ->
+  MeasureMany : {0 ctx : ClassicalContext} ->
+                {0 n : Nat} ->
+                {k : Nat} ->
+                (wires : Vect k (Fin n)) ->
+                {auto 0 distinct : AllDistinct wires} ->
                 Circuit ctx n n (BitsTy k)
 
   -- The result of the first circuit is the innermost variable of the second.
@@ -92,12 +106,17 @@ data Circuit where
            Circuit ctx n n t
 
   -- Returns bit variables in scope together, in the order listed, as one BitsTy k result.
-  ReturnBits : {0 ctx : ClassicalContext} -> {0 n : Nat} -> {k : Nat} ->
+  ReturnBits : {0 ctx : ClassicalContext} ->
+               {0 n : Nat} ->
+               {k : Nat} ->
                Vect k (Elem BitTy ctx) ->
                Circuit ctx n n (BitsTy k)
 
-  CallSubroutine : {0 ctx : ClassicalContext} -> {0 n : Nat} -> {k : Nat} ->
-                   {params : ClassicalContext} -> {0 t : ClassicalType} ->
+  CallSubroutine : {0 ctx : ClassicalContext} ->
+                   {0 n : Nat} ->
+                   {k : Nat} ->
+                   {params : ClassicalContext} ->
+                   {0 t : ClassicalType} ->
                    (definition : SubroutineDefinition params k t) ->
                    (arguments : All (ClassicalArgument ctx) params) ->
                    (wires : Vect k (Fin n)) ->

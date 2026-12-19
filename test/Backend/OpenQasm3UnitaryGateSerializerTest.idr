@@ -10,7 +10,7 @@ import Compiler.Backend.OpenQASM3.UnitaryGateSerializer
 import DSL.Adjoint
 import DSL.Angle
 import DSL.Classical
-import DSL.Control
+import DSL.Wires
 import DSL.Core
 import DSL.Gates
 
@@ -241,9 +241,8 @@ controlledGateTests = Test.do
         ]
 
   test "mixed controls change only control wires and restore them in reverse order" $
-    gateCallToOpenQasm3 "q"
-      (MkOpenQasmGateCall {n = 7} [Zero, One, Plus, Minus, PlusI, MinusI] "x" Nothing 0 []
-        [0, 1, 2, 3, 4, 5, 6] Nothing) `shouldBe`
+    unitaryToOpenQasm3 "q"
+      (ApplyGate {ctx = []} {n = 7} (Controlled [Zero, One, Plus, Minus, PlusI, MinusI] X) [0, 1, 2, 3, 4, 5, 6]) `shouldBe`
       joinBy "\n"
         [ "h q[2];"
         , "h q[3];"
@@ -435,11 +434,6 @@ controlledU2AndU3Tests = Test.do
         , "h q[0];"
         ]
 
-  test "an additional global phase is written on the controls of the statement and of the gate" $
-    gateCallToOpenQasm3 "q"
-      (MkOpenQasmGateCall {n = 3} [One] "cx" Nothing 1 [] [2, 1, 0] (Just (quartersOfPiAngle32 1))) `shouldBe`
-      "ctrl @ cx q[2], q[1], q[0];\nctrl @ ctrl @ gphase(angle[32](pi/4)) q[2], q[1];"
-
 -- Angle expressions. An expression without variables is evaluated to one angle
 -- and written like a constant angle, so the sign correction and the phase of a
 -- controlled U2 or U3 depend on the evaluated angle, not on the parts of the
@@ -477,16 +471,6 @@ angleExpressionTests = Test.do
   test "a multiple of an angle is reduced modulo 4pi, and a global phase of pi restores the sign" $
     unitaryToOpenQasm3 "q" (ApplyGate {ctx = []} {n = 2} (RX (Times 9 (Const (quartersOfPiAngle32 1)))) [1]) `shouldBe`
       "rx(angle[32](pi/4)) q[1];\ngphase(pi);"
-
-  test "a sum of angles of different bit widths takes the bit width of the left operand" $
-    unitaryToOpenQasm3 "q"
-      (ApplyGate {ctx = []} {n = 2} (P (Add (Const (quartersOfPiAngle32 1)) (Const (angleFromFractionOfPi 64 1 4)))) [1]) `shouldBe`
-      "p(angle[32](pi/2)) q[1];"
-
-  test "a sum with a 64-bit left operand is written as an angle[64]" $
-    unitaryToOpenQasm3 "q"
-      (ApplyGate {ctx = []} {n = 2} (P (Add (Const (angleFromFractionOfPi 64 1 4)) (Const (quartersOfPiAngle32 1)))) [1]) `shouldBe`
-      "p(angle[64](pi/2)) q[1];"
 
   -- pi/2^62 + pi/(2^62 - 1) is (2^63 - 1)pi/(2^62 (2^62 - 1)) in lowest terms,
   -- whose denominator exceeds 2^62. It is rounded to 2pi/2^62, which is pi/2^61.

@@ -2,8 +2,9 @@ module DSL.CircuitCompileTimeTest
 
 -- Compile-time checks for DSL.Circuit. The indices of the Circuit constructors
 -- reject wires outside the register, widths that do not fit together, and
--- measurement results of the wrong type or out of scope. The functions inv
--- and pow evaluate while this module type checks.
+-- measurement results of the wrong type or out of scope, and subroutine
+-- arguments of the wrong bit width. The functions inv and pow evaluate while
+-- this module type checks.
 --
 -- Each rejection sits in a failing block, which the compiler accepts only if
 -- the code inside fails to type check with the expected error. Each rejection
@@ -409,3 +410,22 @@ failing "Mismatch between: BitTy and UnitTy"
 failing "Mismatch between: BitsTy"
   arrayMeasurementBesideBranchWithoutBind : Circuit [] 2 2 UnitTy
   arrayMeasurementBesideBranchWithoutBind = Parallel (MeasureMany {n = 1} [0]) (SingleGate (ApplyGate {n = 1} X [0]))
+
+-- An angle argument of a subroutine call has the bit width of its parameter.
+
+-- A subroutine with one 32-bit angle parameter: an RX by that angle on its wire.
+rotationByParameterSubroutine : SubroutineDefinition [AngleTy 32] 1 UnitTy
+rotationByParameterSubroutine =
+  MkSubroutineDefinition "rotation_by_parameter" (SingleGate (ApplyGate (RX (Var Here)) [0]))
+
+-- Rejects a call that passes a 64-bit angle for the 32-bit parameter. The
+-- accepted counterpart is subroutineCallWithArgumentOfParameterBitWidth below.
+failing "Mismatch between"
+  subroutineCallWithArgumentOfOtherBitWidth : Circuit [] 1 1 UnitTy
+  subroutineCallWithArgumentOfOtherBitWidth =
+    CallSubroutine rotationByParameterSubroutine [Const (angleFromFractionOfPi 64 1 7)] [0]
+
+-- Accepts the same call with a 32-bit angle.
+subroutineCallWithArgumentOfParameterBitWidth : Circuit [] 1 1 UnitTy
+subroutineCallWithArgumentOfParameterBitWidth =
+  CallSubroutine rotationByParameterSubroutine [Const (angleFromFractionOfPi 32 1 7)] [0]

@@ -4,13 +4,17 @@ import Data.Fin
 import Data.Vect
 import DSL.Classical
 import DSL.Core
-import public DSL.Control
+import public DSL.Wires
 
 %default total
 
 -- A gate is a gate kind applied to the wires it acts on. The kind fixes the
 -- number of operand wires, and ApplyGate checks that the wires are distinct,
 -- so taking the adjoint of a kind leaves the wires, and their proof, as they are.
+--
+-- Each angle of a gate has its own bit width, an implicit argument that is
+-- kept when the program runs: the serializer reads it to write the angle as an
+-- OpenQASM angle[w].
 mutual
   public export
   data GateKind : (ctx : ClassicalContext) -> (arity : Nat) -> Type where
@@ -28,22 +32,29 @@ mutual
     SXDG  : GateKind ctx 1
 
     -- Parametric 1-qbit rotations
-    RX    : AngleExpr ctx -> GateKind ctx 1
-    RY    : AngleExpr ctx -> GateKind ctx 1
-    RZ    : AngleExpr ctx -> GateKind ctx 1
+    RX    : {thetaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> GateKind ctx 1
+    RY    : {thetaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> GateKind ctx 1
+    RZ    : {thetaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> GateKind ctx 1
 
     -- OpenQASM 2 primitives / U-family
-    U     : AngleExpr ctx -> AngleExpr ctx -> AngleExpr ctx -> GateKind ctx 1    -- U(θ, φ, λ)
-    U1    : AngleExpr ctx -> GateKind ctx 1                                      -- U1(λ)   == U(0, 0, λ)
-    U2    : AngleExpr ctx -> AngleExpr ctx -> GateKind ctx 1                     -- U2(φ,λ) == gphase(-(φ+λ+π/2)/2) U(π/2, φ, λ), as in OpenQASM 3
-    U3    : AngleExpr ctx -> AngleExpr ctx -> AngleExpr ctx -> GateKind ctx 1    -- U3(θ,φ,λ) == gphase(-(φ+λ+θ)/2) U(θ, φ, λ), as in OpenQASM 3
+    -- U(θ, φ, λ)
+    U     : {thetaBitWidth, phiBitWidth, lambdaBitWidth : Nat} ->
+            AngleExpr ctx thetaBitWidth -> AngleExpr ctx phiBitWidth -> AngleExpr ctx lambdaBitWidth -> GateKind ctx 1
+    -- U1(λ)   == U(0, 0, λ)
+    U1    : {lambdaBitWidth : Nat} -> AngleExpr ctx lambdaBitWidth -> GateKind ctx 1
+    -- U2(φ,λ) == gphase(-(φ+λ+π/2)/2) U(π/2, φ, λ), as in OpenQASM 3
+    U2    : {phiBitWidth, lambdaBitWidth : Nat} ->
+            AngleExpr ctx phiBitWidth -> AngleExpr ctx lambdaBitWidth -> GateKind ctx 1
+    -- U3(θ,φ,λ) == gphase(-(φ+λ+θ)/2) U(θ, φ, λ), as in OpenQASM 3
+    U3    : {thetaBitWidth, phiBitWidth, lambdaBitWidth : Nat} ->
+            AngleExpr ctx thetaBitWidth -> AngleExpr ctx phiBitWidth -> AngleExpr ctx lambdaBitWidth -> GateKind ctx 1
 
     -- Global phase e^{iθ} on the whole register. It has no
     -- qubit operands, so a register of any width accepts it.
-    GPHASE : AngleExpr ctx -> GateKind ctx 0
+    GPHASE : {thetaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> GateKind ctx 0
 
     -- Controlled GPHASE, mirrors the OpenQASM definition of p(λ)
-    P     : AngleExpr ctx -> GateKind ctx 1
+    P     : {lambdaBitWidth : Nat} -> AngleExpr ctx lambdaBitWidth -> GateKind ctx 1
 
     -- 2-qbit: the control wire, then the target wire
     CX    : GateKind ctx 2
@@ -57,28 +68,32 @@ mutual
     CSX   : GateKind ctx 2
     CSXDG : GateKind ctx 2
 
-    CRX   : AngleExpr ctx -> GateKind ctx 2
-    CRY   : AngleExpr ctx -> GateKind ctx 2
-    CRZ   : AngleExpr ctx -> GateKind ctx 2
+    CRX   : {thetaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> GateKind ctx 2
+    CRY   : {thetaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> GateKind ctx 2
+    CRZ   : {thetaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> GateKind ctx 2
 
     -- CU1, CU2 and CU3 apply U1, U2 and U3 to the target where the control is
     -- |1>, global phase included. Under the control that phase is a relative
     -- phase on the control, so the angles of CU2 and CU3 repeat every 4 pi,
     -- like those of U2 and U3.
-    CU1   : AngleExpr ctx -> GateKind ctx 2
-    CU2   : AngleExpr ctx -> AngleExpr ctx -> GateKind ctx 2
-    CU3   : AngleExpr ctx -> AngleExpr ctx -> AngleExpr ctx -> GateKind ctx 2
-    CU    : AngleExpr ctx -> AngleExpr ctx -> AngleExpr ctx -> AngleExpr ctx -> GateKind ctx 2
-    CP    : AngleExpr ctx -> GateKind ctx 2
+    CU1   : {lambdaBitWidth : Nat} -> AngleExpr ctx lambdaBitWidth -> GateKind ctx 2
+    CU2   : {phiBitWidth, lambdaBitWidth : Nat} ->
+            AngleExpr ctx phiBitWidth -> AngleExpr ctx lambdaBitWidth -> GateKind ctx 2
+    CU3   : {thetaBitWidth, phiBitWidth, lambdaBitWidth : Nat} ->
+            AngleExpr ctx thetaBitWidth -> AngleExpr ctx phiBitWidth -> AngleExpr ctx lambdaBitWidth -> GateKind ctx 2
+    CU    : {thetaBitWidth, phiBitWidth, lambdaBitWidth, gammaBitWidth : Nat} ->
+            AngleExpr ctx thetaBitWidth -> AngleExpr ctx phiBitWidth -> AngleExpr ctx lambdaBitWidth ->
+            AngleExpr ctx gammaBitWidth -> GateKind ctx 2
+    CP    : {lambdaBitWidth : Nat} -> AngleExpr ctx lambdaBitWidth -> GateKind ctx 2
 
     SWAP  : GateKind ctx 2
 
     -- RXX, RYY, RZZ and RZX are exp(-i theta/2 P (x) Q), with P acting on the
     -- first wire and Q on the second
-    RXX   : AngleExpr ctx -> GateKind ctx 2
-    RYY   : AngleExpr ctx -> GateKind ctx 2
-    RZZ   : AngleExpr ctx -> GateKind ctx 2
-    RZX   : AngleExpr ctx -> GateKind ctx 2
+    RXX   : {thetaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> GateKind ctx 2
+    RYY   : {thetaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> GateKind ctx 2
+    RZZ   : {thetaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> GateKind ctx 2
+    RZX   : {thetaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> GateKind ctx 2
 
     -- 3-qbit: CCX takes its two controls and then its target, CSWAP its
     -- control and then the two wires it swaps
@@ -88,7 +103,7 @@ mutual
     CallGate : {q, w, k : Nat} ->
                (definition : GateDefinition q w k) ->
                (inverted : Bool) ->
-               (arguments : Vect q (AngleExpr ctx)) ->
+               (arguments : Vect q (AngleExpr ctx w)) ->
                GateKind ctx k
 
     -- Generic controlled wrapper, with at least one control, so that a gate

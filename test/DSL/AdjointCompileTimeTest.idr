@@ -54,7 +54,7 @@ adjointOfAdjointOfSIsS q = Refl
 
 -- Single-wire rotations negate their angle, for any angle and wire. The angle
 -- stays symbolic.
-adjointOfRotationsNegateAngle : {0 ctx : ClassicalContext} -> {n : Nat} -> (theta : AngleExpr ctx) -> (q : Fin n) ->
+adjointOfRotationsNegateAngle : {0 ctx : ClassicalContext} -> {n : Nat} -> {0 thetaBitWidth : Nat} -> (theta : AngleExpr ctx thetaBitWidth) -> (q : Fin n) ->
   ( adjointUnitary (ApplyGate (RX theta) [q]) = ApplyGate (RX (negateAngleExpr theta)) [q]
   , adjointUnitary (ApplyGate (RY theta) [q]) = ApplyGate (RY (negateAngleExpr theta)) [q]
   , adjointUnitary (ApplyGate (RZ theta) [q]) = ApplyGate (RZ (negateAngleExpr theta)) [q]
@@ -64,25 +64,25 @@ adjointOfRotationsNegateAngle theta q = (Refl, Refl, Refl)
 -- Concrete rotation adjoints evaluate the arithmetic of the angle during type
 -- checking, and keep its bit width.
 adjointOfLiteralRotationsReduces :
-  ( adjointUnitary (ApplyGate {ctx = []} {n = 1} (RX (Const (angleFromFractionOfPi 32 1 7))) [0]) = ApplyGate (RX (Const (MkAngle (-1) 7 32 Oh Oh Oh Oh Oh))) [0]
-  , adjointUnitary (ApplyGate {ctx = []} {n = 1} (RY (Const (angleFromFractionOfPi 32 1 7))) [0]) = ApplyGate (RY (Const (MkAngle (-1) 7 32 Oh Oh Oh Oh Oh))) [0]
-  , adjointUnitary (ApplyGate {ctx = []} {n = 1} (RZ (Const (angleFromFractionOfPi 32 1 7))) [0]) = ApplyGate (RZ (Const (MkAngle (-1) 7 32 Oh Oh Oh Oh Oh))) [0]
-  , adjointUnitary (ApplyGate {ctx = []} {n = 1} (RX (Const (angleFromFractionOfPi 64 1 7))) [0]) = ApplyGate (RX (Const (MkAngle (-1) 7 64 Oh Oh Oh Oh Oh))) [0]
+  ( adjointUnitary (ApplyGate {ctx = []} {n = 1} (RX (Const (angleFromFractionOfPi 32 1 7))) [0]) = ApplyGate (RX (Const (MkAngle {bitWidth = 32} (-1) 7 Oh Oh Oh Oh Oh))) [0]
+  , adjointUnitary (ApplyGate {ctx = []} {n = 1} (RY (Const (angleFromFractionOfPi 32 1 7))) [0]) = ApplyGate (RY (Const (MkAngle {bitWidth = 32} (-1) 7 Oh Oh Oh Oh Oh))) [0]
+  , adjointUnitary (ApplyGate {ctx = []} {n = 1} (RZ (Const (angleFromFractionOfPi 32 1 7))) [0]) = ApplyGate (RZ (Const (MkAngle {bitWidth = 32} (-1) 7 Oh Oh Oh Oh Oh))) [0]
+  , adjointUnitary (ApplyGate {ctx = []} {n = 1} (RX (Const (angleFromFractionOfPi 64 1 7))) [0]) = ApplyGate (RX (Const (MkAngle {bitWidth = 64} (-1) 7 Oh Oh Oh Oh Oh))) [0]
   )
 adjointOfLiteralRotationsReduces = (Refl, Refl, Refl, Refl)
 
 -- -2π, the lowest angle, is 2π modulo 4π, so negating it wraps around to -2π.
 adjointOfRotationByMinusTwoPiWrapsAround :
-  adjointUnitary (ApplyGate {ctx = []} {n = 1} (RX (Const (angleFromFractionOfPi 32 (-2) 1))) [0]) = ApplyGate (RX (Const (MkAngle (-2) 1 32 Oh Oh Oh Oh Oh))) [0]
+  adjointUnitary (ApplyGate {ctx = []} {n = 1} (RX (Const (angleFromFractionOfPi 32 (-2) 1))) [0]) = ApplyGate (RX (Const (MkAngle {bitWidth = 32} (-2) 1 Oh Oh Oh Oh Oh))) [0]
 adjointOfRotationByMinusTwoPiWrapsAround = Refl
 
 -- A global phase negates its angle, for any angle and register width.
-adjointOfGlobalPhaseNegatesAngle : {0 ctx : ClassicalContext} -> {n : Nat} -> (theta : AngleExpr ctx) ->
+adjointOfGlobalPhaseNegatesAngle : {0 ctx : ClassicalContext} -> {n : Nat} -> {0 thetaBitWidth : Nat} -> (theta : AngleExpr ctx thetaBitWidth) ->
   adjointUnitary (ApplyGate {n} (GPHASE theta) []) = ApplyGate (GPHASE (negateAngleExpr theta)) []
 adjointOfGlobalPhaseNegatesAngle theta = Refl
 
 -- A phase gate negates its angle and keeps its wire.
-adjointOfPhaseGateNegatesAngle : {0 ctx : ClassicalContext} -> {n : Nat} -> (lambda : AngleExpr ctx) -> (q : Fin n) ->
+adjointOfPhaseGateNegatesAngle : {0 ctx : ClassicalContext} -> {n : Nat} -> {0 lambdaBitWidth : Nat} -> (lambda : AngleExpr ctx lambdaBitWidth) -> (q : Fin n) ->
   adjointUnitary (ApplyGate (P lambda) [q]) = ApplyGate (P (negateAngleExpr lambda)) [q]
 adjointOfPhaseGateNegatesAngle lambda q = Refl
 
@@ -94,7 +94,7 @@ adjointOfControlledGlobalPhaseKeepsControls = Refl
 
 -- U and U3 negate their angles and swap φ with λ, for any angles.
 adjointOfUAndU3NegateAnglesAndSwapPhiWithLambda :
-  {0 ctx : ClassicalContext} -> {n : Nat} -> (theta, phi, lambda : AngleExpr ctx) -> (q : Fin n) ->
+  {0 ctx : ClassicalContext} -> {n : Nat} -> {0 thetaBitWidth, phiBitWidth, lambdaBitWidth : Nat} -> (theta : AngleExpr ctx thetaBitWidth) -> (phi : AngleExpr ctx phiBitWidth) -> (lambda : AngleExpr ctx lambdaBitWidth) -> (q : Fin n) ->
   ( adjointUnitary (ApplyGate (U theta phi lambda) [q]) = ApplyGate (U (negateAngleExpr theta) (negateAngleExpr lambda) (negateAngleExpr phi)) [q]
   , adjointUnitary (ApplyGate (U3 theta phi lambda) [q]) = ApplyGate (U3 (negateAngleExpr theta) (negateAngleExpr lambda) (negateAngleExpr phi)) [q]
   )
@@ -113,21 +113,21 @@ adjointOfU2AndCU2MatchU3AndCU3 = (Refl, Refl)
 
 -- CU3 negates its angles and swaps φ with λ, keeping both wires.
 adjointOfCU3NegatesAnglesAndSwapsPhiWithLambda :
-  {0 ctx : ClassicalContext} -> {n : Nat} -> (theta, phi, lambda : AngleExpr ctx) -> (c, t : Fin n) ->
+  {0 ctx : ClassicalContext} -> {n : Nat} -> {0 thetaBitWidth, phiBitWidth, lambdaBitWidth : Nat} -> (theta : AngleExpr ctx thetaBitWidth) -> (phi : AngleExpr ctx phiBitWidth) -> (lambda : AngleExpr ctx lambdaBitWidth) -> (c, t : Fin n) ->
   {auto 0 neq : Not (c = t)} ->
   adjointUnitary (ApplyGate (CU3 theta phi lambda) [c, t]) = ApplyGate (CU3 (negateAngleExpr theta) (negateAngleExpr lambda) (negateAngleExpr phi)) [c, t]
 adjointOfCU3NegatesAnglesAndSwapsPhiWithLambda theta phi lambda c t = Refl
 
 -- CU negates all four angles and swaps φ with λ, keeping both wires.
 adjointOfCUNegatesAnglesAndSwapsPhiWithLambda :
-  {0 ctx : ClassicalContext} -> {n : Nat} -> (theta, phi, lambda, gamma : AngleExpr ctx) -> (c, t : Fin n) ->
+  {0 ctx : ClassicalContext} -> {n : Nat} -> {0 thetaBitWidth, phiBitWidth, lambdaBitWidth, gammaBitWidth : Nat} -> (theta : AngleExpr ctx thetaBitWidth) -> (phi : AngleExpr ctx phiBitWidth) -> (lambda : AngleExpr ctx lambdaBitWidth) -> (gamma : AngleExpr ctx gammaBitWidth) -> (c, t : Fin n) ->
   {auto 0 neq : Not (c = t)} ->
   adjointUnitary (ApplyGate (CU theta phi lambda gamma) [c, t])
     = ApplyGate (CU (negateAngleExpr theta) (negateAngleExpr lambda) (negateAngleExpr phi) (negateAngleExpr gamma)) [c, t]
 adjointOfCUNegatesAnglesAndSwapsPhiWithLambda theta phi lambda gamma c t = Refl
 
 -- A controlled phase gate negates its angle and keeps both wires.
-adjointOfControlledPhaseGateNegatesAngle : {0 ctx : ClassicalContext} -> {n : Nat} -> (lambda : AngleExpr ctx) -> (c, t : Fin n) ->
+adjointOfControlledPhaseGateNegatesAngle : {0 ctx : ClassicalContext} -> {n : Nat} -> {0 lambdaBitWidth : Nat} -> (lambda : AngleExpr ctx lambdaBitWidth) -> (c, t : Fin n) ->
   {auto 0 neq : Not (c = t)} ->
   adjointUnitary (ApplyGate (CP lambda) [c, t]) = ApplyGate (CP (negateAngleExpr lambda)) [c, t]
 adjointOfControlledPhaseGateNegatesAngle lambda c t = Refl
@@ -151,7 +151,7 @@ adjointOfControlledPhaseGatesSwapsDaggeredVersions : {0 ctx : ClassicalContext} 
 adjointOfControlledPhaseGatesSwapsDaggeredVersions c t = (Refl, Refl, Refl)
 
 -- Two-wire rotations negate their angle and keep their operands.
-adjointOfTwoWireRotationsNegateAngle : {0 ctx : ClassicalContext} -> {n : Nat} -> (theta : AngleExpr ctx) ->
+adjointOfTwoWireRotationsNegateAngle : {0 ctx : ClassicalContext} -> {n : Nat} -> {0 thetaBitWidth : Nat} -> (theta : AngleExpr ctx thetaBitWidth) ->
   (c, t : Fin n) -> {auto 0 neq : Not (c = t)} ->
   ( adjointUnitary (ApplyGate (CRZ theta) [c, t]) = ApplyGate (CRZ (negateAngleExpr theta)) [c, t]
   , adjointUnitary (ApplyGate (RZZ theta) [c, t]) = ApplyGate (RZZ (negateAngleExpr theta)) [c, t]
