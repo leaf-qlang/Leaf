@@ -3,9 +3,17 @@
 
 This document compiles a list of features which are covered by the [language documentation](README.md) but not yet planned for the alpha release.
 
-Higher priority:
+Planned for Beta release:
 
-- Add a classical expression language to Idris2 DSL + Lean exported code.
+- Add a classical expression language to:
+  - Core (Quantum Lambda Calculus IR).
+  - Idris2 DSL.
+  - Lowering code.
+  - Lean exported code.
+  - OpenQASM 3 serializer.
+
+Planned for Release Candidate (0.1.0):
+
 - Modules and imports.
 - Uncomputation support, enable: `:=`, `uncompute`, `scratch`.
 - Add support for `affine` qubits.
@@ -18,10 +26,9 @@ Higher priority:
   - `qif`+`qelse` & `qmatch`.
   - `sif`+`selse` & `smatch`.
 
-Other:
+Long-term plans:
 
 - Rust style generic types and generic const parameters.
-- Rust style built-in methods.
 - Quantum Boolean data and Boolean coherent operations.
 - Signed/unsigned quantum integers and quantum arithmetic.
 - Signed/unsigned quantum floats and quantum operations.
