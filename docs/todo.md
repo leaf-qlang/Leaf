@@ -3,7 +3,7 @@
 
 This document compiles a list of features which are covered by the [language documentation](README.md) but not yet planned for the alpha release.
 
-Planned for Beta release:
+#### Planned for Beta release:
 
 - Add a classical expression language to:
   - Core (Quantum Lambda Calculus IR).
@@ -12,7 +12,7 @@ Planned for Beta release:
   - Lean exported code.
   - OpenQASM 3 serializer.
 
-Planned for Release Candidate (0.1.0):
+#### Planned for Release Candidate (0.1.0):
 
 - Modules and imports.
 - Uncomputation support, enable: `:=`, `uncompute`, `scratch`.
@@ -26,7 +26,7 @@ Planned for Release Candidate (0.1.0):
   - `qif`+`qelse` & `qmatch`.
   - `sif`+`selse` & `smatch`.
 
-Long-term plans:
+#### Long-term plans:
 
 - Rust style generic types and generic const parameters.
 - Quantum Boolean data and Boolean coherent operations.
