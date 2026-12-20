@@ -5,10 +5,10 @@ This document compiles a list of features which are covered by the [language doc
 
 #### Planned for Beta release:
 
-- Add a classical expression language to:
-  - Core (Quantum Lambda Calculus IR).
+- Core (Quantum Lambda Calculus IR) handles classical code.
+- Lowering code handles classical expressions.
+- Add a classical expression to:
   - Idris2 DSL.
-  - Lowering code.
   - Lean exported code.
   - OpenQASM 3 serializer.
 
