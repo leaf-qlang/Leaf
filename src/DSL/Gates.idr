@@ -18,7 +18,7 @@ import public DSL.Wires
 mutual
   public export
   data GateKind : (ctx : ClassicalContext) -> (arity : Nat) -> Type where
-    -- 1-qbit (Clifford + T and friends)
+    -- 1-qubit (Clifford + T and friends)
     Id    : GateKind ctx 1
     X     : GateKind ctx 1
     Y     : GateKind ctx 1
@@ -31,7 +31,7 @@ mutual
     SX    : GateKind ctx 1
     SXDG  : GateKind ctx 1
 
-    -- Parametric 1-qbit rotations
+    -- Parametric 1-qubit rotations
     RX    : {thetaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> GateKind ctx 1
     RY    : {thetaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> GateKind ctx 1
     RZ    : {thetaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> GateKind ctx 1
@@ -56,7 +56,7 @@ mutual
     -- Controlled GPHASE, mirrors the OpenQASM definition of p(λ)
     P     : {lambdaBitWidth : Nat} -> AngleExpr ctx lambdaBitWidth -> GateKind ctx 1
 
-    -- 2-qbit: the control wire, then the target wire
+    -- 2-qubit: the control wire, then the target wire
     CX    : GateKind ctx 2
     CY    : GateKind ctx 2
     CZ    : GateKind ctx 2
@@ -81,6 +81,8 @@ mutual
             AngleExpr ctx phiBitWidth -> AngleExpr ctx lambdaBitWidth -> GateKind ctx 2
     CU3   : {thetaBitWidth, phiBitWidth, lambdaBitWidth : Nat} ->
             AngleExpr ctx thetaBitWidth -> AngleExpr ctx phiBitWidth -> AngleExpr ctx lambdaBitWidth -> GateKind ctx 2
+    -- CU(theta, phi, lambda, gamma) is p(gamma - theta/2) on the control, then
+    -- ctrl @ U(theta, phi, lambda), as in the body of cu in stdgates.inc.
     CU    : {thetaBitWidth, phiBitWidth, lambdaBitWidth, gammaBitWidth : Nat} ->
             AngleExpr ctx thetaBitWidth -> AngleExpr ctx phiBitWidth -> AngleExpr ctx lambdaBitWidth ->
             AngleExpr ctx gammaBitWidth -> GateKind ctx 2
@@ -95,11 +97,12 @@ mutual
     RZZ   : {thetaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> GateKind ctx 2
     RZX   : {thetaBitWidth : Nat} -> AngleExpr ctx thetaBitWidth -> GateKind ctx 2
 
-    -- 3-qbit: CCX takes its two controls and then its target, CSWAP its
+    -- 3-qubit: CCX takes its two controls and then its target, CSWAP its
     -- control and then the two wires it swaps
     CCX   : GateKind ctx 3
     CSWAP : GateKind ctx 3
 
+    -- A call of a gate definition, or of its inverse when inverted is True.
     CallGate : {q, w, k : Nat} ->
                (definition : GateDefinition q w k) ->
                (inverted : Bool) ->
@@ -112,7 +115,7 @@ mutual
     -- controls list the outer controls first.
     Controlled :
       {k : Nat} ->
-      (bs : Vect k QState) ->            -- control wires polarities: 0, 1, +, -, +i, -i
+      (bs : Vect k QState) ->            -- the state of each control wire: 0, 1, +, -, +i, -i
       (inner : GateKind ctx arity) ->    -- original gate
       {auto 0 hasControls : IsSucc k} ->
       GateKind ctx (k + arity)
@@ -125,12 +128,11 @@ mutual
                 {auto 0 distinct : AllDistinct wires} ->
                 UnitaryGate ctx n
 
+  -- An OpenQASM gate definition lists at least one qubit. Its q angle
+  -- parameters share the bit width w.
   public export
   record GateDefinition (q : Nat) (w : Nat) (k : Nat) where
     constructor MkGateDefinition
     name : String
     body : List (UnitaryGate (AngleParameters q w) k)
-
-public export
-wiresUnitary : UnitaryGate ctx n -> (m ** Vect m (Fin n))
-wiresUnitary (ApplyGate {arity} _ wires) = (arity ** wires)
+    {auto 0 hasQubits : IsSucc k}

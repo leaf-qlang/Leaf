@@ -6,13 +6,13 @@ import Data.String
 import Data.Vect
 import Compiler.Backend.OpenQASM3.GateDefinitions
 import DSL.AngleExpression
-import DSL.Core    -- QState, etc.
+import DSL.Core    -- QState
 import DSL.Gates   -- UnitaryGate, etc.
 
 %default total
 
 --------------------------------------------------------------------------------
--- Operands and angles
+-- Qubit operands
 --------------------------------------------------------------------------------
 
 -- The operand of the qubit at the given index of a qubit register.
@@ -52,7 +52,6 @@ openQasmAngleToStr width numerator denominator =
 -- flips the sign of its gate, and once the gate is controlled that sign is an
 -- observable relative phase. So the statement of a gate with a shifted
 -- 4π-periodic angle is followed by a ctrl @ gphase(pi) that restores the sign.
-public export
 data GateAngle : Type where
   -- Shifting the angle by 2pi leaves the gate unchanged.
   TwoPiPeriodic : {bitWidth : Nat} -> Angle bitWidth -> GateAngle
@@ -98,7 +97,6 @@ angleInOpenQasmRange theta =
        else MkAngleInOpenQasmRange numeratorInRange shiftedByTwoPi
 
 -- An angle, moved into [0, 2π), as an OpenQASM angle value.
-public export
 angleToStr : {bitWidth : Nat} -> Angle bitWidth -> String
 angleToStr theta =
   openQasmAngleToStr bitWidth (numeratorInRange (angleInOpenQasmRange theta)) (denominator theta)
@@ -117,7 +115,7 @@ flipsGateSign (FourPiPeriodic theta) = shiftedByTwoPi (angleInOpenQasmRange thet
 -- OpenQasmGateCall: one OpenQASM 3 gate call, gname(params) on qubits under
 -- the ctrl @ and negctrl @ modifiers of ctrls, with what writing it needs.
 --
--- ctrls: one QState per control qubit at the START of 'qubits'.
+-- ctrls: one QState per control qubit at the start of 'qubits'.
 -- Keep the full state until serialization so X/Y-basis controls can be
 -- converted to computational-basis controls and restored afterward.
 --
@@ -179,7 +177,7 @@ gateDefinitionRequiredBy gateCall = gateDefinition gateCall
 -- cannot happen; Idris cannot prove this about Integer arithmetic.
 u3Phase : (theta : Angle thetaBitWidth) -> (phi : Angle phiBitWidth) -> (lambda : Angle lambdaBitWidth) ->
           Angle thetaBitWidth
-u3Phase theta@(MkAngle _ _ _ _ _ _ validBitWidth) phi lambda =
+u3Phase theta phi lambda =
   let sumNumerator =
         numerator theta * denominator phi * denominator lambda
           + numerator phi * denominator theta * denominator lambda
@@ -233,7 +231,7 @@ u3AsBuiltInUWithPhase theta phi lambda qubit =
 --    constantAngleOf.
 --
 -- 2. An angle variable of type AngleTy w is an OpenQASM angle[w] that holds
---    HALF the angle: theta/2 for the angle theta. theta/2 modulo 2pi gives
+--    half the angle: theta/2 for the angle theta. theta/2 modulo 2pi gives
 --    theta modulo 4pi, and the steps of an angle[w], 2pi/2^w, are half the
 --    steps of a w-bit DSL angle, 4pi/2^w. So the half holds the angle exactly.
 --
@@ -511,12 +509,12 @@ gateKindToOpenQasmGateCall (CallGate definition inverted arguments) wires =
   MkOpenQasmGateCall [] "TODO_CallGate" Nothing 0 [] (toList wires) Nothing
 
 -- Generic Controlled wrapper:
--- We FLATTEN all nested controls into:
---   - extra control states at the FRONT of 'ctrls'
---   - extra control qubits at the FRONT of 'qubits'
+-- Nested controls are flattened into:
+--   - extra control states at the front of 'ctrls'
+--   - extra control qubits at the front of 'qubits'
 --
 -- So the resulting OpenQasmGateCall has the qubits
---   [all controls] ++ [inner’s qubits]
+--   [all controls] ++ [inner's qubits]
 -- and the ctrls [state for each control] ++ inner.ctrls.
 -- The gate name, and so its definition and its own controls, stay the inner
 -- gate's, except for U2 and U3, which become the built-in U with their phase
@@ -556,7 +554,7 @@ unitaryToOpenQasmGateCall (ApplyGate kind wires) = gateKindToOpenQasmGateCall ki
 -- order.
 --
 -- Number of ctrl/negctrl = length ctrls
--- Number of leading qubits used as controls = SAME length
+-- Number of leading qubits used as controls = the same length
 --------------------------------------------------------------------------------
 
 controlModifier : QState -> String
@@ -660,15 +658,6 @@ gateCallStatements qubitOperand
       ++ additionalGlobalPhaseStatement
       ++ controlsOutOfComputationalBasis
 
-public export
-gateCallToOpenQasm3 :
-  {0 n : Nat} ->
-  (qubitRegisterName : String) ->
-  OpenQasmGateCall n ->
-  String
-gateCallToOpenQasm3 qubitRegisterName gate =
-  joinBy "\n" (gateCallStatements (qasmQubit qubitRegisterName . finToNat) gate)
-
 --------------------------------------------------------------------------------
 -- Public entry: UnitaryGate ctx n -> OpenQASM 3 statements
 --------------------------------------------------------------------------------
@@ -681,4 +670,5 @@ unitaryToOpenQasm3 :
   UnitaryGate ctx n ->
   String
 unitaryToOpenQasm3 qubitRegisterName u =
-  gateCallToOpenQasm3 qubitRegisterName (unitaryToOpenQasmGateCall u)
+  joinBy "\n" (gateCallStatements (qasmQubit qubitRegisterName . finToNat)
+                                  (unitaryToOpenQasmGateCall u))

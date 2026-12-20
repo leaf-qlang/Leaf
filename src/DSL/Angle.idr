@@ -17,14 +17,14 @@ import public Data.So
 -- writes for an angle, a numerator below 2^63 and the denominator, fit in a
 -- signed 64-bit integer. π/2^62 is two steps of an angle[64].
 --
--- The type of an angle carries its bitWidth, the width w, from 32 to 64, of
--- the OpenQASM angle[w] that the angle is written as: an Angle 32 is written
--- as an angle[32]. That angle[w] holds the angle rounded to a step of 2pi/2^w.
--- The width is erased, so code that needs it when the program runs, such as
--- the serializer, takes it as an implicit argument.
+-- The type of an angle carries its bitWidth, the width w of the OpenQASM
+-- angle[w] that the angle is written as: an Angle 32 is written as an
+-- angle[32]. Any width is accepted. An angle[w] holds the angle rounded to a
+-- multiple of 2pi/2^w. The width is erased, so code that needs it when the
+-- program runs, such as the serializer, takes it as an implicit argument.
 --
 -- The invariants are erased Bool checks. An angle with literal fields, such as
--- MkAngle {bitWidth = 32} 3 7 Oh Oh Oh Oh Oh, is checked while Idris type
+-- MkAngle {bitWidth = 32} 3 7 Oh Oh Oh Oh, is checked while Idris type
 -- checks.
 --------------------------------------------------------------------------------
 
@@ -54,7 +54,6 @@ record Angle (bitWidth : Nat) where
   0 denominatorBounded : So (denominator <= DSL.Angle.largestAngleDenominator)
   0 inRange : So (-2 * denominator <= numerator && numerator < 2 * denominator)
   0 coprime : So (greatestCommonDivisor numerator denominator == 1)
-  0 validBitWidth : So (bitWidth >= 32 && bitWidth <= 64)
 
 -- A proof that condition holds, if it does. Data.So.choose decides the same,
 -- but it is not public export, so it does not reduce while Idris type checks.
@@ -72,7 +71,6 @@ angleFromFractionOfPi :
   (0 bitWidth : Nat) -> (numerator, denominator : Integer) ->
   {auto 0 denominatorPos : So (denominator > 0)} ->
   {auto 0 denominatorBounded : So (denominator <= DSL.Angle.largestAngleDenominator)} ->
-  {auto 0 validBitWidth : So (bitWidth >= 32 && bitWidth <= 64)} ->
   Angle bitWidth
 angleFromFractionOfPi bitWidth numerator denominator =
   let numeratorInRange = (numerator + 2 * denominator) `mod` (4 * denominator) - 2 * denominator
@@ -84,17 +82,16 @@ angleFromFractionOfPi bitWidth numerator denominator =
           , soIfTrue (-2 * reducedDenominator <= reducedNumerator && reducedNumerator < 2 * reducedDenominator)
           , soIfTrue (greatestCommonDivisor reducedNumerator reducedDenominator == 1) ) of
        (Just denominatorPos, Just denominatorBounded, Just inRange, Just coprime) =>
-         MkAngle reducedNumerator reducedDenominator denominatorPos denominatorBounded inRange coprime validBitWidth
+         MkAngle reducedNumerator reducedDenominator denominatorPos denominatorBounded inRange coprime
        _ => assert_total (idris_crash "angleFromFractionOfPi: the reduced fraction breaks an invariant of Angle")
 
 -- Negating -2π gives -2π again, which is 2π modulo 4π.
 public export
 negateAngle : Angle bitWidth -> Angle bitWidth
-negateAngle (MkAngle numerator denominator denominatorPos denominatorBounded _ _ validBitWidth) =
+negateAngle (MkAngle numerator denominator denominatorPos denominatorBounded _ _) =
   angleFromFractionOfPi bitWidth (negate numerator) denominator
 
 -- π/2, with the bit width of the given angle.
 public export
 halfPiAngleWithBitWidthOf : Angle bitWidth -> Angle bitWidth
-halfPiAngleWithBitWidthOf (MkAngle _ _ _ _ _ _ validBitWidth) =
-  MkAngle 1 2 Oh Oh Oh Oh validBitWidth
+halfPiAngleWithBitWidthOf _ = MkAngle 1 2 Oh Oh Oh Oh

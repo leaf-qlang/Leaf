@@ -6,7 +6,7 @@ import Data.String
 import Data.Vect
 import Compiler.Backend.OpenQASM3.UnitaryGateSerializer
 import DSL.Circuit -- Circuit, ClassicalType, etc.
-import DSL.Core    -- QState, etc.
+import DSL.Core    -- QState
 import DSL.WireDeletion -- deleteAtDistinctWires
 
 %default total
@@ -34,7 +34,7 @@ OpenQasmVariableFor : ClassicalType -> Type
 OpenQasmVariableFor UnitTy     = ()
 OpenQasmVariableFor BitTy      = String
 OpenQasmVariableFor (BitsTy _) = String
-OpenQasmVariableFor (AngleTy _) = String -- TODO
+OpenQasmVariableFor (AngleTy _) = String -- TODO: return an angle result
 
 -- The OpenQASM 3 variables of the classical variables in scope, innermost first.
 data OpenQasmVariablesInScope : ClassicalContext -> Type where
@@ -156,7 +156,7 @@ todoCallSubroutineResultFor (AngleTy _) = "TODO_CallSubroutine_result"
 serializeCircuit :
   {t : ClassicalType} ->
   (qubitRegisterName : String) ->
-  Circuit ctx n m t ->
+  Circuit effect ctx n m t ->
   (wireQubits : Vect n RegisterQubit) ->
   OpenQasmVariablesInScope ctx ->
   State CircuitSerializationState (Vect m RegisterQubit, OpenQasmVariableFor t)
@@ -219,13 +219,23 @@ serializeCircuit {t} qubitRegisterName (CallSubroutine definition arguments wire
   -- The definition guarantees that every operand keeps its register qubit.
   pure (wireQubits, todoCallSubroutineResultFor t)
 
+-- TODO: write the def of the subroutine, once per definition, and a call of it
+-- with its arguments on the given wires. A gate modifier applies only to a
+-- gate, so an inverted call needs a def of its own, whose body is the inverse
+-- of the subroutine body.
+serializeCircuit qubitRegisterName (CallUnitarySubroutine definition inverted arguments wires) wireQubits _ = do
+  let operands = toList (map (wireOperand qubitRegisterName wireQubits) wires)
+  emitStatements ["TODO_CallUnitarySubroutine \{joinBy ", " operands};"]
+  -- The definition guarantees that every operand keeps its register qubit.
+  pure (wireQubits, ())
+
 -- The declaration of the output variable that returns a circuit's result. A
 -- unit result is not returned.
 outputDeclaration : ClassicalType -> List String
 outputDeclaration UnitTy     = []
 outputDeclaration BitTy      = ["output bit result;"]
 outputDeclaration (BitsTy k) = ["output \{bitArrayType k} result;"]
-outputDeclaration (AngleTy w) = [] -- TODO
+outputDeclaration (AngleTy w) = [] -- TODO: return an angle result
 
 -- The assignment of a circuit's result to the output variable, at the end of
 -- the program.
@@ -233,7 +243,7 @@ outputAssignment : (t : ClassicalType) -> OpenQasmVariableFor t -> List String
 outputAssignment UnitTy     _        = []
 outputAssignment BitTy      variable = ["result = \{variable};"]
 outputAssignment (BitsTy _) variable = ["result = \{variable};"]
-outputAssignment (AngleTy _) variable = [] -- TODO
+outputAssignment (AngleTy _) variable = [] -- TODO: return an angle result
 
 -- Puts the four sections of the program together, from the final serialization
 -- state and the variable that holds the circuit's result.
@@ -272,7 +282,7 @@ circuitToOpenQasm3 :
   {n : Nat} ->
   {t : ClassicalType} ->
   (qubitRegisterName : String) ->
-  Circuit [] n m t ->
+  Circuit effect [] n m t ->
   String
 circuitToOpenQasm3 {n} {t} qubitRegisterName circuit =
   let

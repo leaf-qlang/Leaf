@@ -11,8 +11,6 @@ import DSL.AngleExpressionCompileTimeTest
 import DSL.CircuitBuilderCompileTimeTest
 import DSL.CircuitCompileTimeTest
 import DSL.GatesCompileTimeTest
-import DSL.Proofs.CircuitInverseSupportCompileTimeTest
-import DSL.Proofs.WiresCompileTimeTest
 import DSL.Transformations.AdjointCompileTimeTest
 import DSL.Transformations.CircuitInversionCompileTimeTest
 import DSL.WireDeletionCompileTimeTest

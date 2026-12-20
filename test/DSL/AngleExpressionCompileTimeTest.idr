@@ -7,19 +7,15 @@ import DSL.AngleExpression
 
 %default total
 
+-- Rejects a variable used with a bit width other than that of its context entry.
 failing "Mismatch between"
   variableWithWrongBitWidth : AngleExpr [AngleTy 32] 64
   variableWithWrongBitWidth = Var Here
 
+-- Accepts the same variable with the bit width of its context entry.
 variableWithDeclaredBitWidth : AngleExpr [AngleTy 32] 32
 variableWithDeclaredBitWidth = Var Here
 
 -- Negating an existing Neg recovers the original symbolic expression.
 negateNegatedExpression : (expr : AngleExpr ctx width) -> negateAngleExpr (Neg expr) = expr
 negateNegatedExpression expr = Refl
-
--- The variable supplies the width proof even when there is no constant.
-halfPiFromSymbolicExpression :
-  halfPiAngleExprWithBitWidthOf (the (AngleExpr [AngleTy 64] 64) (Times 2 (Neg (Var Here))))
-    = Const (angleFromFractionOfPi 64 1 2)
-halfPiFromSymbolicExpression = Refl

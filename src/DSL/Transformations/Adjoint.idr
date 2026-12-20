@@ -8,7 +8,7 @@ import DSL.Gates
 public export
 adjointGateKind : {0 ctx : ClassicalContext} -> GateKind ctx arity -> GateKind ctx arity
 
--- 1-qbit Clifford + T
+-- 1-qubit Clifford + T
 adjointGateKind Id    = Id
 adjointGateKind X     = X
 adjointGateKind Y     = Y
@@ -43,7 +43,7 @@ adjointGateKind (GPHASE theta) = GPHASE (negateAngleExpr theta)
 
 adjointGateKind (P lambda) = P (negateAngleExpr lambda)
 
--- 2-qbit + 3-qbit: many of these are self-adjoint
+-- 2-qubit + 3-qubit: many of these are self-adjoint
 adjointGateKind CX    = CX
 adjointGateKind CY    = CY
 adjointGateKind CZ    = CZ

@@ -2,8 +2,6 @@ module DSL.Wires
 
 import Data.Vect
 import Data.Fin
--- Clients must see the All constructors to build Disjoint proofs by search.
-import public Data.Vect.Quantifiers
 -- Clients must find the wire-inequality proof hint that NotThere relies on.
 import public DSL.Proofs.WireInequality
 
@@ -21,10 +19,6 @@ data AllDistinct : Vect n a -> Type where
            NotElem x xs ->
            AllDistinct xs ->
            AllDistinct (x :: xs)
-
-public export
-Disjoint : {a : Type} -> Vect m a -> Vect n a -> Type
-Disjoint xs ys = Data.Vect.Quantifiers.All.All (\x => NotElem x ys) xs
 
 --------------------------------------------------------------------------------
 -- Deleting distinct wires from a register
