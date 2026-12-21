@@ -109,6 +109,7 @@ constEligibilityOutcome inputProgram =
 
 ||| A constant value written as the constructors that build it, so that a test
 ||| failure shows it, as in `ConstTuple [ConstInteger 1, ConstBool True]`.
+export
 showConstValue : ConstValue -> String
 showConstValue constValue =
   case constValue of
@@ -141,7 +142,7 @@ constantValuesOutcome inputProgram =
       case itemNode of
         ItemConst declaration => do
           checkConstEligibilityOfExpression typeTables topLevelItems declaration.constValue
-          constValue <- evaluateConstantExpression declaration.constValue
+          constValue <- evaluateConstantExpression typeTables declaration.constValue
           pure [(declaration.constName.nodeValue.nameNodeText, showConstValue constValue)]
         _ => Right []
 
