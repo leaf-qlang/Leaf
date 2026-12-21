@@ -12,6 +12,7 @@ import Compiler.Frontend.Resolver.ResolveScopesAndNames
 import Compiler.Frontend.Resolver.Validate
 import Compiler.Frontend.TypeChecker.ConstRules
 import Compiler.Frontend.TypeChecker.Data
+import Compiler.Frontend.TypeChecker.Phases.ConstEval
 import Compiler.Frontend.TypeChecker.Phases.TypedAstTranslation
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.TypeChecker.TypeCheck
@@ -74,6 +75,13 @@ typedAstDebugDump inputProgram =
       typedModule <- typeCheck resolvedModule
       pure (assert_total (showTypedAstDebug typedModule.typeTables typedModule.ast))
 
+topLevelItemEntries : ResolvedItem -> List (SymbolId, ResolvedItem)
+topLevelItemEntries resolvedItem@(MkAstNode _ _ itemNode) =
+  case itemNode of
+    ItemFunction declaration => [(declaration.functionName.nodeValue.nameNodeSymbolId, resolvedItem)]
+    ItemConst declaration => [(declaration.constName.nodeValue.nameNodeSymbolId, resolvedItem)]
+    _ => []
+
 ||| Run passes A and B, then the const-eligibility walk over every constant
 ||| initializer and every `const fn` body, in source order. `Right ()` when all
 ||| are eligible, otherwise the first error, shown.
@@ -82,13 +90,6 @@ constEligibilityOutcome : String -> Either String ()
 constEligibilityOutcome inputProgram =
   bimap show (const ()) (checkResolvedFixture checkEligibilityAfterBodies "test-fixture.rs" inputProgram)
   where
-    topLevelItemEntries : ResolvedItem -> List (SymbolId, ResolvedItem)
-    topLevelItemEntries resolvedItem@(MkAstNode _ _ itemNode) =
-      case itemNode of
-        ItemFunction declaration => [(declaration.functionName.nodeValue.nameNodeSymbolId, resolvedItem)]
-        ItemConst declaration => [(declaration.constName.nodeValue.nameNodeSymbolId, resolvedItem)]
-        _ => []
-
     checkItemConstEligibility : TypeTables -> SortedMap SymbolId ResolvedItem -> ResolvedItem -> Either TypeError ()
     checkItemConstEligibility typeTables topLevelItems (MkAstNode _ _ itemNode) =
       case itemNode of
@@ -105,6 +106,51 @@ constEligibilityOutcome inputProgram =
       let MkAstNode _ _ (MkSourceFileNode _ resolvedItems) = resolvedModule.ast
       let topLevelItems = fromList (concatMap topLevelItemEntries resolvedItems)
       traverse_ (checkItemConstEligibility typeTables topLevelItems) resolvedItems
+
+||| A constant value written as the constructors that build it, so that a test
+||| failure shows it, as in `ConstTuple [ConstInteger 1, ConstBool True]`.
+showConstValue : ConstValue -> String
+showConstValue constValue =
+  case constValue of
+    ConstInteger integerValue => "ConstInteger " ++ show integerValue
+    ConstFloat floatValue => "ConstFloat " ++ show floatValue
+    ConstBool booleanValue => "ConstBool " ++ show booleanValue
+    ConstUnit => "ConstUnit"
+    ConstTuple elementValues => "ConstTuple [" ++ joinBy ", " (map showElement (forget elementValues)) ++ "]"
+    ConstArray elementValues => "ConstArray [" ++ joinBy ", " (map showElement elementValues) ++ "]"
+    ConstAngle numerator denominator => "ConstAngle " ++ show numerator ++ " " ++ show denominator
+  where
+    showElement : ConstValue -> String
+    showElement elementValue = showConstValue (assert_smaller constValue elementValue)
+
+export
+shownConstantValues : List (String, ConstValue) -> List (String, String)
+shownConstantValues constantValues =
+  map (\(constantName, constValue) => (constantName, showConstValue constValue)) constantValues
+
+||| Run passes A and B, then the const-eligibility walk and the interpreter on
+||| every constant initializer, in source order. The name of each constant with
+||| its value shown, or the first error, shown.
+export
+constantValuesOutcome : String -> Either String (List (String, String))
+constantValuesOutcome inputProgram =
+  mapFst show (checkResolvedFixture evaluateConstantsAfterBodies "test-fixture.rs" inputProgram)
+  where
+    evaluateConstantInitializer : TypeTables -> SortedMap SymbolId ResolvedItem -> ResolvedItem -> Either TypeError (List (String, String))
+    evaluateConstantInitializer typeTables topLevelItems (MkAstNode _ _ itemNode) =
+      case itemNode of
+        ItemConst declaration => do
+          checkConstEligibilityOfExpression typeTables topLevelItems declaration.constValue
+          constValue <- evaluateConstantExpression declaration.constValue
+          pure [(declaration.constName.nodeValue.nameNodeText, showConstValue constValue)]
+        _ => Right []
+
+    evaluateConstantsAfterBodies : ResolvedModule -> Either TypeError (List (String, String))
+    evaluateConstantsAfterBodies resolvedModule = do
+      typeTables <- typeCheckSignaturesAndBodies resolvedModule
+      let MkAstNode _ _ (MkSourceFileNode _ resolvedItems) = resolvedModule.ast
+      let topLevelItems = fromList (concatMap topLevelItemEntries resolvedItems)
+      concat <$> traverse (evaluateConstantInitializer typeTables topLevelItems) resolvedItems
 
 ||| Run passes A, B and T only: signatures and bodies, then the typed AST. Effects
 ||| and ownership are not checked.

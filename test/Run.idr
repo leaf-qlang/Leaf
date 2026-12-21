@@ -32,6 +32,7 @@ import TypeChecker.EffectLatticeTest
 import TypeChecker.InferenceVariableTest
 import TypeChecker.NumericTest
 import TypeChecker.Phases.BodyCheckTest
+import TypeChecker.Phases.ConstEvalMachineTest
 import TypeChecker.Phases.SignatureCheckTest
 import TypeChecker.TypeTranslationTest
 import Utils.ASTDebugPrinterTest
@@ -62,6 +63,7 @@ suites =
   , ("TypeChecker.Phases.SignatureCheckTest", runSignatureCheckTests)
   , ("TypeChecker.Phases.BodyCheckTest", runBodyCheckTests)
   , ("TypeChecker.ConstRulesTest", runConstRulesTests)
+  , ("TypeChecker.Phases.ConstEvalMachineTest", runConstEvalMachineTests)
 --  , ("Examples.CompileCodeExamplesTest", runCompileCodeExamplesTests)
   ]
 

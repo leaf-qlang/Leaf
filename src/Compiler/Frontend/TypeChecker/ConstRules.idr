@@ -44,7 +44,7 @@ isConstPreludeFunctionCall : TypeTables -> (preludeName : String) -> List Resolv
 isConstPreludeFunctionCall typeTables preludeName callArguments =
   case the (Maybe (List NumericClass)) (traverse argumentNumericClass callArguments) of
     Nothing => False
-    Just argumentClasses => isJust (constOperationOfPreludeFunctionOverload preludeName argumentClasses)
+    Just argumentClasses => isJust (constOperationOfPreludeFunCall preludeName argumentClasses)
   where
     argumentNumericClass : ResolvedExpr -> Maybe NumericClass
     argumentNumericClass argument = do
@@ -76,7 +76,7 @@ isConstCall typeTables topLevelItems callInfo callArguments =
         FunctionCall functionSymbolId   => isConstFunctionCall typeTables topLevelItems functionSymbolId callArguments
         MethodCall methodSymbolId       => notImplemented __FILE__ {function = "isConstCall"} {feature = "method calls in constant expressions"}
         ValueCall                       => False
-        BuiltinCall builtin builtinForm => isJust (constOperationOfBuiltinOverload builtin builtinForm)
+        BuiltinCall builtin builtinForm => isJust (constOperationOfBuiltinCall builtin builtinForm)
 
 mutual
   ||| `Right ()` when a checked constant initializer, array length or repeat

@@ -162,15 +162,11 @@ preludeSignature preludeName =
     _ => Nothing
 
 export
-gateLeastEffect : String -> FunctionEffect
-gateLeastEffect gateName =
+lowestGateEffect : String -> FunctionEffect
+lowestGateEffect gateName =
   if gateName `elem` the (List String) ["I", "X", "CX", "CNOT", "CCX", "SWAP", "CSWAP"]
     then EffectUncompsafe
     else EffectUnitary
-
-export
-gateCapabilities : List SupportKind
-gateCapabilities = [SupportAdjoint, SupportCtrl]
 
 --------------------------------------------------------------------------------
 -- Compile-time operations of prelude functions and builtins
@@ -205,8 +201,8 @@ data ConstOperation
 ||| denominator of any two integer classes. The gates and Param have no numeric overloads
 ||| and are never const.
 export
-constOperationOfPreludeFunctionOverload : (preludeName : String) -> (argumentClasses : List NumericClass) -> Maybe ConstOperation
-constOperationOfPreludeFunctionOverload preludeName argumentClasses =
+constOperationOfPreludeFunCall : (preludeName : String) -> (argumentClasses : List NumericClass) -> Maybe ConstOperation
+constOperationOfPreludeFunCall preludeName argumentClasses =
   case (preludeName, argumentClasses) of
     ("abs", [argumentClass]) =>
       if argumentClass `elem` signedNumericClasses then Just ConstOperationAbs else Nothing
@@ -229,8 +225,8 @@ constOperationOfPreludeFunctionOverload preludeName argumentClasses =
 ||| The compile-time operation of a builtin's overload, or Nothing when it is not const.
 ||| Only `len` is: `rev` and the quantum builtins run only in a program.
 export
-constOperationOfBuiltinOverload : Builtin -> BuiltinForm -> Maybe ConstOperation
-constOperationOfBuiltinOverload builtin builtinForm =
+constOperationOfBuiltinCall : Builtin -> BuiltinForm -> Maybe ConstOperation
+constOperationOfBuiltinCall builtin builtinForm =
   case (builtin, builtinForm) of
     (BuiltinLen, NoOverload) => Just ConstOperationLen
     _ => Nothing
@@ -244,20 +240,22 @@ mathArity "min" = 2
 mathArity "max" = 2
 mathArity _     = 1
 
--- every Leaf gate returns the qbits it was given; GPHASE is given none and returns unit
-gateReturnType : (qbitArgumentCount : Nat) -> (qbitType : LeafType) -> LeafType
-gateReturnType Z _ = LeafUnitType
-gateReturnType (S Z) qbitType = qbitType
-gateReturnType (S (S qbitCountBeyondTwo)) qbitType = LeafTupleType (qbitType ::: replicate (S qbitCountBeyondTwo) qbitType)
+-- A Leaf gate hands back the qbits it takes, in order: none gives unit (GPHASE takes
+-- none), one gives the qbit itself, and several give a tuple of them.
+returnTypeOfHandedBackQbits : (qbitParameterTypes : List LeafType) -> LeafType
+returnTypeOfHandedBackQbits [] = LeafUnitType
+returnTypeOfHandedBackQbits [qbitParameterType] = qbitParameterType
+returnTypeOfHandedBackQbits (firstQbitParameterType :: remainingQbitParameterTypes) =
+  LeafTupleType (firstQbitParameterType ::: remainingQbitParameterTypes)
 
 -- builds the function type of a prelude gate
 gateFunctionType : (gateName : String) -> (angleArgumentCount : Nat) -> (qbitArgumentCount : Nat) -> LeafType
 gateFunctionType gateName angleArgumentCount qbitArgumentCount =
-  let angleType = LeafPrimitiveType TypPrimAngle64
-      qbitType  = LeafQuantumQualifiedType QuantumUsageLinear (LeafPrimitiveType TypPrimQbit)
-      parameterTypes = replicate angleArgumentCount angleType ++ replicate qbitArgumentCount qbitType
-  in LeafFunctionType (gateLeastEffect gateName) gateCapabilities parameterTypes
-       (gateReturnType qbitArgumentCount qbitType)
+  let angleParameterTypes = replicate angleArgumentCount (LeafPrimitiveType TypPrimAngle64)
+      qbitParameterTypes  = replicate qbitArgumentCount (LeafQuantumQualifiedType QuantumUsageLinear (LeafPrimitiveType TypPrimQbit))
+  in LeafFunctionType (lowestGateEffect gateName) [SupportAdjoint, SupportCtrl]
+       (angleParameterTypes ++ qbitParameterTypes)
+       (returnTypeOfHandedBackQbits qbitParameterTypes)
 
 public export
 preludeValueType : String -> InferredType
