@@ -208,6 +208,86 @@ floatTests = Test.do
     constantValuesOutcome "const A: f32 = 0.1 as f32; const B: f64 = 0.1f32 as f64;"
       `shouldBe` Right (shownConstantValues [("A", ConstFloat 0.10000000149011612), ("B", ConstFloat 0.10000000149011612)])
 
+-- An assignment writes a local's storage location, so every later read sees it.
+mutableLocalTests : List TestResult
+mutableLocalTests = Test.do
+  test "an assignment replaces a local's value, and gives a let without an initializer its value" $
+    constantValuesOutcome "const N: u32 = { let mut a = 1; a = 5; a }; const M: u32 = { let a; a = 7; a };"
+      `shouldBe` Right (shownConstantValues [("N", ConstInteger 5), ("M", ConstInteger 7)])
+
+  -- B is 101 only if `b <<= 1` drops the u8's high bit; at a wider type B
+  -- would be 229.
+  test "a compound assignment applies its operator at the local's type" $
+    constantValuesOutcome "const A: i32 = { let mut a = 7; a -= 10; a *= 5; a /= 2; a %= 4; a += 1; a }; const B: u8 = { let mut b: u8 = 0b1010_1010; b <<= 1; b >>= 1; b ^= 0x0F; b |= 0x40; b &= 0xF7; b };"
+      `shouldBe` Right (shownConstantValues [("A", ConstInteger (-2)), ("B", ConstInteger 101)])
+
+  test "a compound assignment that overflows is ArithmeticOverflow at the statement" $
+    constantValuesOutcome "const X: u8 = { let mut a: u8 = 255; a += 1; a };"
+      `shouldBe` Left (show (ArithmeticOverflow u8 (spanAt 1 38)))
+
+  -- As in Rust for primitive types, the value runs first, so x is 5 when it is
+  -- read; reading x first would give 2.
+  test "a compound assignment evaluates its value before it reads the local" $
+    constantValuesOutcome "const N: i32 = { let mut x = 1; x += { x = 5; 1 }; x };"
+      `shouldBe` Right (shownConstantValues [("N", ConstInteger 6)])
+
+  test "reading a local before any assignment is UninitializedPlace at the read" $
+    constantValuesOutcome "const N: u32 = { let a: u32; a };"
+      `shouldBe` Left (show (UninitializedPlace "a" (spanAt 1 30)))
+
+  test "a compound assignment to a local before any assignment is UninitializedPlace at the target" $
+    constantValuesOutcome "const N: u32 = { let mut a: u32; a += 1; a };"
+      `shouldBe` Left (show (UninitializedPlace "a" (spanAt 1 34)))
+
+  test "a wildcard let evaluates its initializer and binds nothing" $
+    constantValuesOutcome "const N: i32 = { let mut a = 1; let _ = { a = 2; 3 }; a };"
+      `shouldBe` Right (shownConstantValues [("N", ConstInteger 2)])
+
+  test "a unit pattern binds nothing, with or without an initializer" $
+    constantValuesOutcome "const A: i32 = { let (); 1 }; const B: i32 = { let () = (); 1 };"
+      `shouldBe` Right (shownConstantValues [("A", ConstInteger 1), ("B", ConstInteger 1)])
+
+  test "a let naming a unit constant binds nothing" $
+    constantValuesOutcome "const UNIT: () = (); const N: i32 = { let UNIT = (); 1 };"
+      `shouldBe` Right (shownConstantValues [("UNIT", ConstUnit), ("N", ConstInteger 1)])
+
+controlFlowTests : List TestResult
+controlFlowTests = Test.do
+  test "if takes its then block when the condition holds and its else block otherwise" $
+    constantValuesOutcome "const A: u32 = if 1 < 2 { 10 } else { 20 }; const B: u32 = if 1 > 2 { 10 } else { 20 };"
+      `shouldBe` Right (shownConstantValues [("A", ConstInteger 10), ("B", ConstInteger 20)])
+
+  test "an else if chain takes the first branch whose condition holds" $
+    constantValuesOutcome "const A: u32 = { let n = 2; if n == 1 { 10 } else if n == 2 { 20 } else { 30 } }; const B: u32 = { let n = 3; if n == 1 { 10 } else if n == 2 { 20 } else { 30 } };"
+      `shouldBe` Right (shownConstantValues [("A", ConstInteger 20), ("B", ConstInteger 30)])
+
+  test "an if without else runs its block only when the condition holds, and the block's assignments stay" $
+    constantValuesOutcome "const N: u32 = { let mut a = 1; if a == 1 { a = 2; } if a == 1 { a = 3; } a };"
+      `shouldBe` Right (shownConstantValues [("N", ConstInteger 2)])
+
+  -- Pass B records a BitToBool coercion on a bit condition.
+  test "a bit condition of an if or a while holds when the bit is 1" $
+    constantValuesOutcome "const A: u32 = { let b: bit = 1; if b { 1 } else { 0 } }; const B: u32 = { let b: bit = 0; if b { 1 } else { 0 } }; const W: u32 = { let mut b: bit = 1; let mut n = 0; while b { n += 1; b = 0; } n };"
+      `shouldBe` Right (shownConstantValues [("A", ConstInteger 1), ("B", ConstInteger 0), ("W", ConstInteger 1)])
+
+  -- P's break passes the cast, the multiplication and the let it interrupts.
+  test "a loop runs its body until a break, whose value is the loop's" $
+    constantValuesOutcome "const N: u32 = { let mut i = 0; loop { i += 1; if i == 5 { break i * 10; } } }; const M: u32 = { let mut i = 0; loop { if i == 3 { break; } i += 1; } i }; const P: u32 = loop { let x = 2 * ({ break 7; } as u32); };"
+      `shouldBe` Right (shownConstantValues [("N", ConstInteger 50), ("M", ConstInteger 3), ("P", ConstInteger 7)])
+
+  test "while runs its body while the condition holds, possibly never, and a break ends it" $
+    constantValuesOutcome "const S: u32 = { let mut i = 0; let mut s = 0; while i < 5 { i += 1; s += i; } s }; const Z: u32 = { let mut s = 7; while s > 10 { s = 0; } s }; const B: u32 = { let mut i = 0; while true { i += 1; if i == 4 { break; } } i };"
+      `shouldBe` Right (shownConstantValues [("S", ConstInteger 15), ("Z", ConstInteger 7), ("B", ConstInteger 4)])
+
+  -- In W, a continue that skipped the condition would never end the loop.
+  test "continue skips the rest of the body and starts the next iteration, after a while's condition" $
+    constantValuesOutcome "const W: u32 = { let mut i = 0; let mut s = 0; while i < 6 { i += 1; if i % 2 == 0 { continue; } s += i; } s }; const L: u32 = { let mut i = 0; let mut s = 0; loop { i += 1; if i > 6 { break s; } if i % 2 == 0 { continue; } s += i; } };"
+      `shouldBe` Right (shownConstantValues [("W", ConstInteger 9), ("L", ConstInteger 9)])
+
+  test "break and continue go to the innermost loop" $
+    constantValuesOutcome "const N: u32 = { let mut total = 0; let mut i = 0; while i < 3 { i += 1; let mut j = 0; loop { j += 1; if j > i { break; } if j == 1 { continue; } total += 1; } } total };"
+      `shouldBe` Right (shownConstantValues [("N", ConstInteger 3)])
+
 --------------------------------------------------------------------------------
 -- The step budget
 --------------------------------------------------------------------------------
@@ -243,18 +323,20 @@ handBuiltExpressionOutcome expression =
     Right constValue => Right (showConstValue constValue)
 
 -- Starting the block is one step; each `();` takes two, one to evaluate `()`
--- and one to hand its value to the rest of the block; delivering the block's
--- value with nothing left to do is one more. So 499999 statements take
--- 1 + 2 * 499999 + 1 = 1000000 steps, the whole budget, and a final `()` takes
--- one step more, to evaluate it.
+-- and one to hand its value to the rest of the block; a final `()` takes one,
+-- to evaluate it; handing the block's value to the release of its storage is
+-- one more, and delivering it with nothing left to do is the last. So 499998
+-- statements and a final `()` take 1 + 2 * 499998 + 1 + 1 + 1 = 1000000 steps,
+-- the whole budget, and 499999 statements without a final `()` take one step
+-- more.
 stepBudgetTests : List TestResult
 stepBudgetTests = Test.do
   test "an evaluation that takes the whole step budget finishes" $
-    handBuiltExpressionOutcome (blockOfUnitStatements 499999 Nothing)
+    handBuiltExpressionOutcome (blockOfUnitStatements 499998 (Just unitLiteralExpression))
       `shouldBe` Right "ConstUnit"
 
   test "one step past the budget is ConstEvaluationLimitExceeded at the evaluated expression" $
-    handBuiltExpressionOutcome (blockOfUnitStatements 499999 (Just unitLiteralExpression))
+    handBuiltExpressionOutcome (blockOfUnitStatements 499999 Nothing)
       `shouldBe` Left (show (ConstEvaluationLimitExceeded (spanAt 1 15)))
 
 export
@@ -268,5 +350,7 @@ runConstEvalMachineTests =
     , boolAndBitOperatorTests
     , castTests
     , floatTests
+    , mutableLocalTests
+    , controlFlowTests
     , stepBudgetTests
     ]

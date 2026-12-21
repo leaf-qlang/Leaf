@@ -30,7 +30,8 @@ import Compiler.Frontend.Token
 -- constant's initializer, an array length or a repeat count. The interpreter
 -- is a machine kept apart from TypeCheckerState. Its call frame maps the
 -- SymbolId of each local to a location in the machine's storage, where the
--- local's value is read and written. The machine either starts evaluating an
+-- local's value is read and written; a block releases the locations its
+-- bindings got when it ends. The machine either starts evaluating an
 -- expression or hands a control result to the innermost continuation on its
 -- stack, which holds what remains to be done with that result, such as the
 -- rest of a block. The runner makes one transition per step, so no evaluation
@@ -60,12 +61,19 @@ data ControlResult
 ||| What remains to be done once the expression being evaluated produces its result.
 data Continuation
   = ContinueBlockAfterStatement (List ResolvedStatement) (Maybe ResolvedExpr)      -- a block's statements still to run, and its final expression
+  | ReleaseBlockStorage Nat                                                        -- the first storage location a block's bindings could get, released from when the block ends
   | BindLetPattern ResolvedPattern                                                 -- a let's pattern, to bind to its initializer's value
   | ApplyCoercions (List Coercion)                                                 -- the coercions pass B recorded for the expression, in the order they apply
   | ApplyUnaryOperator SourceSpan UnaryOperator LeafType                           -- operation span, operator, operand type
   | EvaluateRightOperand SourceSpan BinaryOperator LeafType LeafType ResolvedExpr  -- operation span, operator, left and right operand types, right operand
   | ApplyBinaryOperator SourceSpan BinaryOperator LeafType MachineValue LeafType   -- operation span, operator, left operand type and value, right operand type
   | ApplyCast SourceSpan LeafType LeafType                                         -- cast span, source type, target type
+  | AssignToLocal SourceSpan AssignmentOperator ResolvedName LeafType LeafType      -- statement span, operator, target local, its type, the value's type
+  | ChooseIfBranch ResolvedBlock (ClassicalElseNode ResolvedAstPhase)              -- an if's then block and else branch, awaiting the condition
+  | RepeatLoopBody ResolvedBlock                                                   -- a loop's body, run again when it finishes or continues; a break ends the loop
+  | CheckWhileCondition ResolvedExpr ResolvedBlock                                 -- a while's condition and body, awaiting the condition
+  | RepeatWhileBody ResolvedExpr ResolvedBlock                                     -- a while's condition and body, awaiting the body's end; a break ends the loop
+  | BreakWithValue                                                                 -- a break, awaiting its value
 
 data MachineAction
   = EvaluateExpression ResolvedExpr                                                -- an expression whose evaluation has not started
@@ -93,6 +101,13 @@ recordedExpressionType typeTables expressionNodeId =
   case lookup expressionNodeId typeTables.expressionTypes of
     Just expressionType => expressionType
     Nothing => unreachable __FILE__ {function = "recordedExpressionType"} {reason = "pass B records the type of every expression it checks"}
+
+||| The type pass B recorded for a local.
+recordedLocalType : TypeTables -> SymbolId -> LeafType
+recordedLocalType typeTables localSymbolId =
+  case map (.symbolType) (lookup localSymbolId typeTables.symbols) of
+    Just (ResolvedType localType) => localType
+    _ => unreachable __FILE__ {function = "recordedLocalType"} {reason = "pass B records the type of every local it binds"}
 
 booleanOfMachineValue : MachineValue -> Bool
 booleanOfMachineValue machineValue =
@@ -283,31 +298,83 @@ applyCoercion coercedValue coercion =
 -- Transitions
 --------------------------------------------------------------------------------
 
-||| Binds a let's pattern to its initializer's value: a name gets a new storage
-||| location holding the value. The let statement's own result is unit.
-bindLetPattern : ResolvedPattern -> MachineValue -> ConstEvaluationMachine -> ConstEvaluationMachine
-bindLetPattern (MkAstNode _ _ patternNode) boundValue machine =
+||| Binds a let's pattern to its initializer's value: a name, `mut` or not, gets
+||| a new storage location holding the value, and `_`, `()` and a unit constant
+||| bind nothing and take no storage. Without an
+||| initializer, a name's new location holds no value until an assignment
+||| writes one. The let statement's own result is unit.
+bindLetPattern : ResolvedPattern -> (initializerValue : Maybe MachineValue) -> ConstEvaluationMachine -> ConstEvaluationMachine
+bindLetPattern (MkAstNode _ _ patternNode) initializerValue machine =
   case patternNode of
     PatternName _ (MkAstNode _ _ binderName) =>
       let bindingLocation = machine.nextFreeStorageLocation
+          storageAfterBinding : SortedMap Nat MachineValue
+          storageAfterBinding =
+            case initializerValue of
+              Just boundValue => insert bindingLocation boundValue machine.valuesByStorageLocation
+              Nothing => machine.valuesByStorageLocation
       in { localStorageLocations $= insert binderName.nameNodeSymbolId bindingLocation
-         , valuesByStorageLocation $= insert bindingLocation boundValue
+         , valuesByStorageLocation := storageAfterBinding
          , nextFreeStorageLocation := S bindingLocation
          , nextAction := DeliverControlResult (NormalResult MachineUnit)
          } machine
-    PatternWildcard => notImplemented __FILE__ {function = "bindLetPattern"} {feature = "wildcard let patterns in constant evaluation"}
-    PatternPath _ => notImplemented __FILE__ {function = "bindLetPattern"} {feature = "constant let patterns in constant evaluation"}
-    PatternLiteral _ => notImplemented __FILE__ {function = "bindLetPattern"} {feature = "unit let patterns in constant evaluation"}
+    PatternWildcard => { nextAction := DeliverControlResult (NormalResult MachineUnit) } machine
+    -- Pass B accepts a constant pattern in a let only for a constant of type
+    -- (), which matches the one value of that type, so the constant is not read.
+    PatternPath _ => { nextAction := DeliverControlResult (NormalResult MachineUnit) } machine
+    PatternLiteral (MkAstNode _ _ LiteralUnit) => { nextAction := DeliverControlResult (NormalResult MachineUnit) } machine
+    PatternLiteral _ => unreachable __FILE__ {function = "bindLetPattern"} {reason = "pass B rejects a literal let pattern other than () as RefutableBindingPattern"}
     PatternParenthesized _ => unreachable __FILE__ {function = "bindLetPattern"} {reason = "parenthesized patterns should have been removed during the desugaring phase"}
     PatternTuple _ => notImplemented __FILE__ {function = "bindLetPattern"} {feature = "tuple let patterns in constant evaluation"}
     PatternArray _ => notImplemented __FILE__ {function = "bindLetPattern"} {feature = "array let patterns in constant evaluation"}
     PatternStruct _ _ => notImplemented __FILE__ {function = "bindLetPattern"} {feature = "struct patterns"}
     PatternEnumTuple _ _ => notImplemented __FILE__ {function = "bindLetPattern"} {feature = "enum tuple patterns"}
 
+||| The binary operator a compound assignment applies, or Nothing for `=`.
+compoundAssignmentBinaryOperator : AssignmentOperator -> Maybe BinaryOperator
+compoundAssignmentBinaryOperator assignmentOperator =
+  case assignmentOperator of
+    AssignValue => Nothing
+    AssignAdd => Just BinaryAdd
+    AssignSubtract => Just BinarySubtract
+    AssignMultiply => Just BinaryMultiply
+    AssignDivide => Just BinaryDivide
+    AssignRemainder => Just BinaryRemainder
+    AssignBitAnd => Just BinaryBitAnd
+    AssignBitOr => Just BinaryBitOr
+    AssignBitXor => Just BinaryBitXor
+    AssignShiftLeft => Just BinaryShiftLeft
+    AssignShiftRight => Just BinaryShiftRight
+
+||| Writes an assignment's value, already evaluated, to its target local. A
+||| compound assignment reads the local only then, so it sees an assignment the
+||| value made, as Rust does for primitive types, and applies its operator at
+||| the local's type, with any error at the statement. A compound assignment to
+||| a local that holds no value yet is UninitializedPlace at the target.
+assignToLocal : (statementSpan : SourceSpan) -> AssignmentOperator -> (target : ResolvedName) -> (targetType : LeafType) -> (valueType : LeafType) -> MachineValue -> ConstEvaluationMachine -> Either TypeError ConstEvaluationMachine
+assignToLocal statementSpan assignmentOperator (MkAstNode targetInfo _ targetName) targetType valueType assignedValue machine =
+  case lookup targetName.nameNodeSymbolId machine.localStorageLocations of
+    Nothing => notImplemented __FILE__ {function = "assignToLocal"} {feature = "assignment to names other than locals bound earlier in the same constant expression"}
+    Just storageLocation =>
+      case compoundAssignmentBinaryOperator assignmentOperator of
+        Nothing => Right (writeValueAndDeliverUnit storageLocation assignedValue)
+        Just binaryOperator =>
+          case lookup storageLocation machine.valuesByStorageLocation of
+            Nothing => Left (UninitializedPlace targetName.nameNodeText targetInfo.span)
+            Just currentValue =>
+              writeValueAndDeliverUnit storageLocation <$> applyBinaryOperator statementSpan binaryOperator targetType currentValue valueType assignedValue
+  where
+    writeValueAndDeliverUnit : (storageLocation : Nat) -> MachineValue -> ConstEvaluationMachine
+    writeValueAndDeliverUnit storageLocation storedValue =
+      { valuesByStorageLocation $= insert storageLocation storedValue
+      , nextAction := DeliverControlResult (NormalResult MachineUnit)
+      } machine
+
 ||| Starts a statement of a block whose remaining part is already on the
-||| continuation stack. That continuation discards the statement's value.
-startStatement : ResolvedStatement -> ConstEvaluationMachine -> ConstEvaluationMachine
-startStatement (MkAstNode _ _ statementNode) machine =
+||| continuation stack. That continuation discards the statement's value. An
+||| assignment evaluates its value before its target, as in Rust.
+startStatement : TypeTables -> ResolvedStatement -> ConstEvaluationMachine -> ConstEvaluationMachine
+startStatement typeTables (MkAstNode statementInfo _ statementNode) machine =
   case statementNode of
     StatementLet (MkLetBindingNode _ letPattern _ letInitializer) =>
       case letInitializer of
@@ -315,37 +382,93 @@ startStatement (MkAstNode _ _ statementNode) machine =
           { nextAction := EvaluateExpression initializerValue, continuationStack $= (BindLetPattern letPattern ::) } machine
         Just (MkLetInitializerNode (MkAstNode _ _ InitializerAutoUncompute) _) =>
           unreachable __FILE__ {function = "startStatement"} {reason = "ConstRules rejects a := initializer"}
-        Nothing => notImplemented __FILE__ {function = "startStatement"} {feature = "a let without an initializer in constant evaluation"}
-    StatementAssignment _ => notImplemented __FILE__ {function = "startStatement"} {feature = "assignment in constant evaluation"}
+        Nothing => bindLetPattern letPattern Nothing machine
+    StatementAssignment (MkAssignmentNode (MkAstNode _ _ assignmentTarget) (MkAstNode _ _ assignmentOperator) assignmentValue) =>
+      case assignmentTarget of
+        AssignTargetName target@(MkAstNode _ _ targetName) =>
+          let targetType = recordedLocalType typeTables targetName.nameNodeSymbolId
+              valueType = recordedExpressionType typeTables assignmentValue.astInfo.nodeId
+          in { nextAction := EvaluateExpression assignmentValue
+             , continuationStack $= (AssignToLocal statementInfo.span assignmentOperator target targetType valueType ::)
+             } machine
+        AssignTargetIndex _ _ => notImplemented __FILE__ {function = "startStatement"} {feature = "assignment to array elements in constant evaluation"}
+        AssignTargetField _ _ => notImplemented __FILE__ {function = "startStatement"} {feature = "assignment to struct fields in constant evaluation"}
+        AssignTargetTupleIndex _ _ => notImplemented __FILE__ {function = "startStatement"} {feature = "assignment to tuple fields in constant evaluation"}
+        AssignTargetDereference _ => notImplemented __FILE__ {function = "startStatement"} {feature = "assignment through references in constant evaluation"}
     StatementSemiExpression statementExpression => { nextAction := EvaluateExpression statementExpression } machine
     StatementExpression statementExpression => { nextAction := EvaluateExpression statementExpression } machine
 
 ||| Continues a block: starts its next statement, after pushing what remains of
 ||| the block, or else evaluates its final expression, whose value is the
 ||| block's. A block without a final expression has the value unit.
-startRemainingBlock : List ResolvedStatement -> Maybe ResolvedExpr -> ConstEvaluationMachine -> ConstEvaluationMachine
-startRemainingBlock blockStatements finalExpression machine =
+startRemainingBlock : TypeTables -> List ResolvedStatement -> Maybe ResolvedExpr -> ConstEvaluationMachine -> ConstEvaluationMachine
+startRemainingBlock typeTables blockStatements finalExpression machine =
   case blockStatements of
     statement :: remainingStatements =>
-      startStatement statement ({ continuationStack $= (ContinueBlockAfterStatement remainingStatements finalExpression ::) } machine)
+      startStatement typeTables statement ({ continuationStack $= (ContinueBlockAfterStatement remainingStatements finalExpression ::) } machine)
     [] =>
       case finalExpression of
         Just finalValueExpression => { nextAction := EvaluateExpression finalValueExpression } machine
         Nothing => { nextAction := DeliverControlResult (NormalResult MachineUnit) } machine
 
-||| A local's value is read from the storage location its binding recorded.
-readLocal : SymbolId -> ConstEvaluationMachine -> ConstEvaluationMachine
-readLocal symbolId machine =
-  case lookup symbolId machine.localStorageLocations of
+||| Starts a block: a block expression, a branch of an if or a loop's body.
+||| Below its statements it pushes the release of the storage locations its
+||| bindings will get, from the next free one on.
+startBlock : TypeTables -> ResolvedBlock -> ConstEvaluationMachine -> ConstEvaluationMachine
+startBlock typeTables (MkAstNode _ _ (MkBlockNode _ blockStatements finalExpression)) machine =
+  startRemainingBlock typeTables blockStatements finalExpression
+    ({ continuationStack $= (ReleaseBlockStorage machine.nextFreeStorageLocation ::) } machine)
+
+||| Releases the storage locations a block gave out, once the block ends with a
+||| value or a jump: every location from the first one its bindings could get
+||| up to the next free one, those of the blocks it ran included. So a loop does
+||| not keep the values of earlier iterations' locals. The next free location
+||| stays where it is, so no location is given out twice.
+releaseBlockStorage : (firstBlockStorageLocation : Nat) -> ConstEvaluationMachine -> ConstEvaluationMachine
+releaseBlockStorage firstBlockStorageLocation machine =
+  let blockStorageLocationCount = minus machine.nextFreeStorageLocation firstBlockStorageLocation
+  in { valuesByStorageLocation := deleteStorageLocations firstBlockStorageLocation blockStorageLocationCount machine.valuesByStorageLocation } machine
+  where
+    deleteStorageLocations : (firstLocation : Nat) -> (locationCount : Nat) -> SortedMap Nat MachineValue -> SortedMap Nat MachineValue
+    deleteStorageLocations _ Z storage = storage
+    deleteStorageLocations location (S remainingLocationCount) storage =
+      deleteStorageLocations (S location) remainingLocationCount (delete location storage)
+
+||| Starts an if with its condition, whose value picks the branch. The desugarer
+||| gives every if an else branch, `else { () }` when none is written.
+startIf : ClassicalIfNode ResolvedAstPhase -> ConstEvaluationMachine -> ConstEvaluationMachine
+startIf (MkClassicalIfNode ifCondition ifThenBlock ifElseBranch) machine =
+  case ifElseBranch of
+    Just elseBranch => { nextAction := EvaluateExpression ifCondition, continuationStack $= (ChooseIfBranch ifThenBlock elseBranch ::) } machine
+    Nothing => unreachable __FILE__ {function = "startIf"} {reason = "the desugarer gives every if an else block"}
+
+||| Runs a loop's body once more, with the loop waiting for it to finish.
+startLoopIteration : TypeTables -> ResolvedBlock -> ConstEvaluationMachine -> ConstEvaluationMachine
+startLoopIteration typeTables loopBody machine =
+  startBlock typeTables loopBody ({ continuationStack $= (RepeatLoopBody loopBody ::) } machine)
+
+||| Evaluates a while's condition, whose value decides whether the body runs.
+startWhileCondition : (whileCondition : ResolvedExpr) -> (whileBody : ResolvedBlock) -> ConstEvaluationMachine -> ConstEvaluationMachine
+startWhileCondition whileCondition whileBody machine =
+  { nextAction := EvaluateExpression whileCondition, continuationStack $= (CheckWhileCondition whileCondition whileBody ::) } machine
+
+||| A local's value is read from the storage location its binding recorded. A
+||| local declared without an initializer and not assigned since holds no
+||| value: reading it is UninitializedPlace at the read.
+readLocal : (readSpan : SourceSpan) -> ResolvedNameNode -> ConstEvaluationMachine -> Either TypeError ConstEvaluationMachine
+readLocal readSpan localName machine =
+  case lookup localName.nameNodeSymbolId machine.localStorageLocations of
     Just storageLocation =>
       case lookup storageLocation machine.valuesByStorageLocation of
-        Just storedValue => { nextAction := DeliverControlResult (NormalResult storedValue) } machine
-        Nothing => unreachable __FILE__ {function = "readLocal"} {reason = "a binding records a location only together with its value"}
+        Just storedValue => Right ({ nextAction := DeliverControlResult (NormalResult storedValue) } machine)
+        Nothing => Left (UninitializedPlace localName.nameNodeText readSpan)
     Nothing => notImplemented __FILE__ {function = "readLocal"} {feature = "names other than locals bound earlier in the same constant expression"}
 
 ||| Starts an expression. An operator or a cast evaluates its operands first,
-||| left to right, and is applied by the continuation it pushes.
-startEvaluatingExpression : TypeTables -> ResolvedExpr -> ConstEvaluationMachine -> ConstEvaluationMachine
+||| left to right, and is applied by the continuation it pushes. A `loop` or a
+||| `while` waits below its body for the body to finish, and takes the `break`
+||| or `continue` its body produces.
+startEvaluatingExpression : TypeTables -> ResolvedExpr -> ConstEvaluationMachine -> Either TypeError ConstEvaluationMachine
 startEvaluatingExpression typeTables (MkAstNode expressionInfo _ expressionNode) machine =
   case expressionNode of
     ExprLiteral (MkAstNode _ _ literalNode) =>
@@ -377,7 +500,7 @@ startEvaluatingExpression typeTables (MkAstNode expressionInfo _ expressionNode)
         LiteralBoolean booleanValue => deliverValue (MachineBool booleanValue)
         LiteralUnit => deliverValue MachineUnit
         LiteralQuantumState _ => unreachable __FILE__ {function = "startEvaluatingExpression"} {reason = "ConstRules rejects quantum state literals"}
-    ExprName (MkAstNode _ _ resolvedName) => readLocal resolvedName.nameNodeSymbolId machine
+    ExprName (MkAstNode _ _ resolvedName) => readLocal expressionInfo.span resolvedName machine
     ExprPath _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "paths in constant evaluation"}
     ExprBuiltin _ => unreachable __FILE__ {function = "startEvaluatingExpression"} {reason = "pass B accepts a builtin only as a callee"}
     ExprSelf _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "self in constant evaluation"}
@@ -397,49 +520,54 @@ startEvaluatingExpression typeTables (MkAstNode expressionInfo _ expressionNode)
         UnaryDereference => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "dereferences in constant evaluation"}
         _ =>
           let operandType = recordedExpressionType typeTables operand.astInfo.nodeId
-          in { nextAction := EvaluateExpression operand
-             , continuationStack $= (ApplyUnaryOperator expressionInfo.span unaryOperator operandType ::)
-             } machine
+          in Right ({ nextAction := EvaluateExpression operand
+                    , continuationStack $= (ApplyUnaryOperator expressionInfo.span unaryOperator operandType ::)
+                    } machine)
     ExprBinary (MkAstNode _ _ binaryOperator) leftOperand rightOperand =>
       let leftType = recordedExpressionType typeTables leftOperand.astInfo.nodeId
           rightType = recordedExpressionType typeTables rightOperand.astInfo.nodeId
-      in { nextAction := EvaluateExpression leftOperand
-         , continuationStack $= (EvaluateRightOperand expressionInfo.span binaryOperator leftType rightType rightOperand ::)
-         } machine
+      in Right ({ nextAction := EvaluateExpression leftOperand
+                , continuationStack $= (EvaluateRightOperand expressionInfo.span binaryOperator leftType rightType rightOperand ::)
+                } machine)
     ExprRange _ _ _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "ranges in constant evaluation"}
     -- The cast's own recorded type is its target type.
     ExprCast operand _ =>
       let sourceType = recordedExpressionType typeTables operand.astInfo.nodeId
           targetType = recordedExpressionType typeTables expressionInfo.nodeId
-      in { nextAction := EvaluateExpression operand
-         , continuationStack $= (ApplyCast expressionInfo.span sourceType targetType ::)
-         } machine
-    ExprBlock (MkAstNode _ _ (MkBlockNode _ blockStatements finalExpression)) => startRemainingBlock blockStatements finalExpression machine
-    ExprIf _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "if in constant evaluation"}
+      in Right ({ nextAction := EvaluateExpression operand
+                , continuationStack $= (ApplyCast expressionInfo.span sourceType targetType ::)
+                } machine)
+    ExprBlock block => Right (startBlock typeTables block machine)
+    ExprIf ifNode => Right (startIf ifNode machine)
     ExprQIf _ => unreachable __FILE__ {function = "startEvaluatingExpression"} {reason = "ConstRules rejects qif"}
     ExprSIf _ => unreachable __FILE__ {function = "startEvaluatingExpression"} {reason = "ConstRules rejects sif"}
     ExprMatch _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "match in constant evaluation"}
     ExprQMatch _ => unreachable __FILE__ {function = "startEvaluatingExpression"} {reason = "ConstRules rejects qmatch"}
     ExprSMatch _ => unreachable __FILE__ {function = "startEvaluatingExpression"} {reason = "ConstRules rejects smatch"}
-    ExprLoop _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "loop in constant evaluation"}
-    ExprWhile _ _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "while in constant evaluation"}
+    ExprLoop loopBody => Right (startLoopIteration typeTables loopBody machine)
+    ExprWhile whileCondition whileBody => Right (startWhileCondition whileCondition whileBody machine)
     ExprFor _ _ _ => unreachable __FILE__ {function = "startEvaluatingExpression"} {reason = "ConstRules rejects for loops"}
-    ExprBreak _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "break in constant evaluation"}
-    ExprContinue => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "continue in constant evaluation"}
+    -- A `break` without a value breaks with unit.
+    ExprBreak Nothing => Right ({ nextAction := DeliverControlResult (BreakResult MachineUnit) } machine)
+    ExprBreak (Just breakValue) => Right ({ nextAction := EvaluateExpression breakValue, continuationStack $= (BreakWithValue ::) } machine)
+    ExprContinue => Right ({ nextAction := DeliverControlResult ContinueResult } machine)
     ExprReturn _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "return in constant evaluation"}
     ExprCtrl _ => unreachable __FILE__ {function = "startEvaluatingExpression"} {reason = "ConstRules rejects ctrl"}
     ExprAdjoint _ => unreachable __FILE__ {function = "startEvaluatingExpression"} {reason = "ConstRules rejects adjoint"}
   where
-    deliverValue : MachineValue -> ConstEvaluationMachine
-    deliverValue producedValue = { nextAction := DeliverControlResult (NormalResult producedValue) } machine
+    deliverValue : MachineValue -> Either TypeError ConstEvaluationMachine
+    deliverValue producedValue = Right ({ nextAction := DeliverControlResult (NormalResult producedValue) } machine)
 
 ||| Carries out a continuation, already popped from the machine's stack, with the
 ||| value its expression produced.
-resumeContinuationWithValue : Continuation -> MachineValue -> ConstEvaluationMachine -> Either TypeError ConstEvaluationMachine
-resumeContinuationWithValue continuation producedValue machine =
+resumeContinuationWithValue : TypeTables -> Continuation -> MachineValue -> ConstEvaluationMachine -> Either TypeError ConstEvaluationMachine
+resumeContinuationWithValue typeTables continuation producedValue machine =
   case continuation of
-    ContinueBlockAfterStatement remainingStatements finalExpression => Right (startRemainingBlock remainingStatements finalExpression machine)
-    BindLetPattern letPattern => Right (bindLetPattern letPattern producedValue machine)
+    ContinueBlockAfterStatement remainingStatements finalExpression => Right (startRemainingBlock typeTables remainingStatements finalExpression machine)
+    -- The block ended with its value, which passes on once its storage is released.
+    ReleaseBlockStorage firstBlockStorageLocation =>
+      Right ({ nextAction := DeliverControlResult (NormalResult producedValue) } (releaseBlockStorage firstBlockStorageLocation machine))
+    BindLetPattern letPattern => Right (bindLetPattern letPattern (Just producedValue) machine)
     ApplyCoercions recordedCoercions => Right (deliverValue (foldl applyCoercion producedValue recordedCoercions))
     ApplyUnaryOperator operationSpan unaryOperator operandType =>
       deliverValue <$> applyUnaryOperator operationSpan unaryOperator operandType producedValue
@@ -463,21 +591,54 @@ resumeContinuationWithValue continuation producedValue machine =
       deliverValue <$> applyBinaryOperator operationSpan binaryOperator leftType leftValue rightType producedValue
     ApplyCast castSpan sourceType targetType =>
       deliverValue <$> applyCast castSpan sourceType targetType producedValue
+    AssignToLocal statementSpan assignmentOperator target targetType valueType =>
+      assignToLocal statementSpan assignmentOperator target targetType valueType producedValue machine
+    ChooseIfBranch ifThenBlock elseBranch =>
+      if booleanOfMachineValue producedValue
+        then Right (startBlock typeTables ifThenBlock machine)
+        else case elseBranch of
+               ElseBlock elseBlock => Right (startBlock typeTables elseBlock machine)
+               ElseChainedIf (MkAstNode _ _ chainedIf) => Right (startIf chainedIf machine)
+    -- The body finished, so it runs again; its value is unit.
+    RepeatLoopBody loopBody => Right (startLoopIteration typeTables loopBody machine)
+    CheckWhileCondition whileCondition whileBody =>
+      if booleanOfMachineValue producedValue
+        then Right (startBlock typeTables whileBody ({ continuationStack $= (RepeatWhileBody whileCondition whileBody ::) } machine))
+        else Right (deliverValue MachineUnit)
+    RepeatWhileBody whileCondition whileBody => Right (startWhileCondition whileCondition whileBody machine)
+    BreakWithValue => Right ({ nextAction := DeliverControlResult (BreakResult producedValue) } machine)
   where
     deliverValue : MachineValue -> ConstEvaluationMachine
     deliverValue resultValue = { nextAction := DeliverControlResult (NormalResult resultValue) } machine
 
-||| Hands a control result to the innermost continuation. A jump passes a
-||| continuation that does not take it; with no continuation left, a normal
-||| result is the value of the whole evaluation.
-deliverControlResult : ControlResult -> ConstEvaluationMachine -> Either TypeError MachineStep
-deliverControlResult controlResult machine =
+||| Hands a `break` or a `continue` to a continuation, already popped from the
+||| machine's stack. The innermost loop takes it: a `break` ends the loop with
+||| the break's value, and a `continue` starts the loop's next iteration, after
+||| a while's condition. A block the jump leaves releases its storage and lets
+||| the jump pass. Any other continuation lets it pass, so the machine delivers
+||| it to the next one.
+resumeContinuationWithJump : TypeTables -> Continuation -> (jump : ControlResult) -> ConstEvaluationMachine -> ConstEvaluationMachine
+resumeContinuationWithJump typeTables continuation jump machine =
+  case (continuation, jump) of
+    (ReleaseBlockStorage firstBlockStorageLocation, _) => releaseBlockStorage firstBlockStorageLocation machine
+    (RepeatLoopBody _, BreakResult breakValue) => { nextAction := DeliverControlResult (NormalResult breakValue) } machine
+    (RepeatLoopBody loopBody, ContinueResult) => startLoopIteration typeTables loopBody machine
+    (RepeatWhileBody _ _, BreakResult breakValue) => { nextAction := DeliverControlResult (NormalResult breakValue) } machine
+    (RepeatWhileBody whileCondition whileBody, ContinueResult) => startWhileCondition whileCondition whileBody machine
+    _ => machine
+
+||| Hands a control result to the innermost continuation: a value resumes it,
+||| and a jump goes to it, which takes the jump or lets it pass. With no
+||| continuation left, a normal result is the value of the whole evaluation.
+deliverControlResult : TypeTables -> ControlResult -> ConstEvaluationMachine -> Either TypeError MachineStep
+deliverControlResult typeTables controlResult machine =
   case (machine.continuationStack, controlResult) of
     ([], NormalResult finalValue) => Right (MachineFinished finalValue)
     ([], _) => unreachable __FILE__ {function = "deliverControlResult"} {reason = "a return, break or continue that would leave a constant expression is rejected before evaluation"}
     (continuation :: outerContinuations, NormalResult producedValue) =>
-      MachineContinues <$> resumeContinuationWithValue continuation producedValue ({ continuationStack := outerContinuations } machine)
-    (_ :: outerContinuations, _) => Right (MachineContinues ({ continuationStack := outerContinuations } machine))
+      MachineContinues <$> resumeContinuationWithValue typeTables continuation producedValue ({ continuationStack := outerContinuations } machine)
+    (continuation :: outerContinuations, jump) =>
+      Right (MachineContinues (resumeContinuationWithJump typeTables continuation jump ({ continuationStack := outerContinuations } machine)))
 
 ||| One transition. An expression's recorded coercions are pushed before the
 ||| expression starts, so they apply to its value after everything it does.
@@ -489,8 +650,8 @@ stepConstEvaluationMachine typeTables machine =
             case lookup expressionInfo.nodeId typeTables.coercions of
               Just recordedCoercions => { continuationStack $= (ApplyCoercions recordedCoercions ::) } machine
               Nothing => machine
-      in Right (MachineContinues (startEvaluatingExpression typeTables expression machineAwaitingCoercions))
-    DeliverControlResult controlResult => deliverControlResult controlResult machine
+      in MachineContinues <$> startEvaluatingExpression typeTables expression machineAwaitingCoercions
+    DeliverControlResult controlResult => deliverControlResult typeTables controlResult machine
 
 --------------------------------------------------------------------------------
 -- The runner
