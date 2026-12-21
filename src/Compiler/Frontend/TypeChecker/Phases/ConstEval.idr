@@ -3,9 +3,12 @@ module Compiler.Frontend.TypeChecker.Phases.ConstEval
 import Compiler.Helper
 import Control.Monad.State
 import Data.Bits
+import Data.List
+import Data.List1
 import Data.Maybe
 import Data.SortedMap
 
+import Compiler.Frontend.TypeChecker.ArrayValue
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Numeric
 import Compiler.Frontend.TypeChecker.State
@@ -34,8 +37,12 @@ import Compiler.Frontend.Token
 -- bindings got when it ends. The machine either starts evaluating an
 -- expression or hands a control result to the innermost continuation on its
 -- stack, which holds what remains to be done with that result, such as the
--- rest of a block. The runner makes one transition per step, so no evaluation
--- is recursive, and one step budget bounds a whole top-level evaluation. The
+-- rest of a block. An index, a tuple index or an assignment's target is
+-- evaluated as a place, a local or a temporary value and the elements reached
+-- from it, so its value is read or written only once its indexes are
+-- evaluated, as in Rust. The runner makes one transition per step, so no evaluation
+-- is recursive, and one step budget bounds a whole top-level evaluation,
+-- converting its value to the published ConstValue included. The
 -- machine performs no inference: each operation follows the types pass B
 -- recorded, and each expression's recorded coercions apply to its value.
 --------------------------------------------------------------------------------
@@ -43,12 +50,35 @@ import Compiler.Frontend.Token
 ||| A value the machine computes. An integer of any integer type, or a `bit`, is
 ||| held as its mathematical value; the checked type of the node that uses it
 ||| gives its width. A float of either type is a Double, which holds an `f32`
-||| value exactly.
+||| value exactly. A tuple or an array holds its elements' values, so a copy of
+||| it, made by reading it, changes independently of the original. An array is
+||| held compactly, so a repeat expression takes the same memory for any length.
 data MachineValue
   = MachineInteger Integer
   | MachineFloat Double
   | MachineBool Bool
   | MachineUnit
+  | MachineTuple (List1 MachineValue)
+  | MachineArray (ArrayValue MachineValue)
+
+||| Where a place's value is held: a local's storage location, or a temporary
+||| holding the value of an expression that is not a place, such as the array
+||| in `[1, 2][i]`.
+data MachinePlaceRoot
+  = LocalPlaceRoot Nat String SourceSpan                                           -- storage location, the local's name and the span naming it, for UninitializedPlace
+  | TemporaryPlaceRoot MachineValue
+
+||| A step from a tuple or an array to one of its elements.
+data MachinePlaceProjection
+  = TupleElementProjection Nat
+  | ArrayElementProjection Nat                                                     -- an index already checked against the array's length
+
+||| A place an expression names: its root, then the projections that reach the
+||| place from the root's value.
+record MachinePlace where
+  constructor MkMachinePlace
+  placeRoot        : MachinePlaceRoot
+  placeProjections : List MachinePlaceProjection                                   -- applied in order, starting from the root's value
 
 ||| What evaluating an expression produced: a value, or a jump that passes every
 ||| continuation that does not take it, until its loop or its call takes it.
@@ -68,7 +98,16 @@ data Continuation
   | EvaluateRightOperand SourceSpan BinaryOperator LeafType LeafType ResolvedExpr  -- operation span, operator, left and right operand types, right operand
   | ApplyBinaryOperator SourceSpan BinaryOperator LeafType MachineValue LeafType   -- operation span, operator, left operand type and value, right operand type
   | ApplyCast SourceSpan LeafType LeafType                                         -- cast span, source type, target type
-  | AssignToLocal SourceSpan AssignmentOperator ResolvedName LeafType LeafType      -- statement span, operator, target local, its type, the value's type
+  | CollectTupleElements (List MachineValue) (List ResolvedExpr)                   -- a tuple's element values so far, last first, and its elements still to evaluate
+  | CollectArrayElements (List MachineValue) (List ResolvedExpr)                   -- an array's element values so far, last first, and its elements still to evaluate
+  | RepeatArrayElement Nat                                                         -- a repeat expression's length, from its recorded type, awaiting the element
+  | MakeTemporaryPlace                                                             -- awaiting the value of an expression that is used as a place but is not one
+  | ProjectTupleElementOfPlace Nat                                                 -- a tuple index, awaiting the tuple's place
+  | EvaluateIndexOfPlace SourceSpan Nat ResolvedExpr                               -- indexing span, array length and index, awaiting the array's place
+  | ProjectArrayElementOfPlace SourceSpan Nat MachinePlace                         -- indexing span, array length and the array's place, awaiting the index
+  | ReadPlace                                                                      -- awaiting a place, whose value is the expression's
+  | EvaluateAssignmentTarget SourceSpan AssignmentOperator ResolvedAssignmentTarget LeafType LeafType  -- statement span, operator, target, its place's type and the value's type, awaiting the value
+  | AssignToPlace SourceSpan AssignmentOperator LeafType LeafType MachineValue     -- statement span, operator, the place's type, the value's type and the value, awaiting the target's place
   | ChooseIfBranch ResolvedBlock (ClassicalElseNode ResolvedAstPhase)              -- an if's then block and else branch, awaiting the condition
   | RepeatLoopBody ResolvedBlock                                                   -- a loop's body, run again when it finishes or continues; a break ends the loop
   | CheckWhileCondition ResolvedExpr ResolvedBlock                                 -- a while's condition and body, awaiting the condition
@@ -77,7 +116,9 @@ data Continuation
 
 data MachineAction
   = EvaluateExpression ResolvedExpr                                                -- an expression whose evaluation has not started
+  | EvaluatePlace ResolvedExpr                                                     -- an expression whose place, not its value, is wanted
   | DeliverControlResult ControlResult                                             -- a result for the innermost continuation
+  | DeliverPlace MachinePlace                                                      -- a place for the innermost continuation, which awaits one
 
 record ConstEvaluationMachine where
   constructor MkConstEvaluationMachine
@@ -109,6 +150,31 @@ recordedLocalType typeTables localSymbolId =
     Just (ResolvedType localType) => localType
     _ => unreachable __FILE__ {function = "recordedLocalType"} {reason = "pass B records the type of every local it binds"}
 
+||| The element type and the length of an indexed array, from the type pass B
+||| recorded for it.
+arrayElementTypeAndLength : TypeTables -> (indexedObject : ResolvedExpr) -> (LeafType, Nat)
+arrayElementTypeAndLength typeTables indexedObject =
+  case recordedExpressionType typeTables indexedObject.astInfo.nodeId of
+    LeafArrayType elementType arrayLength => (elementType, arrayLength)
+    LeafSliceType _ => notImplemented __FILE__ {function = "arrayElementTypeAndLength"} {feature = "indexing slices in constant evaluation"}
+    LeafReferenceType _ _ => notImplemented __FILE__ {function = "arrayElementTypeAndLength"} {feature = "indexing through references in constant evaluation"}
+    _ => unreachable __FILE__ {function = "arrayElementTypeAndLength"} {reason = "pass B indexes only arrays and slices, behind any number of references"}
+
+||| A tuple index, written as a decimal integer that pass B checked.
+tupleElementIndex : (tupleIndexRawText : String) -> Nat
+tupleElementIndex tupleIndexRawText = cast tupleIndexRawText
+
+||| The type of a tuple's element, from the type pass B recorded for the tuple.
+tupleElementType : TypeTables -> (tupleObject : ResolvedExpr) -> (elementIndex : Nat) -> LeafType
+tupleElementType typeTables tupleObject elementIndex =
+  case recordedExpressionType typeTables tupleObject.astInfo.nodeId of
+    LeafTupleType elementTypes =>
+      case getAt elementIndex (forget elementTypes) of
+        Just elementType => elementType
+        Nothing => unreachable __FILE__ {function = "tupleElementType"} {reason = "pass B rejects a tuple index past the tuple's last element"}
+    LeafReferenceType _ _ => notImplemented __FILE__ {function = "tupleElementType"} {feature = "tuple fields through references in constant evaluation"}
+    _ => unreachable __FILE__ {function = "tupleElementType"} {reason = "pass B takes a tuple index only of a tuple, behind any number of references"}
+
 booleanOfMachineValue : MachineValue -> Bool
 booleanOfMachineValue machineValue =
   case machineValue of
@@ -135,6 +201,79 @@ machineValueOfIntegerOperationResult operationResult =
     ConstInteger integerValue => MachineInteger integerValue
     ConstBool booleanValue => MachineBool booleanValue
     _ => unreachable __FILE__ {function = "machineValueOfIntegerOperationResult"} {reason = "Numeric's integer operations produce an integer or a bool"}
+
+--------------------------------------------------------------------------------
+-- Places
+--------------------------------------------------------------------------------
+
+||| The part of a value that the projections select, applied in order. Pass B
+||| checked each tuple index and the machine each array index.
+projectedValue : MachineValue -> List MachinePlaceProjection -> MachineValue
+projectedValue value [] = value
+projectedValue value (projection :: laterProjections) =
+  case (projection, value) of
+    (TupleElementProjection elementIndex, MachineTuple elementValues) =>
+      case getAt elementIndex (forget elementValues) of
+        Just elementValue => projectedValue elementValue laterProjections
+        Nothing => unreachable __FILE__ {function = "projectedValue"} {reason = "pass B rejects a tuple index past the tuple's last element"}
+    (ArrayElementProjection elementIndex, MachineArray elementValues) =>
+      case arrayValueElementAt elementIndex elementValues of
+        Just elementValue => projectedValue elementValue laterProjections
+        Nothing => unreachable __FILE__ {function = "projectedValue"} {reason = "an array index is checked against the array's length when it is evaluated"}
+    _ => unreachable __FILE__ {function = "projectedValue"} {reason = "a tuple index projects a tuple and an array index an array"}
+
+||| A list with the element at an index updated; the index is within the list.
+listWithElementUpdated : (elementIndex : Nat) -> (updateElement : a -> a) -> List a -> List a
+listWithElementUpdated _ _ [] = []
+listWithElementUpdated Z updateElement (firstElement :: laterElements) = updateElement firstElement :: laterElements
+listWithElementUpdated (S elementIndex) updateElement (firstElement :: laterElements) =
+  firstElement :: listWithElementUpdated elementIndex updateElement laterElements
+
+||| A value with the part that the projections select replaced by a new part.
+valueWithProjectedPartReplaced : MachineValue -> List MachinePlaceProjection -> (newPart : MachineValue) -> MachineValue
+valueWithProjectedPartReplaced _ [] newPart = newPart
+valueWithProjectedPartReplaced value (projection :: laterProjections) newPart =
+  case (projection, value) of
+    (TupleElementProjection elementIndex, MachineTuple (firstElement ::: laterElements)) =>
+      case elementIndex of
+        Z => MachineTuple (valueWithProjectedPartReplaced firstElement laterProjections newPart ::: laterElements)
+        S laterElementIndex =>
+          MachineTuple (firstElement ::: listWithElementUpdated laterElementIndex (\elementValue => valueWithProjectedPartReplaced elementValue laterProjections newPart) laterElements)
+    (ArrayElementProjection elementIndex, MachineArray elementValues) =>
+      MachineArray (arrayValueWithElementUpdated elementIndex (\elementValue => valueWithProjectedPartReplaced elementValue laterProjections newPart) elementValues)
+    _ => unreachable __FILE__ {function = "valueWithProjectedPartReplaced"} {reason = "a tuple index projects a tuple and an array index an array"}
+
+||| The value at a place. A local that holds no value yet is UninitializedPlace
+||| at the name that reaches it.
+readPlace : MachinePlace -> ConstEvaluationMachine -> Either TypeError MachineValue
+readPlace (MkMachinePlace placeRoot placeProjections) machine =
+  case placeRoot of
+    TemporaryPlaceRoot temporaryValue => Right (projectedValue temporaryValue placeProjections)
+    LocalPlaceRoot storageLocation localName nameSpan =>
+      case lookup storageLocation machine.valuesByStorageLocation of
+        Just storedValue => Right (projectedValue storedValue placeProjections)
+        Nothing => Left (UninitializedPlace localName nameSpan)
+
+||| Writes a value to a place. A whole local takes the value even when it holds
+||| none yet, while a part of a local that holds no value is UninitializedPlace
+||| at the name that reaches it. A write to a temporary is lost with it.
+writePlace : MachinePlace -> MachineValue -> ConstEvaluationMachine -> Either TypeError ConstEvaluationMachine
+writePlace (MkMachinePlace placeRoot placeProjections) newValue machine =
+  case placeRoot of
+    TemporaryPlaceRoot _ => Right machine
+    LocalPlaceRoot storageLocation localName nameSpan =>
+      case (placeProjections, lookup storageLocation machine.valuesByStorageLocation) of
+        ([], _) => Right ({ valuesByStorageLocation $= insert storageLocation newValue } machine)
+        (_, Just storedValue) =>
+          Right ({ valuesByStorageLocation $= insert storageLocation (valueWithProjectedPartReplaced storedValue placeProjections newValue) } machine)
+        (_, Nothing) => Left (UninitializedPlace localName nameSpan)
+
+||| The place of a local: its storage location, with no projection.
+localPlace : (nameSpan : SourceSpan) -> ResolvedNameNode -> ConstEvaluationMachine -> MachinePlace
+localPlace nameSpan localName machine =
+  case lookup localName.nameNodeSymbolId machine.localStorageLocations of
+    Just storageLocation => MkMachinePlace (LocalPlaceRoot storageLocation localName.nameNodeText nameSpan) []
+    Nothing => notImplemented __FILE__ {function = "localPlace"} {feature = "names other than locals bound earlier in the same constant expression"}
 
 --------------------------------------------------------------------------------
 -- Operators, casts and coercions
@@ -298,37 +437,59 @@ applyCoercion coercedValue coercion =
 -- Transitions
 --------------------------------------------------------------------------------
 
-||| Binds a let's pattern to its initializer's value: a name, `mut` or not, gets
-||| a new storage location holding the value, and `_`, `()` and a unit constant
-||| bind nothing and take no storage. Without an
-||| initializer, a name's new location holds no value until an assignment
-||| writes one. The let statement's own result is unit.
-bindLetPattern : ResolvedPattern -> (initializerValue : Maybe MachineValue) -> ConstEvaluationMachine -> ConstEvaluationMachine
-bindLetPattern (MkAstNode _ _ patternNode) initializerValue machine =
+||| Binds the names of a let's pattern to the parts of the value it matches: a
+||| name, `mut` or not, gets a new storage location holding its part, and `_`,
+||| `()` and a unit constant bind nothing and take no storage. A tuple or an
+||| array pattern binds each element pattern, left to right, to its element.
+||| Without a value, each name's new location holds no value until an
+||| assignment writes one.
+bindPatternNames : ResolvedPattern -> (matchedValue : Maybe MachineValue) -> ConstEvaluationMachine -> ConstEvaluationMachine
+bindPatternNames (MkAstNode _ _ patternNode) matchedValue machine =
   case patternNode of
     PatternName _ (MkAstNode _ _ binderName) =>
       let bindingLocation = machine.nextFreeStorageLocation
           storageAfterBinding : SortedMap Nat MachineValue
           storageAfterBinding =
-            case initializerValue of
+            case matchedValue of
               Just boundValue => insert bindingLocation boundValue machine.valuesByStorageLocation
               Nothing => machine.valuesByStorageLocation
       in { localStorageLocations $= insert binderName.nameNodeSymbolId bindingLocation
          , valuesByStorageLocation := storageAfterBinding
          , nextFreeStorageLocation := S bindingLocation
-         , nextAction := DeliverControlResult (NormalResult MachineUnit)
          } machine
-    PatternWildcard => { nextAction := DeliverControlResult (NormalResult MachineUnit) } machine
+    PatternWildcard => machine
     -- Pass B accepts a constant pattern in a let only for a constant of type
     -- (), which matches the one value of that type, so the constant is not read.
-    PatternPath _ => { nextAction := DeliverControlResult (NormalResult MachineUnit) } machine
-    PatternLiteral (MkAstNode _ _ LiteralUnit) => { nextAction := DeliverControlResult (NormalResult MachineUnit) } machine
-    PatternLiteral _ => unreachable __FILE__ {function = "bindLetPattern"} {reason = "pass B rejects a literal let pattern other than () as RefutableBindingPattern"}
-    PatternParenthesized _ => unreachable __FILE__ {function = "bindLetPattern"} {reason = "parenthesized patterns should have been removed during the desugaring phase"}
-    PatternTuple _ => notImplemented __FILE__ {function = "bindLetPattern"} {feature = "tuple let patterns in constant evaluation"}
-    PatternArray _ => notImplemented __FILE__ {function = "bindLetPattern"} {feature = "array let patterns in constant evaluation"}
-    PatternStruct _ _ => notImplemented __FILE__ {function = "bindLetPattern"} {feature = "struct patterns"}
-    PatternEnumTuple _ _ => notImplemented __FILE__ {function = "bindLetPattern"} {feature = "enum tuple patterns"}
+    PatternPath _ => machine
+    PatternLiteral (MkAstNode _ _ LiteralUnit) => machine
+    PatternLiteral _ => unreachable __FILE__ {function = "bindPatternNames"} {reason = "pass B rejects a literal let pattern other than () as RefutableBindingPattern"}
+    PatternParenthesized _ => unreachable __FILE__ {function = "bindPatternNames"} {reason = "parenthesized patterns should have been removed during the desugaring phase"}
+    PatternTuple elementPatterns =>
+      case matchedValue of
+        Just (MachineTuple elementValues) => bindElementPatterns (forget elementPatterns) (map Just (forget elementValues)) machine
+        Just _ => unreachable __FILE__ {function = "bindPatternNames"} {reason = "pass B matches a tuple pattern only with a tuple"}
+        Nothing => bindElementPatterns (forget elementPatterns) (replicate (length elementPatterns) Nothing) machine
+    PatternArray elementPatterns =>
+      case matchedValue of
+        Just (MachineArray elementValues) => bindElementPatterns elementPatterns (map Just (arrayValueElementsInOrder elementValues)) machine
+        Just _ => unreachable __FILE__ {function = "bindPatternNames"} {reason = "pass B matches an array pattern only with an array"}
+        Nothing => bindElementPatterns elementPatterns (replicate (length elementPatterns) Nothing) machine
+    PatternStruct _ _ => notImplemented __FILE__ {function = "bindPatternNames"} {feature = "struct patterns"}
+    PatternEnumTuple _ _ => notImplemented __FILE__ {function = "bindPatternNames"} {feature = "enum tuple patterns"}
+  where
+    -- Pass B checked that a tuple or an array pattern has one element pattern
+    -- per element.
+    bindElementPatterns : List ResolvedPattern -> List (Maybe MachineValue) -> ConstEvaluationMachine -> ConstEvaluationMachine
+    bindElementPatterns (elementPattern :: laterElementPatterns) (elementValue :: laterElementValues) machineBeforeElement =
+      bindElementPatterns laterElementPatterns laterElementValues
+        (bindPatternNames (assert_smaller patternNode elementPattern) elementValue machineBeforeElement)
+    bindElementPatterns _ _ machineAfterElements = machineAfterElements
+
+||| Binds a let's pattern to its initializer's value, or to no value without an
+||| initializer. The let statement's own result is unit.
+bindLetPattern : ResolvedPattern -> (initializerValue : Maybe MachineValue) -> ConstEvaluationMachine -> ConstEvaluationMachine
+bindLetPattern letPattern initializerValue machine =
+  { nextAction := DeliverControlResult (NormalResult MachineUnit) } (bindPatternNames letPattern initializerValue machine)
 
 ||| The binary operator a compound assignment applies, or Nothing for `=`.
 compoundAssignmentBinaryOperator : AssignmentOperator -> Maybe BinaryOperator
@@ -346,29 +507,34 @@ compoundAssignmentBinaryOperator assignmentOperator =
     AssignShiftLeft => Just BinaryShiftLeft
     AssignShiftRight => Just BinaryShiftRight
 
-||| Writes an assignment's value, already evaluated, to its target local. A
-||| compound assignment reads the local only then, so it sees an assignment the
+||| The type of the place an assignment target names, from the types pass B
+||| recorded: a local's own type, or the element type of the indexed array or
+||| tuple.
+assignmentTargetPlaceType : TypeTables -> ResolvedAssignmentTarget -> LeafType
+assignmentTargetPlaceType typeTables (MkAstNode _ _ targetNode) =
+  case targetNode of
+    AssignTargetName (MkAstNode _ _ targetName) => recordedLocalType typeTables targetName.nameNodeSymbolId
+    AssignTargetIndex indexedObject _ => fst (arrayElementTypeAndLength typeTables indexedObject)
+    AssignTargetTupleIndex tupleObject tupleIndexRawText => tupleElementType typeTables tupleObject (tupleElementIndex tupleIndexRawText)
+    AssignTargetField _ _ => notImplemented __FILE__ {function = "assignmentTargetPlaceType"} {feature = "assignment to struct fields in constant evaluation"}
+    AssignTargetDereference _ => notImplemented __FILE__ {function = "assignmentTargetPlaceType"} {feature = "assignment through references in constant evaluation"}
+
+||| Writes an assignment's value, already evaluated, to its target's place. A
+||| compound assignment reads the place only then, so it sees an assignment the
 ||| value made, as Rust does for primitive types, and applies its operator at
-||| the local's type, with any error at the statement. A compound assignment to
-||| a local that holds no value yet is UninitializedPlace at the target.
-assignToLocal : (statementSpan : SourceSpan) -> AssignmentOperator -> (target : ResolvedName) -> (targetType : LeafType) -> (valueType : LeafType) -> MachineValue -> ConstEvaluationMachine -> Either TypeError ConstEvaluationMachine
-assignToLocal statementSpan assignmentOperator (MkAstNode targetInfo _ targetName) targetType valueType assignedValue machine =
-  case lookup targetName.nameNodeSymbolId machine.localStorageLocations of
-    Nothing => notImplemented __FILE__ {function = "assignToLocal"} {feature = "assignment to names other than locals bound earlier in the same constant expression"}
-    Just storageLocation =>
-      case compoundAssignmentBinaryOperator assignmentOperator of
-        Nothing => Right (writeValueAndDeliverUnit storageLocation assignedValue)
-        Just binaryOperator =>
-          case lookup storageLocation machine.valuesByStorageLocation of
-            Nothing => Left (UninitializedPlace targetName.nameNodeText targetInfo.span)
-            Just currentValue =>
-              writeValueAndDeliverUnit storageLocation <$> applyBinaryOperator statementSpan binaryOperator targetType currentValue valueType assignedValue
+||| the place's type, with any error at the statement. A compound assignment to
+||| a local that holds no value yet is UninitializedPlace at the target's name.
+assignToPlace : (statementSpan : SourceSpan) -> AssignmentOperator -> (placeType : LeafType) -> (valueType : LeafType) -> MachineValue -> MachinePlace -> ConstEvaluationMachine -> Either TypeError ConstEvaluationMachine
+assignToPlace statementSpan assignmentOperator placeType valueType assignedValue targetPlace machine =
+  case compoundAssignmentBinaryOperator assignmentOperator of
+    Nothing => deliverUnitAfterWrite <$> writePlace targetPlace assignedValue machine
+    Just binaryOperator => do
+      currentValue <- readPlace targetPlace machine
+      resultValue <- applyBinaryOperator statementSpan binaryOperator placeType currentValue valueType assignedValue
+      deliverUnitAfterWrite <$> writePlace targetPlace resultValue machine
   where
-    writeValueAndDeliverUnit : (storageLocation : Nat) -> MachineValue -> ConstEvaluationMachine
-    writeValueAndDeliverUnit storageLocation storedValue =
-      { valuesByStorageLocation $= insert storageLocation storedValue
-      , nextAction := DeliverControlResult (NormalResult MachineUnit)
-      } machine
+    deliverUnitAfterWrite : ConstEvaluationMachine -> ConstEvaluationMachine
+    deliverUnitAfterWrite machineAfterWrite = { nextAction := DeliverControlResult (NormalResult MachineUnit) } machineAfterWrite
 
 ||| Starts a statement of a block whose remaining part is already on the
 ||| continuation stack. That continuation discards the statement's value. An
@@ -383,18 +549,12 @@ startStatement typeTables (MkAstNode statementInfo _ statementNode) machine =
         Just (MkLetInitializerNode (MkAstNode _ _ InitializerAutoUncompute) _) =>
           unreachable __FILE__ {function = "startStatement"} {reason = "ConstRules rejects a := initializer"}
         Nothing => bindLetPattern letPattern Nothing machine
-    StatementAssignment (MkAssignmentNode (MkAstNode _ _ assignmentTarget) (MkAstNode _ _ assignmentOperator) assignmentValue) =>
-      case assignmentTarget of
-        AssignTargetName target@(MkAstNode _ _ targetName) =>
-          let targetType = recordedLocalType typeTables targetName.nameNodeSymbolId
-              valueType = recordedExpressionType typeTables assignmentValue.astInfo.nodeId
-          in { nextAction := EvaluateExpression assignmentValue
-             , continuationStack $= (AssignToLocal statementInfo.span assignmentOperator target targetType valueType ::)
-             } machine
-        AssignTargetIndex _ _ => notImplemented __FILE__ {function = "startStatement"} {feature = "assignment to array elements in constant evaluation"}
-        AssignTargetField _ _ => notImplemented __FILE__ {function = "startStatement"} {feature = "assignment to struct fields in constant evaluation"}
-        AssignTargetTupleIndex _ _ => notImplemented __FILE__ {function = "startStatement"} {feature = "assignment to tuple fields in constant evaluation"}
-        AssignTargetDereference _ => notImplemented __FILE__ {function = "startStatement"} {feature = "assignment through references in constant evaluation"}
+    StatementAssignment (MkAssignmentNode assignmentTarget (MkAstNode _ _ assignmentOperator) assignmentValue) =>
+      let placeType = assignmentTargetPlaceType typeTables assignmentTarget
+          valueType = recordedExpressionType typeTables assignmentValue.astInfo.nodeId
+      in { nextAction := EvaluateExpression assignmentValue
+         , continuationStack $= (EvaluateAssignmentTarget statementInfo.span assignmentOperator assignmentTarget placeType valueType ::)
+         } machine
     StatementSemiExpression statementExpression => { nextAction := EvaluateExpression statementExpression } machine
     StatementExpression statementExpression => { nextAction := EvaluateExpression statementExpression } machine
 
@@ -452,24 +612,51 @@ startWhileCondition : (whileCondition : ResolvedExpr) -> (whileBody : ResolvedBl
 startWhileCondition whileCondition whileBody machine =
   { nextAction := EvaluateExpression whileCondition, continuationStack $= (CheckWhileCondition whileCondition whileBody ::) } machine
 
-||| A local's value is read from the storage location its binding recorded. A
-||| local declared without an initializer and not assigned since holds no
-||| value: reading it is UninitializedPlace at the read.
-readLocal : (readSpan : SourceSpan) -> ResolvedNameNode -> ConstEvaluationMachine -> Either TypeError ConstEvaluationMachine
-readLocal readSpan localName machine =
-  case lookup localName.nameNodeSymbolId machine.localStorageLocations of
-    Just storageLocation =>
-      case lookup storageLocation machine.valuesByStorageLocation of
-        Just storedValue => Right ({ nextAction := DeliverControlResult (NormalResult storedValue) } machine)
-        Nothing => Left (UninitializedPlace localName.nameNodeText readSpan)
-    Nothing => notImplemented __FILE__ {function = "readLocal"} {feature = "names other than locals bound earlier in the same constant expression"}
+||| Starts the place of an array element `a[i]`: the array's place first, then
+||| the index, which is checked against the array's length when it arrives. An
+||| index past the end is IndexOutOfBounds at the whole `a[i]`, as rustc reports
+||| it.
+startArrayElementPlace : TypeTables -> (indexingSpan : SourceSpan) -> (indexedObject : ResolvedExpr) -> (index : ResolvedExpr) -> ConstEvaluationMachine -> ConstEvaluationMachine
+startArrayElementPlace typeTables indexingSpan indexedObject index machine =
+  case recordedExpressionType typeTables index.astInfo.nodeId of
+    LeafRangeType _ _ => notImplemented __FILE__ {function = "startArrayElementPlace"} {feature = "slicing in constant evaluation"}
+    _ =>
+      let (_, arrayLength) = arrayElementTypeAndLength typeTables indexedObject
+      in { nextAction := EvaluatePlace indexedObject
+         , continuationStack $= (EvaluateIndexOfPlace indexingSpan arrayLength index ::)
+         } machine
+
+||| Starts the place of a tuple element `t.k`: the tuple's place, then the element.
+startTupleElementPlace : TypeTables -> (tupleObject : ResolvedExpr) -> (tupleIndexRawText : String) -> ConstEvaluationMachine -> ConstEvaluationMachine
+startTupleElementPlace typeTables tupleObject tupleIndexRawText machine =
+  case recordedExpressionType typeTables tupleObject.astInfo.nodeId of
+    LeafReferenceType _ _ => notImplemented __FILE__ {function = "startTupleElementPlace"} {feature = "tuple fields through references in constant evaluation"}
+    _ =>
+      { nextAction := EvaluatePlace tupleObject
+      , continuationStack $= (ProjectTupleElementOfPlace (tupleElementIndex tupleIndexRawText) ::)
+      } machine
+
+||| Starts evaluating an expression as a place. A local is a place of its own;
+||| an index or a tuple index is its object's place followed by the element.
+||| Any other expression's value is held in a temporary, which is its place.
+startEvaluatingPlace : TypeTables -> ResolvedExpr -> ConstEvaluationMachine -> ConstEvaluationMachine
+startEvaluatingPlace typeTables placeExpression@(MkAstNode expressionInfo _ expressionNode) machine =
+  case expressionNode of
+    ExprName (MkAstNode _ _ localName) => { nextAction := DeliverPlace (localPlace expressionInfo.span localName machine) } machine
+    ExprIndex indexedObject index => startArrayElementPlace typeTables expressionInfo.span indexedObject index machine
+    ExprTupleIndex tupleObject tupleIndexRawText => startTupleElementPlace typeTables tupleObject tupleIndexRawText machine
+    ExprField _ _ => notImplemented __FILE__ {function = "startEvaluatingPlace"} {feature = "struct fields in constant evaluation"}
+    ExprUnary (MkAstNode _ _ UnaryDereference) _ => notImplemented __FILE__ {function = "startEvaluatingPlace"} {feature = "dereferences in constant evaluation"}
+    _ => { nextAction := EvaluateExpression placeExpression, continuationStack $= (MakeTemporaryPlace ::) } machine
 
 ||| Starts an expression. An operator or a cast evaluates its operands first,
 ||| left to right, and is applied by the continuation it pushes. A `loop` or a
 ||| `while` waits below its body for the body to finish, and takes the `break`
-||| or `continue` its body produces.
+||| or `continue` its body produces. A tuple or an array evaluates its elements
+||| left to right, and a repeat expression its element once. An index or a tuple
+||| index is read from its place, once the place is evaluated.
 startEvaluatingExpression : TypeTables -> ResolvedExpr -> ConstEvaluationMachine -> Either TypeError ConstEvaluationMachine
-startEvaluatingExpression typeTables (MkAstNode expressionInfo _ expressionNode) machine =
+startEvaluatingExpression typeTables expression@(MkAstNode expressionInfo _ expressionNode) machine =
   case expressionNode of
     ExprLiteral (MkAstNode _ _ literalNode) =>
       case literalNode of
@@ -500,20 +687,29 @@ startEvaluatingExpression typeTables (MkAstNode expressionInfo _ expressionNode)
         LiteralBoolean booleanValue => deliverValue (MachineBool booleanValue)
         LiteralUnit => deliverValue MachineUnit
         LiteralQuantumState _ => unreachable __FILE__ {function = "startEvaluatingExpression"} {reason = "ConstRules rejects quantum state literals"}
-    ExprName (MkAstNode _ _ resolvedName) => readLocal expressionInfo.span resolvedName machine
+    ExprName (MkAstNode _ _ localName) => readPlace (localPlace expressionInfo.span localName machine) machine >>= deliverValue
     ExprPath _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "paths in constant evaluation"}
     ExprBuiltin _ => unreachable __FILE__ {function = "startEvaluatingExpression"} {reason = "pass B accepts a builtin only as a callee"}
     ExprSelf _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "self in constant evaluation"}
     ExprParenthesized _ => unreachable __FILE__ {function = "startEvaluatingExpression"} {reason = "parenthesized expressions should have been removed during the desugaring phase"}
-    ExprTuple _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "tuples in constant evaluation"}
-    ExprArray _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "arrays in constant evaluation"}
-    ExprRepeatedArray _ _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "repeat expressions in constant evaluation"}
+    ExprTuple (firstElement ::: laterElements) =>
+      Right ({ nextAction := EvaluateExpression firstElement, continuationStack $= (CollectTupleElements [] laterElements ::) } machine)
+    ExprArray [] => deliverValue (MachineArray (arrayValueOfElements []))
+    ExprArray (firstElement :: laterElements) =>
+      Right ({ nextAction := EvaluateExpression firstElement, continuationStack $= (CollectArrayElements [] laterElements ::) } machine)
+    -- The repeat count is a constant that pass B evaluated into the recorded
+    -- array type. The element is evaluated even when the count is 0, as in Rust.
+    ExprRepeatedArray repeatedElement _ =>
+      case recordedExpressionType typeTables expressionInfo.nodeId of
+        LeafArrayType _ arrayLength =>
+          Right ({ nextAction := EvaluateExpression repeatedElement, continuationStack $= (RepeatArrayElement arrayLength ::) } machine)
+        _ => unreachable __FILE__ {function = "startEvaluatingExpression"} {reason = "pass B gives a repeat expression an array type"}
     ExprStructLiteral _ _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "struct literals in constant evaluation"}
     ExprCall _ _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "calls in constant evaluation"}
     ExprMethodCall _ _ _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "method calls in constant evaluation"}
     ExprField _ _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "field access in constant evaluation"}
-    ExprTupleIndex _ _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "tuple fields in constant evaluation"}
-    ExprIndex _ _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "indexing in constant evaluation"}
+    ExprTupleIndex _ _ => Right (startEvaluatingPlace typeTables expression ({ continuationStack $= (ReadPlace ::) } machine))
+    ExprIndex _ _ => Right (startEvaluatingPlace typeTables expression ({ continuationStack $= (ReadPlace ::) } machine))
     ExprUnary (MkAstNode _ _ unaryOperator) operand =>
       case unaryOperator of
         UnaryBorrow _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "borrows in constant evaluation"}
@@ -591,8 +787,45 @@ resumeContinuationWithValue typeTables continuation producedValue machine =
       deliverValue <$> applyBinaryOperator operationSpan binaryOperator leftType leftValue rightType producedValue
     ApplyCast castSpan sourceType targetType =>
       deliverValue <$> applyCast castSpan sourceType targetType producedValue
-    AssignToLocal statementSpan assignmentOperator target targetType valueType =>
-      assignToLocal statementSpan assignmentOperator target targetType valueType producedValue machine
+    CollectTupleElements earlierValuesLastFirst remainingElements =>
+      case remainingElements of
+        nextElement :: laterElements =>
+          Right ({ nextAction := EvaluateExpression nextElement
+                 , continuationStack $= (CollectTupleElements (producedValue :: earlierValuesLastFirst) laterElements ::)
+                 } machine)
+        [] => Right (deliverValue (MachineTuple (reverse (producedValue ::: earlierValuesLastFirst))))
+    CollectArrayElements earlierValuesLastFirst remainingElements =>
+      case remainingElements of
+        nextElement :: laterElements =>
+          Right ({ nextAction := EvaluateExpression nextElement
+                 , continuationStack $= (CollectArrayElements (producedValue :: earlierValuesLastFirst) laterElements ::)
+                 } machine)
+        [] => Right (deliverValue (MachineArray (arrayValueOfElements (reverse (producedValue :: earlierValuesLastFirst)))))
+    RepeatArrayElement arrayLength => Right (deliverValue (MachineArray (repeatedArrayValue arrayLength producedValue)))
+    MakeTemporaryPlace => Right ({ nextAction := DeliverPlace (MkMachinePlace (TemporaryPlaceRoot producedValue) []) } machine)
+    -- An index selects an element when it is less than the array's length; its
+    -- type is usize, so it is never negative.
+    ProjectArrayElementOfPlace indexingSpan arrayLength arrayPlace =>
+      let indexValue = integerOfMachineValue producedValue
+      in if indexValue >= natToInteger arrayLength
+           then Left (IndexOutOfBounds indexValue arrayLength indexingSpan)
+           else Right ({ nextAction := DeliverPlace ({ placeProjections $= (++ [ArrayElementProjection (integerToNat indexValue)]) } arrayPlace) } machine)
+    -- The value is evaluated, so the target's place is evaluated next, and the
+    -- value is assigned to it.
+    EvaluateAssignmentTarget statementSpan assignmentOperator (MkAstNode targetInfo _ targetNode) placeType valueType =>
+      let machineAwaitingTargetPlace : ConstEvaluationMachine
+          machineAwaitingTargetPlace = { continuationStack $= (AssignToPlace statementSpan assignmentOperator placeType valueType producedValue ::) } machine
+      in case targetNode of
+           AssignTargetName (MkAstNode targetNameInfo _ targetName) =>
+             assignToPlace statementSpan assignmentOperator placeType valueType producedValue (localPlace targetNameInfo.span targetName machine) machine
+           AssignTargetIndex indexedObject index => Right (startArrayElementPlace typeTables targetInfo.span indexedObject index machineAwaitingTargetPlace)
+           AssignTargetTupleIndex tupleObject tupleIndexRawText => Right (startTupleElementPlace typeTables tupleObject tupleIndexRawText machineAwaitingTargetPlace)
+           AssignTargetField _ _ => notImplemented __FILE__ {function = "resumeContinuationWithValue"} {feature = "assignment to struct fields in constant evaluation"}
+           AssignTargetDereference _ => notImplemented __FILE__ {function = "resumeContinuationWithValue"} {feature = "assignment through references in constant evaluation"}
+    ProjectTupleElementOfPlace _ => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "a continuation that awaits a place never takes a value"}
+    EvaluateIndexOfPlace _ _ _ => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "a continuation that awaits a place never takes a value"}
+    ReadPlace => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "a continuation that awaits a place never takes a value"}
+    AssignToPlace _ _ _ _ _ => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "a continuation that awaits a place never takes a value"}
     ChooseIfBranch ifThenBlock elseBranch =>
       if booleanOfMachineValue producedValue
         then Right (startBlock typeTables ifThenBlock machine)
@@ -627,6 +860,23 @@ resumeContinuationWithJump typeTables continuation jump machine =
     (RepeatWhileBody whileCondition whileBody, ContinueResult) => startWhileCondition whileCondition whileBody machine
     _ => machine
 
+||| Carries out a continuation, already popped from the machine's stack, with the
+||| place its expression named: the place of an element of it, the index of an
+||| array element, the value read from it, or an assignment to it.
+resumeContinuationWithPlace : Continuation -> MachinePlace -> ConstEvaluationMachine -> Either TypeError ConstEvaluationMachine
+resumeContinuationWithPlace continuation place machine =
+  case continuation of
+    ProjectTupleElementOfPlace elementIndex =>
+      Right ({ nextAction := DeliverPlace ({ placeProjections $= (++ [TupleElementProjection elementIndex]) } place) } machine)
+    EvaluateIndexOfPlace indexingSpan arrayLength index =>
+      Right ({ nextAction := EvaluateExpression index, continuationStack $= (ProjectArrayElementOfPlace indexingSpan arrayLength place ::) } machine)
+    ReadPlace => do
+      placeValue <- readPlace place machine
+      Right ({ nextAction := DeliverControlResult (NormalResult placeValue) } machine)
+    AssignToPlace statementSpan assignmentOperator placeType valueType assignedValue =>
+      assignToPlace statementSpan assignmentOperator placeType valueType assignedValue place machine
+    _ => unreachable __FILE__ {function = "resumeContinuationWithPlace"} {reason = "a place is evaluated only for a continuation that awaits it"}
+
 ||| Hands a control result to the innermost continuation: a value resumes it,
 ||| and a jump goes to it, which takes the jump or lets it pass. With no
 ||| continuation left, a normal result is the value of the whole evaluation.
@@ -651,7 +901,13 @@ stepConstEvaluationMachine typeTables machine =
               Just recordedCoercions => { continuationStack $= (ApplyCoercions recordedCoercions ::) } machine
               Nothing => machine
       in MachineContinues <$> startEvaluatingExpression typeTables expression machineAwaitingCoercions
+    EvaluatePlace placeExpression => Right (MachineContinues (startEvaluatingPlace typeTables placeExpression machine))
     DeliverControlResult controlResult => deliverControlResult typeTables controlResult machine
+    DeliverPlace place =>
+      case machine.continuationStack of
+        continuation :: outerContinuations =>
+          MachineContinues <$> resumeContinuationWithPlace continuation place ({ continuationStack := outerContinuations } machine)
+        [] => unreachable __FILE__ {function = "stepConstEvaluationMachine"} {reason = "a place is evaluated only for a continuation that awaits it"}
 
 --------------------------------------------------------------------------------
 -- The runner
@@ -663,29 +919,46 @@ constEvaluationStepBudget = 1000000
 
 ||| Makes one transition per step until the machine finishes, an operation
 ||| fails, or the fuel runs out, which is ConstEvaluationLimitExceeded at the
-||| evaluated expression.
-runConstEvaluationMachine : TypeTables -> (evaluatedExpressionSpan : SourceSpan) -> (fuel : Nat) -> ConstEvaluationMachine -> Either TypeError MachineValue
+||| evaluated expression. A finished machine gives its value and the fuel left.
+runConstEvaluationMachine : TypeTables -> (evaluatedExpressionSpan : SourceSpan) -> (fuel : Nat) -> ConstEvaluationMachine -> Either TypeError (MachineValue, Nat)
 runConstEvaluationMachine typeTables evaluatedExpressionSpan Z _ = Left (ConstEvaluationLimitExceeded evaluatedExpressionSpan)
 runConstEvaluationMachine typeTables evaluatedExpressionSpan (S fuel) machine =
   case stepConstEvaluationMachine typeTables machine of
     Left typeError => Left typeError
-    Right (MachineFinished finalValue) => Right finalValue
+    Right (MachineFinished finalValue) => Right (finalValue, fuel)
     Right (MachineContinues nextMachine) => runConstEvaluationMachine typeTables evaluatedExpressionSpan fuel nextMachine
 
-constValueOfMachineValue : MachineValue -> ConstValue
-constValueOfMachineValue machineValue =
+||| The published form of a machine value, converted with the fuel the
+||| evaluation left: converting a value takes one step, and an aggregate's
+||| elements are converted one by one, an array's fill once whatever its
+||| length. An element that several aggregates share, as `x` in `[x, x]`, is
+||| converted once for each, so the fuel bounds the size of every published
+||| value, though the machine built it in a few steps. Running out is
+||| ConstEvaluationLimitExceeded at the evaluated expression.
+constValueOfMachineValue : (evaluatedExpressionSpan : SourceSpan) -> MachineValue -> StateT Nat (Either TypeError) ConstValue
+constValueOfMachineValue evaluatedExpressionSpan machineValue = do
+  fuel <- get
+  case fuel of
+    Z => lift (Left (ConstEvaluationLimitExceeded evaluatedExpressionSpan))
+    S remainingFuel => put remainingFuel
   case machineValue of
-    MachineInteger integerValue => ConstInteger integerValue
-    MachineFloat floatValue => ConstFloat floatValue
-    MachineBool booleanValue => ConstBool booleanValue
-    MachineUnit => ConstUnit
+    MachineInteger integerValue => pure (ConstInteger integerValue)
+    MachineFloat floatValue => pure (ConstFloat floatValue)
+    MachineBool booleanValue => pure (ConstBool booleanValue)
+    MachineUnit => pure ConstUnit
+    MachineTuple elementValues =>
+      ConstTuple <$> traverse (\elementValue => constValueOfMachineValue evaluatedExpressionSpan (assert_smaller machineValue elementValue)) elementValues
+    MachineArray elementValues =>
+      ConstArray <$> traverseArrayValueStoredElements (\elementValue => constValueOfMachineValue evaluatedExpressionSpan (assert_smaller machineValue elementValue)) elementValues
 
 ||| Evaluates a checked expression that ConstRules found const-eligible, with
 ||| fresh local storage and one step budget, following the types and coercions
 ||| pass B recorded in the tables: its value, or the error that stopped the
-||| evaluation.
+||| evaluation. Converting the value to its published form takes steps from the
+||| same budget.
 export
 evaluateConstantExpression : TypeTables -> ResolvedExpr -> Either TypeError ConstValue
-evaluateConstantExpression typeTables expression =
+evaluateConstantExpression typeTables expression = do
   let initialMachine = MkConstEvaluationMachine empty empty 0 (EvaluateExpression expression) []
-  in constValueOfMachineValue <$> runConstEvaluationMachine typeTables expression.astInfo.span constEvaluationStepBudget initialMachine
+  (finalValue, fuelLeft) <- runConstEvaluationMachine typeTables expression.astInfo.span constEvaluationStepBudget initialMachine
+  evalStateT fuelLeft (constValueOfMachineValue expression.astInfo.span finalValue)

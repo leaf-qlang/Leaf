@@ -1418,7 +1418,7 @@ arrayTests = Test.do
 
   test "a constant index past the end is rejected" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 3]) -> i32 { a[3] }"
-      `shouldBe` rejectedWith (IndexOutOfBounds 3 3 (spanAt 1 30))
+      `shouldBe` rejectedWith (IndexOutOfBounds 3 3 (spanAt 1 28))
 
   test "only arrays and slices can be indexed" $
     signaturesAndBodiesOutcome "fn f(x: i32) -> i32 { x[0] }"
@@ -1550,15 +1550,15 @@ sliceTests = Test.do
 
   test "a literal slice end past the array's length is rejected" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 5]) -> i32 { a[2..6][0] }"
-      `shouldBe` rejectedWith (IndexOutOfBounds 6 5 (spanAt 1 33))
+      `shouldBe` rejectedWith (IndexOutOfBounds 6 5 (spanAt 1 28))
 
   test "an inclusive literal slice end at the array's length is rejected" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 5]) -> i32 { a[..=5][0] }"
-      `shouldBe` rejectedWith (IndexOutOfBounds 5 5 (spanAt 1 33))
+      `shouldBe` rejectedWith (IndexOutOfBounds 5 5 (spanAt 1 28))
 
   test "a literal slice start past the array's length is rejected" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 3]) -> i32 { a[4..][0] }"
-      `shouldBe` rejectedWith (IndexOutOfBounds 4 3 (spanAt 1 30))
+      `shouldBe` rejectedWith (IndexOutOfBounds 4 3 (spanAt 1 28))
 
   test "a literal slice range running backwards is rejected" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 5]) -> i32 { a[3..1][0] }"
@@ -1579,11 +1579,11 @@ sliceTests = Test.do
 
   test "a slice range past the array's end is rejected" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 5]) { let s = &a[2..6]; }"
-      `shouldBe` rejectedWith (IndexOutOfBounds 6 5 (spanAt 1 35))
+      `shouldBe` rejectedWith (IndexOutOfBounds 6 5 (spanAt 1 30))
 
   test "an inclusive slice end at the length is out of bounds" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 5]) { let s = &a[..=5]; }"
-      `shouldBe` rejectedWith (IndexOutOfBounds 5 5 (spanAt 1 35))
+      `shouldBe` rejectedWith (IndexOutOfBounds 5 5 (spanAt 1 30))
 
   test "a slice range must not run backwards" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 5]) { let s = &a[3..1]; }"

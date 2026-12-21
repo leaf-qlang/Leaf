@@ -5,6 +5,7 @@ import Data.SortedMap
 import Data.String
 
 import Compiler.Frontend.Resolver.Data
+import Compiler.Frontend.TypeChecker.ArrayValue
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.ASTPhases
@@ -44,10 +45,10 @@ data ConstValue
   | ConstBool Bool
   | ConstUnit
   | ConstTuple (List1 ConstValue)
-  | ConstArray (List ConstValue)
-  | ConstAngle Integer Integer   -- an angle32 or angle64 constant: numerator and denominator of a multiple of pi, kept
-                                 -- exact as in DSL.Angle, in lowest terms with 0 < denominator <= 2^62 and
-                                 -- -2 * denominator <= numerator < 2 * denominator; turns(1, 7) is ConstAngle 2 7
+  | ConstArray (ArrayValue ConstValue)    -- held compactly, so `[(); usize::MAX]` takes no more memory than `[(); 1]`
+  | ConstAngle Integer Integer            -- an angle32 or angle64 constant: numerator and denominator of a multiple of pi, kept
+                                          -- exact as in DSL.Angle, in lowest terms with 0 < denominator <= 2^62 and
+                                          -- -2 * denominator <= numerator < 2 * denominator; turns(1, 7) is ConstAngle 2 7
 
 public export
 data Coercion

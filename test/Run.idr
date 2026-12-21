@@ -27,6 +27,7 @@ import Parser.TopModuleParseTest
 import ScopeAndNameResolution.PreludeTest
 import ScopeAndNameResolution.ResolveTest
 import ScopeAndNameResolution.ValidationTest
+import TypeChecker.ArrayValueTest
 import TypeChecker.ConstRulesTest
 import TypeChecker.EffectLatticeTest
 import TypeChecker.InferenceVariableTest
@@ -63,6 +64,7 @@ suites =
   , ("TypeChecker.Phases.SignatureCheckTest", runSignatureCheckTests)
   , ("TypeChecker.Phases.BodyCheckTest", runBodyCheckTests)
   , ("TypeChecker.ConstRulesTest", runConstRulesTests)
+  , ("TypeChecker.ArrayValueTest", runArrayValueTests)
   , ("TypeChecker.Phases.ConstEvalMachineTest", runConstEvalMachineTests)
 --  , ("Examples.CompileCodeExamplesTest", runCompileCodeExamplesTests)
   ]

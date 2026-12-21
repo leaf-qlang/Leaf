@@ -39,9 +39,11 @@ integerLiteralIndexValue _ = Nothing
 ||| A slice range's literal endpoints must lie within a known array length. The start and
 ||| an exclusive end may equal the length, which gives an empty slice at the end; an
 ||| inclusive end may not. As in Rust, a range that runs backwards is reported before an
-||| end past the length. A range stored in a local first is checked at run time.
-checkLiteralSliceRangeBounds : (arrayLength : Nat) -> (rangeIndex : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) ()
-checkLiteralSliceRangeBounds arrayLength (MkAstNode rangeInfo _ (ExprRange maybeStart (MkAstNode _ _ rangeOperator) maybeEnd)) = do
+||| end past the length. An endpoint past the length is IndexOutOfBounds at the whole
+||| indexing expression, as rustc reports a failed element index. A range stored in a
+||| local first is checked at run time.
+checkLiteralSliceRangeBounds : (indexingSpan : SourceSpan) -> (arrayLength : Nat) -> (rangeIndex : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) ()
+checkLiteralSliceRangeBounds indexingSpan arrayLength (MkAstNode rangeInfo _ (ExprRange maybeStart (MkAstNode _ _ rangeOperator) maybeEnd)) = do
   let literalStartValue = maybeStart >>= integerLiteralIndexValue
       literalEndValue = maybeEnd >>= integerLiteralIndexValue
       -- An inclusive end e stops the slice where the exclusive end e + 1 would.
@@ -52,24 +54,25 @@ checkLiteralSliceRangeBounds arrayLength (MkAstNode rangeInfo _ (ExprRange maybe
       when (startValue > sliceEndOf endValue) $
         liftTypeError (BackwardsRange (cast startValue) rangeOperator (cast endValue) rangeInfo.span)
     _ => pure ()
-  case (maybeEnd, literalEndValue) of
-    (Just end, Just endValue) =>
+  case literalEndValue of
+    Just endValue =>
       when (sliceEndOf endValue > arrayLength) $
-        liftTypeError (IndexOutOfBounds (cast endValue) arrayLength end.astInfo.span)
-    _ => pure ()
-  case (maybeStart, literalStartValue) of
-    (Just start, Just startValue) =>
+        liftTypeError (IndexOutOfBounds (cast endValue) arrayLength indexingSpan)
+    Nothing => pure ()
+  case literalStartValue of
+    Just startValue =>
       when (startValue > arrayLength) $
-        liftTypeError (IndexOutOfBounds (cast startValue) arrayLength start.astInfo.span)
-    _ => pure ()
-checkLiteralSliceRangeBounds _ _ = pure ()
+        liftTypeError (IndexOutOfBounds (cast startValue) arrayLength indexingSpan)
+    Nothing => pure ()
+checkLiteralSliceRangeBounds _ _ _ = pure ()
 
 ||| `a[i]` indexes an array or a slice, behind any number of references. The index is
 ||| decided by its type, not its syntax, since a range may be stored in a local first: a
 ||| range index must have `usize` endpoints and yields the unsized slice `[T]`; any other
 ||| index is an element index that must be `usize` and yields `T`. An integer-literal
-||| index or slice endpoint outside a known array length is IndexOutOfBounds; every
-||| other index is checked at run time.
+||| index or slice endpoint outside a known array length is IndexOutOfBounds at the whole
+||| indexing expression, where rustc reports a failed index; every other index is checked
+||| at run time.
 export
 typeIndexing : (indexingSpan : SourceSpan) -> (indexedType : TcType) -> (index : ResolvedExpr) -> (indexType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
 typeIndexing indexingSpan indexedType index indexType = do
@@ -89,7 +92,7 @@ typeIndexing indexingSpan indexedType index indexType = do
     TcRangeType rangeShape _ => do
       isAssignableTo index.astInfo.span index.astInfo.nodeId resolvedIndexType (TcRangeType rangeShape (TcPrimitiveType TypPrimUsize))
       case knownArrayLength of
-        Just arrayLength => checkLiteralSliceRangeBounds arrayLength index
+        Just arrayLength => checkLiteralSliceRangeBounds indexingSpan arrayLength index
         Nothing => pure ()
       pure (TcSliceType elementType)
     _ => do
@@ -97,7 +100,7 @@ typeIndexing indexingSpan indexedType index indexType = do
       case (knownArrayLength, integerLiteralIndexValue index) of
         (Just arrayLength, Just indexValue) =>
           when (indexValue >= arrayLength) $
-            liftTypeError (IndexOutOfBounds (cast indexValue) arrayLength index.astInfo.span)
+            liftTypeError (IndexOutOfBounds (cast indexValue) arrayLength indexingSpan)
         _ => pure ()
       pure elementType
 

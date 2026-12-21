@@ -460,7 +460,7 @@ constantLimitTests = Test.do
 
   test "an index past an array's end is rejected during evaluation" $
     typeCheckOutcome "const fn get(i: usize) -> u32 { let a = [1, 2, 3]; a[i] } const N: u32 = get(5);"
-      `shouldBe` rejectedWith (IndexOutOfBounds 5 3 (spanAt 1 54))
+      `shouldBe` rejectedWith (IndexOutOfBounds 5 3 (spanAt 1 52))
 
   test "a local array length with type u128 is rejected before conversion" $
     typeCheckOutcome "const N: u128 = 18446744073709551616; fn f() { let a: [i32; N]; }"

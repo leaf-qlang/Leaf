@@ -10,6 +10,7 @@ import Compiler.Frontend.Desugarer.Desugar
 import Compiler.Frontend.Resolver.Data
 import Compiler.Frontend.Resolver.ResolveScopesAndNames
 import Compiler.Frontend.Resolver.Validate
+import Compiler.Frontend.TypeChecker.ArrayValue
 import Compiler.Frontend.TypeChecker.ConstRules
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Phases.ConstEval
@@ -107,46 +108,96 @@ constEligibilityOutcome inputProgram =
       let topLevelItems = fromList (concatMap topLevelItemEntries resolvedItems)
       traverse_ (checkItemConstEligibility typeTables topLevelItems) resolvedItems
 
-||| A constant value written as the constructors that build it, so that a test
-||| failure shows it, as in `ConstTuple [ConstInteger 1, ConstBool True]`.
-export
-showConstValue : ConstValue -> String
-showConstValue constValue =
-  case constValue of
-    ConstInteger integerValue => "ConstInteger " ++ show integerValue
-    ConstFloat floatValue => "ConstFloat " ++ show floatValue
-    ConstBool booleanValue => "ConstBool " ++ show booleanValue
-    ConstUnit => "ConstUnit"
-    ConstTuple elementValues => "ConstTuple [" ++ joinBy ", " (map showElement (forget elementValues)) ++ "]"
-    ConstArray elementValues => "ConstArray [" ++ joinBy ", " (map showElement elementValues) ++ "]"
-    ConstAngle numerator denominator => "ConstAngle " ++ show numerator ++ " " ++ show denominator
+||| A published value compared by the test framework. Two NaNs match, but
+||| the signs of zeros must agree, since a later division can observe them.
+public export
+data TestConstValue = MkTestConstValue ConstValue
+
+sameConstValue : ConstValue -> ConstValue -> Bool
+sameConstValue leftValue rightValue =
+  case (leftValue, rightValue) of
+    (ConstInteger left, ConstInteger right) => left == right
+    (ConstFloat left, ConstFloat right) =>
+      if left == 0.0 && right == 0.0
+        then 1.0 / left == 1.0 / right
+        else left == right || (left /= left && right /= right)
+    (ConstBool left, ConstBool right) => left == right
+    (ConstUnit, ConstUnit) => True
+    (ConstTuple left, ConstTuple right) => left == right
+    (ConstArray left, ConstArray right) => left == right
+    (ConstAngle leftNumerator leftDenominator, ConstAngle rightNumerator rightDenominator) =>
+      leftNumerator == rightNumerator && leftDenominator == rightDenominator
+    _ => False
   where
-    showElement : ConstValue -> String
-    showElement elementValue = showConstValue (assert_smaller constValue elementValue)
+    -- Give List1 and ArrayValue the same comparison for their elements.
+    sameElement : ConstValue -> ConstValue -> Bool
+    sameElement left right = sameConstValue (assert_smaller leftValue left) (assert_smaller rightValue right)
+
+    %hint
+    elementEquality : Eq ConstValue
+    elementEquality = MkEq sameElement (\left, right => not (sameElement left right))
 
 export
-shownConstantValues : List (String, ConstValue) -> List (String, String)
-shownConstantValues constantValues =
-  map (\(constantName, constValue) => (constantName, showConstValue constValue)) constantValues
+Eq TestConstValue where
+  MkTestConstValue left == MkTestConstValue right = sameConstValue left right
+
+||| Each value consumes one step of the diagnostic's budget. Siblings share
+||| the steps left after rendering the preceding elements, including all their
+||| nested values. One extra element suffices to tell when to print "...".
+renderConstValue : Nat -> ConstValue -> (Nat, String)
+renderConstValue Z _ = (0, "...")
+renderConstValue (S remaining) constValue =
+  case constValue of
+    ConstInteger integerValue => (remaining, "ConstInteger " ++ show integerValue)
+    ConstFloat floatValue => (remaining, "ConstFloat " ++ show floatValue)
+    ConstBool booleanValue => (remaining, "ConstBool " ++ show booleanValue)
+    ConstUnit => (remaining, "ConstUnit")
+    ConstTuple elements =>
+      let (stepsLeft, rendered) = renderElements remaining (forget elements)
+      in (stepsLeft, "ConstTuple [" ++ joinBy ", " rendered ++ "]")
+    ConstArray elements =>
+      let elementCount = arrayValueLength elements
+          preview = if elementCount <= remaining
+                      then arrayValueElementsInOrder elements
+                      else mapMaybe (\index => arrayValueElementAt index elements) [0 .. remaining]
+          (stepsLeft, rendered) = renderElements remaining preview
+      in (stepsLeft, "ConstArray of length " ++ show elementCount ++ " [" ++ joinBy ", " rendered ++ "]")
+    ConstAngle numerator denominator => (remaining, "ConstAngle " ++ show numerator ++ " " ++ show denominator)
+  where
+    renderElements : Nat -> List ConstValue -> (Nat, List String)
+    renderElements steps [] = (steps, [])
+    renderElements Z (_ :: _) = (0, ["..."])
+    renderElements steps (element :: laterElements) =
+      let (afterElement, renderedElement) = renderConstValue steps (assert_smaller constValue element)
+          (stepsLeft, renderedRest) = renderElements afterElement laterElements
+      in (stepsLeft, renderedElement :: renderedRest)
+
+export
+Show TestConstValue where
+  show (MkTestConstValue constValue) = snd (renderConstValue 64 constValue)
+
+export
+expectedConstantValues : List (String, ConstValue) -> List (String, TestConstValue)
+expectedConstantValues = map (mapSnd MkTestConstValue)
 
 ||| Run passes A and B, then the const-eligibility walk and the interpreter on
-||| every constant initializer, in source order. The name of each constant with
-||| its value shown, or the first error, shown.
+||| every constant initializer in source order. Keep the published values for
+||| structural comparison and render only the first error, if any.
 export
-constantValuesOutcome : String -> Either String (List (String, String))
+constantValuesOutcome : String -> Either String (List (String, TestConstValue))
 constantValuesOutcome inputProgram =
   mapFst show (checkResolvedFixture evaluateConstantsAfterBodies "test-fixture.rs" inputProgram)
   where
-    evaluateConstantInitializer : TypeTables -> SortedMap SymbolId ResolvedItem -> ResolvedItem -> Either TypeError (List (String, String))
+    evaluateConstantInitializer : TypeTables -> SortedMap SymbolId ResolvedItem -> ResolvedItem -> Either TypeError (List (String, TestConstValue))
     evaluateConstantInitializer typeTables topLevelItems (MkAstNode _ _ itemNode) =
       case itemNode of
         ItemConst declaration => do
           checkConstEligibilityOfExpression typeTables topLevelItems declaration.constValue
           constValue <- evaluateConstantExpression typeTables declaration.constValue
-          pure [(declaration.constName.nodeValue.nameNodeText, showConstValue constValue)]
+          pure [(declaration.constName.nodeValue.nameNodeText, MkTestConstValue constValue)]
         _ => Right []
 
-    evaluateConstantsAfterBodies : ResolvedModule -> Either TypeError (List (String, String))
+    evaluateConstantsAfterBodies : ResolvedModule -> Either TypeError (List (String, TestConstValue))
     evaluateConstantsAfterBodies resolvedModule = do
       typeTables <- typeCheckSignaturesAndBodies resolvedModule
       let MkAstNode _ _ (MkSourceFileNode _ resolvedItems) = resolvedModule.ast
