@@ -347,6 +347,50 @@ roundDoubleToFloat32 doubleValue =
         then (value, doublingCount)
         else doubleUntilIntegral remainingDoublings (value * 2.0) (S doublingCount)
 
+--------------------------------------------------------------------------------
+-- Float remainder
+--------------------------------------------------------------------------------
+
+||| `dividend % divisor` on floats, as Rust and C's `fmod` define it: the exact
+||| value of dividend - divisor * q, with q the quotient truncated toward zero,
+||| so the result has the dividend's sign and a magnitude below the divisor's.
+||| It is NaN when an operand is NaN, the dividend is infinite or the divisor is
+||| zero, and the dividend itself when the divisor is infinite. The formula
+||| dividend - divisor * trunc(dividend / divisor) is not exact: it makes
+||| 0.1 % 0.01 zero instead of 3.469446951953614e-18.
+export
+floatRemainder : (dividend : Double) -> (divisor : Double) -> Double
+floatRemainder dividend divisor =
+  let infinity = 1.0 / 0.0
+  in if dividend /= dividend || divisor /= divisor || abs dividend == infinity || divisor == 0.0
+       then 0.0 / 0.0
+       else if abs divisor == infinity || dividend == 0.0
+         then dividend
+         else let (largestScaledDivisor, doublingCount) = doubleWhileAtMostDividend 2098 (abs divisor) 0
+                  remainderMagnitude = subtractScaledDivisors doublingCount (abs dividend) largestScaledDivisor
+              in if dividend < 0.0 then (-1.0) * remainderMagnitude else remainderMagnitude
+  where
+    -- The divisor's magnitude times the largest power of two that keeps it at
+    -- most the dividend's magnitude, and that power's exponent. Doubling is
+    -- exact, and 2098 doublings take the least subnormal past the largest Double.
+    doubleWhileAtMostDividend : (remainingDoublings : Nat) -> (scaledDivisor : Double) -> (doublingCount : Nat) -> (Double, Nat)
+    doubleWhileAtMostDividend Z scaledDivisor doublingCount = (scaledDivisor, doublingCount)
+    doubleWhileAtMostDividend (S remainingDoublings) scaledDivisor doublingCount =
+      if scaledDivisor * 2.0 <= abs dividend
+        then doubleWhileAtMostDividend remainingDoublings (scaledDivisor * 2.0) (S doublingCount)
+        else (scaledDivisor, doublingCount)
+
+    -- Long division in binary: subtract the scaled divisor where it fits, then
+    -- halve it, down to the divisor itself. The remainder stays below twice the
+    -- scaled divisor, so each subtraction takes a value from one at most twice
+    -- its size, which is exact.
+    subtractScaledDivisors : (remainingHalvings : Nat) -> (remainder : Double) -> (scaledDivisor : Double) -> Double
+    subtractScaledDivisors remainingHalvings remainder scaledDivisor =
+      let reducedRemainder = if remainder >= scaledDivisor then remainder - scaledDivisor else remainder
+      in case remainingHalvings of
+           Z => reducedRemainder
+           S halvingsLeft => subtractScaledDivisors halvingsLeft reducedRemainder (scaledDivisor / 2.0)
+
 public export
 maxObjectSize : Nat
 maxObjectSize = 9223372036854775807

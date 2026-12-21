@@ -157,6 +157,57 @@ castTests = Test.do
     constantValuesOutcome "const A: u32 = true as u32; const B: i8 = false as i8; const C: u8 = { let b: bit = 1; b as u8 };"
       `shouldBe` Right (shownConstantValues [("A", ConstInteger 1), ("B", ConstInteger 0), ("C", ConstInteger 1)])
 
+-- Floats follow IEEE on Double. An `f32` value is held exactly in a Double, and
+-- each `f32` literal, operation result and cast to `f32` is rounded once.
+floatTests : List TestResult
+floatTests = Test.do
+  test "an f64 literal is its nearest f64" $
+    constantValuesOutcome "const A: f64 = 1_000.5; const B: f64 = 2.5e-3; const C: f64 = 0.1;"
+      `shouldBe` Right (shownConstantValues [("A", ConstFloat 1000.5), ("B", ConstFloat 0.0025), ("C", ConstFloat 0.1)])
+
+  -- Through f64, A's literal would be 1 + 2^-24, halfway between two f32 values,
+  -- and round to 1.0.
+  test "an f32 literal is rounded once from its exact decimal value" $
+    constantValuesOutcome "const A: f32 = 1.000000059604644785390625f32; const B: f32 = 0.1;"
+      `shouldBe` Right (shownConstantValues [("A", ConstFloat 1.0000001192092896), ("B", ConstFloat 0.10000000149011612)])
+
+  -- Rounding only the final result would make A 16777218.0, which is an f32.
+  -- D is 16777217 and E 16785409 before rounding, each halfway between two f32
+  -- values, so each rounds to the even one.
+  test "each f32 operation rounds its result to f32" $
+    constantValuesOutcome "const A: f32 = 16777216.0 + 1.0 + 1.0; const B: f32 = 1.0 / 3.0; const C: f64 = 16777216.0 + 1.0 + 1.0; const D: f32 = 16777218.0 - 1.0; const E: f32 = 4097.0 * 4097.0;"
+      `shouldBe` Right (shownConstantValues [("A", ConstFloat 16777216.0), ("B", ConstFloat 0.3333333432674408), ("C", ConstFloat 16777218.0), ("D", ConstFloat 16777216.0), ("E", ConstFloat 16785408.0)])
+
+  test "float comparisons compare the rounded values" $
+    constantValuesOutcome "const A: bool = 0.1 + 0.2 == 0.3; const B: bool = 0.1f32 + 0.2 == 0.3; const C: bool = 1.5 < 2.5; const D: bool = 2.0f32 >= 2.5;"
+      `shouldBe` Right (shownConstantValues [("A", ConstBool False), ("B", ConstBool True), ("C", ConstBool True), ("D", ConstBool False)])
+
+  test "dividing a float by zero gives an infinity or NaN, and NaN is unequal to itself" $
+    constantValuesOutcome "const A: f64 = 1.0 / 0.0; const B: f32 = -1.0 / 0.0; const C: bool = 0.0 / 0.0 == 0.0 / 0.0; const D: bool = 0.0 / 0.0 != 0.0 / 0.0;"
+      `shouldBe` Right (shownConstantValues [("A", ConstFloat (1.0 / 0.0)), ("B", ConstFloat (negate (1.0 / 0.0))), ("C", ConstBool False), ("D", ConstBool True)])
+
+  test "negating 0.0 gives -0.0, which equals 0.0 but divides 1.0 into negative infinity" $
+    constantValuesOutcome "const E: bool = -0.0 == 0.0; const R: f64 = 1.0 / -0.0;"
+      `shouldBe` Right (shownConstantValues [("E", ConstBool True), ("R", ConstFloat (negate (1.0 / 0.0)))])
+
+  test "% on floats takes the dividend's sign and is exact" $
+    constantValuesOutcome "const A: f64 = -5.5 % 2.0; const B: f64 = 0.1 % 0.01;"
+      `shouldBe` Right (shownConstantValues [("A", ConstFloat (-1.5)), ("B", ConstFloat 3.469446951953614e-18)])
+
+  test "an f64 or an f32 cast to an integer truncates toward zero" $
+    constantValuesOutcome "const A: i32 = -3.9 as i32; const B: i64 = 2.5f32 as i64;"
+      `shouldBe` Right (shownConstantValues [("A", ConstInteger (-3)), ("B", ConstInteger 2)])
+
+  -- Through f64, C's integer 2^60 + 2^36 + 1 would become 2^60 + 2^36, halfway
+  -- between two f32 values, and round to 2^60.
+  test "an integer cast to a float rounds to the nearest value, ties to even" $
+    constantValuesOutcome "const A: f64 = 9007199254740993i64 as f64; const B: f32 = 16777217 as f32; const C: f32 = 1152921573326323713i64 as f32;"
+      `shouldBe` Right (shownConstantValues [("A", ConstFloat 9007199254740992.0), ("B", ConstFloat 16777216.0), ("C", ConstFloat 1.1529216420458004e18)])
+
+  test "an f64 cast to f32 is rounded once, and an f32 cast to f64 keeps its value" $
+    constantValuesOutcome "const A: f32 = 0.1 as f32; const B: f64 = 0.1f32 as f64;"
+      `shouldBe` Right (shownConstantValues [("A", ConstFloat 0.10000000149011612), ("B", ConstFloat 0.10000000149011612)])
+
 --------------------------------------------------------------------------------
 -- The step budget
 --------------------------------------------------------------------------------
@@ -216,5 +267,6 @@ runConstEvalMachineTests =
     , shortCircuitTests
     , boolAndBitOperatorTests
     , castTests
+    , floatTests
     , stepBudgetTests
     ]

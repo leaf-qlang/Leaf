@@ -495,3 +495,24 @@ runNumericTests = runTests $ Test.do
     in ( map roundDoubleToFloat32 [0.1, 16777217.0, 1.0e300, negate 1.0e-300, 1.0 / 0.0]
        , roundedNan == roundedNan ) `shouldBe`
          ([0.10000000149011612, 16777216.0, 1.0 / 0.0, 0.0, 1.0 / 0.0], False)
+
+  test "a float remainder has the dividend's sign, even when it is zero" $
+    ( map (uncurry floatRemainder) [(5.5, 2.0), (-5.5, 2.0), (5.5, -2.0)]
+    , 1.0 / floatRemainder (-4.0) 2.0 ) `shouldBe`
+      ([1.5, -1.5, 1.5], negate (1.0 / 0.0))
+
+  -- dividend - divisor * trunc(dividend / divisor) makes the first 0.0, and
+  -- the next two NaN, as their quotients overflow.
+  test "a float remainder is exact, however far apart the operands' magnitudes are" $
+    map (uncurry floatRemainder) [(0.1, 0.01), (1.0e308, 1.0e-300), (1.0, 5.0e-324), (1.5e-323, 1.0e-323)] `shouldBe`
+      [3.469446951953614e-18, 3.0195000970293847e-301, 0.0, 5.0e-324]
+
+  test "a float remainder is NaN for a NaN operand, an infinite dividend or a zero divisor, and the dividend for an infinite divisor" $
+    let infinity = 1.0 / 0.0
+        nan = 0.0 / 0.0
+        negativeZero = floatRemainder (-4.0) 2.0
+    in ( map (\(dividend, divisor) => let remainder = floatRemainder dividend divisor in remainder /= remainder)
+             [(nan, 1.0), (1.0, nan), (infinity, 1.0), (negate infinity, 1.0), (1.0, 0.0), (1.0, negativeZero)]
+       , floatRemainder 1.5 (negate infinity)
+       , 1.0 / floatRemainder negativeZero 3.0 ) `shouldBe`
+         ([True, True, True, True, True, True], 1.5, negate infinity)

@@ -41,9 +41,11 @@ import Compiler.Frontend.Token
 
 ||| A value the machine computes. An integer of any integer type, or a `bit`, is
 ||| held as its mathematical value; the checked type of the node that uses it
-||| gives its width.
+||| gives its width. A float of either type is a Double, which holds an `f32`
+||| value exactly.
 data MachineValue
   = MachineInteger Integer
+  | MachineFloat Double
   | MachineBool Bool
   | MachineUnit
 
@@ -104,6 +106,12 @@ integerOfMachineValue machineValue =
     MachineInteger integerValue => integerValue
     _ => unreachable __FILE__ {function = "integerOfMachineValue"} {reason = "a value of an integer type or of type bit is a MachineInteger"}
 
+floatOfMachineValue : MachineValue -> Double
+floatOfMachineValue machineValue =
+  case machineValue of
+    MachineFloat floatValue => floatValue
+    _ => unreachable __FILE__ {function = "floatOfMachineValue"} {reason = "a value of type f32 or f64 is a MachineFloat"}
+
 ||| The result of one of Numeric's integer operations: an integer, or a `bool`
 ||| for a comparison.
 machineValueOfIntegerOperationResult : ConstValue -> MachineValue
@@ -119,7 +127,8 @@ machineValueOfIntegerOperationResult operationResult =
 
 ||| `!b` negates a `bool`. On a `bit` or an integer, `evalIntegerUnary` flips the
 ||| bit, complements the integer at its width, or negates a signed integer and
-||| reports ArithmeticOverflow for the signed minimum.
+||| reports ArithmeticOverflow for the signed minimum. `-x` on a float flips its
+||| sign, which is exact for an `f32` too, and makes `-0.0` from `0.0`.
 applyUnaryOperator : (operationSpan : SourceSpan) -> UnaryOperator -> (operandType : LeafType) -> MachineValue -> Either TypeError MachineValue
 applyUnaryOperator operationSpan unaryOperator operandType operandValue =
   case operandType of
@@ -130,7 +139,11 @@ applyUnaryOperator operationSpan unaryOperator operandType operandValue =
     LeafPrimitiveType operandPrimitive =>
       if operandPrimitive == TypPrimBit || isJust (integerBitWidth operandPrimitive)
         then machineValueOfIntegerOperationResult <$> evalIntegerUnary unaryOperator operandPrimitive (integerOfMachineValue operandValue) operationSpan
-        else notImplemented __FILE__ {function = "applyUnaryOperator"} {feature = "float and angle operators in constant evaluation"}
+        else if operandPrimitive `elem` [TypPrimF32, TypPrimF64]
+          then case unaryOperator of
+                 UnaryNegate => Right (MachineFloat (negate (floatOfMachineValue operandValue)))
+                 _ => unreachable __FILE__ {function = "applyUnaryOperator"} {reason = "pass B applies only - to a float"}
+          else notImplemented __FILE__ {function = "applyUnaryOperator"} {feature = "angle operators in constant evaluation"}
     _ => notImplemented __FILE__ {function = "applyUnaryOperator"} {feature = "operators reading through references in constant evaluation"}
 
 ||| `&`, `|`, `^` and the comparisons on two `bool`s, where `false < true`.
@@ -164,6 +177,31 @@ applyBitOperator binaryOperator leftValue rightValue =
     BinaryLessEqual => MachineBool (leftValue <= rightValue)
     _ => unreachable __FILE__ {function = "applyBitOperator"} {reason = "pass B applies only &, |, ^ and comparisons to two bits"}
 
+||| `+`, `-`, `*`, `/`, `%` and the comparisons on two floats of one type, with
+||| IEEE behaviour on Double: dividing by zero gives an infinity or NaN, and NaN
+||| is unequal to every value, itself included. An `f32` operation is computed on
+||| the Doubles, which hold its operands exactly, and its result is rounded once
+||| to `f32`. For `+`, `-`, `*` and `/` that is the correctly rounded `f32`
+||| result, since 53 >= 2 * 24 + 2; `%` is exact, so rounding keeps its result.
+applyFloatOperator : BinaryOperator -> (operandType : TypPrimName) -> (leftValue : Double) -> (rightValue : Double) -> MachineValue
+applyFloatOperator binaryOperator operandType leftValue rightValue =
+  case binaryOperator of
+    BinaryAdd => roundedToOperandType (leftValue + rightValue)
+    BinarySubtract => roundedToOperandType (leftValue - rightValue)
+    BinaryMultiply => roundedToOperandType (leftValue * rightValue)
+    BinaryDivide => roundedToOperandType (leftValue / rightValue)
+    BinaryRemainder => roundedToOperandType (floatRemainder leftValue rightValue)
+    BinaryEqual => MachineBool (leftValue == rightValue)
+    BinaryNotEqual => MachineBool (leftValue /= rightValue)
+    BinaryGreater => MachineBool (leftValue > rightValue)
+    BinaryGreaterEqual => MachineBool (leftValue >= rightValue)
+    BinaryLess => MachineBool (leftValue < rightValue)
+    BinaryLessEqual => MachineBool (leftValue <= rightValue)
+    _ => unreachable __FILE__ {function = "applyFloatOperator"} {reason = "pass B applies only +, -, *, /, % and comparisons to two floats"}
+  where
+    roundedToOperandType : Double -> MachineValue
+    roundedToOperandType resultValue = MachineFloat (if operandType == TypPrimF32 then roundDoubleToFloat32 resultValue else resultValue)
+
 ||| A binary operator other than `&&` and `||` on its two operands' values. On
 ||| integers, `evalIntegerBinaryOperation` follows the operands' types and
 ||| reports overflow, division by zero and invalid shifts at the operation.
@@ -178,13 +216,43 @@ applyBinaryOperator operationSpan binaryOperator leftType leftValue rightType ri
       if isJust (integerBitWidth leftPrimitive) && isJust (integerBitWidth rightPrimitive)
         then machineValueOfIntegerOperationResult <$>
                evalIntegerBinaryOperation binaryOperator leftPrimitive (integerOfMachineValue leftValue) rightPrimitive (integerOfMachineValue rightValue) operationSpan
-        else notImplemented __FILE__ {function = "applyBinaryOperator"} {feature = "float and angle operators in constant evaluation"}
+        else if (leftPrimitive `elem` [TypPrimF32, TypPrimF64]) && rightPrimitive == leftPrimitive
+          then Right (applyFloatOperator binaryOperator leftPrimitive (floatOfMachineValue leftValue) (floatOfMachineValue rightValue))
+          else notImplemented __FILE__ {function = "applyBinaryOperator"} {feature = "angle operators in constant evaluation"}
     _ => notImplemented __FILE__ {function = "applyBinaryOperator"} {feature = "operators reading through references in constant evaluation"}
 
+||| An integer cast to a type other than its own: to an integer type, truncated
+||| or extended by `castInteger`; to `f64`, through the backend's conversion,
+||| which rounds to the nearest `f64`, ties to even; and to `f32`, rounded once
+||| from the integer itself, since rounding through `f64` first is wrong in rare
+||| cases.
+castIntegerValue : (castSpan : SourceSpan) -> (sourceType : TypPrimName) -> (targetType : TypPrimName) -> Integer -> Either TypeError MachineValue
+castIntegerValue castSpan sourceType targetType integerValue =
+  case targetType of
+    TypPrimF64 => Right (MachineFloat (cast integerValue))
+    TypPrimF32 => Right (MachineFloat (roundFractionToFloat32 integerValue 1))
+    TypPrimAngle32 => notImplemented __FILE__ {function = "castIntegerValue"} {feature = "integer-to-angle casts in constant evaluation"}
+    TypPrimAngle64 => notImplemented __FILE__ {function = "castIntegerValue"} {feature = "integer-to-angle casts in constant evaluation"}
+    _ => MachineInteger <$> castInteger sourceType targetType integerValue castSpan
+
+||| A float cast to a type other than its own: an `f32` widens to `f64`
+||| exactly, an `f64` narrows to `f32` rounded once, and a cast to an integer
+||| type truncates toward zero, saturates at the type's bounds and makes NaN 0,
+||| through `castFloatToInteger`.
+castFloatValue : (castSpan : SourceSpan) -> (sourceType : TypPrimName) -> (targetType : TypPrimName) -> Double -> Either TypeError MachineValue
+castFloatValue castSpan sourceType targetType floatValue =
+  case targetType of
+    TypPrimF64 => Right (MachineFloat floatValue)
+    TypPrimF32 => Right (MachineFloat (roundDoubleToFloat32 floatValue))
+    TypPrimAngle32 => notImplemented __FILE__ {function = "castFloatValue"} {feature = "float-to-angle casts in constant evaluation"}
+    TypPrimAngle64 => notImplemented __FILE__ {function = "castFloatValue"} {feature = "float-to-angle casts in constant evaluation"}
+    _ => MachineInteger <$> castFloatToInteger sourceType targetType floatValue castSpan
+
 ||| `e as T` under the cast rules of pass B: a value cast to its own type is
-||| unchanged, and an integer cast to another integer type is truncated or
-||| extended by `castInteger`. A `bool` casts to 0 or 1, and a `bit`, which is
-||| already 0 or 1, keeps its value; pass B casts both only to integer types.
+||| unchanged. A `bool` casts to 0 or 1, and a `bit`, which is already 0 or 1,
+||| keeps its value; pass B casts both only to integer types. Integers and
+||| floats cast to integers and floats as `castIntegerValue` and
+||| `castFloatValue` say.
 applyCast : (castSpan : SourceSpan) -> (sourceType : LeafType) -> (targetType : LeafType) -> MachineValue -> Either TypeError MachineValue
 applyCast castSpan sourceType targetType sourceValue =
   case (sourceType, targetType) of
@@ -195,9 +263,11 @@ applyCast castSpan sourceType targetType sourceValue =
           then Right (MachineInteger (if booleanOfMachineValue sourceValue then 1 else 0))
           else if sourcePrimitive == TypPrimBit
             then Right (MachineInteger (integerOfMachineValue sourceValue))
-            else if isJust (integerBitWidth sourcePrimitive) && isJust (integerBitWidth targetPrimitive)
-              then MachineInteger <$> castInteger sourcePrimitive targetPrimitive (integerOfMachineValue sourceValue) castSpan
-              else notImplemented __FILE__ {function = "applyCast"} {feature = "casts from or to floats and angles in constant evaluation"}
+            else if isJust (integerBitWidth sourcePrimitive)
+              then castIntegerValue castSpan sourcePrimitive targetPrimitive (integerOfMachineValue sourceValue)
+              else if sourcePrimitive `elem` [TypPrimF32, TypPrimF64]
+                then castFloatValue castSpan sourcePrimitive targetPrimitive (floatOfMachineValue sourceValue)
+                else unreachable __FILE__ {function = "applyCast"} {reason = "pass B casts an angle only to its own type"}
     _ => unreachable __FILE__ {function = "applyCast"} {reason = "pass B casts a non-primitive type only between qbit qualifiers, and no constant expression produces a qbit"}
 
 ||| `BitToBool` turns a `bit` condition into the `bool` `b == 1`.
@@ -284,7 +354,22 @@ startEvaluatingExpression typeTables (MkAstNode expressionInfo _ expressionNode)
           case integerLiteralValue rawLiteralText of
             Just literalValue => deliverValue (MachineInteger (cast literalValue))
             Nothing => unreachable __FILE__ {function = "startEvaluatingExpression"} {reason = "the lexer accepted a malformed integer literal: " ++ rawLiteralText}
-        LiteralFloatRaw _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "float literals in constant evaluation"}
+        -- An `f64` literal is the nearest `f64`; an `f32` literal is rounded once
+        -- from its exact decimal value, since rounding through `f64` first is
+        -- wrong in rare cases.
+        LiteralFloatRaw rawLiteralText =>
+          case recordedExpressionType typeTables expressionInfo.nodeId of
+            LeafPrimitiveType TypPrimF64 =>
+              case floatLiteralValue rawLiteralText of
+                Just literalValue => deliverValue (MachineFloat literalValue)
+                Nothing => unreachable __FILE__ {function = "startEvaluatingExpression"} {reason = "the lexer accepted a malformed float literal: " ++ rawLiteralText}
+            LeafPrimitiveType TypPrimF32 =>
+              case floatLiteralExactValue rawLiteralText of
+                Just (significand, decimalExponent) => deliverValue (MachineFloat (roundDecimalToFloat32 significand decimalExponent))
+                Nothing => unreachable __FILE__ {function = "startEvaluatingExpression"} {reason = "the lexer accepted a malformed float literal: " ++ rawLiteralText}
+            LeafPrimitiveType TypPrimAngle32 => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "angle literals in constant evaluation"}
+            LeafPrimitiveType TypPrimAngle64 => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "angle literals in constant evaluation"}
+            _ => unreachable __FILE__ {function = "startEvaluatingExpression"} {reason = "pass B gives a float literal the type f32, f64, angle32 or angle64"}
         LiteralStringRaw _ => unreachable __FILE__ {function = "startEvaluatingExpression"} {reason = "pass B accepts a string literal only as the argument of Param, which ConstRules rejects"}
         LiteralByteRaw _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "byte literals"}
         LiteralByteStringRaw _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "byte string literals"}
@@ -430,6 +515,7 @@ constValueOfMachineValue : MachineValue -> ConstValue
 constValueOfMachineValue machineValue =
   case machineValue of
     MachineInteger integerValue => ConstInteger integerValue
+    MachineFloat floatValue => ConstFloat floatValue
     MachineBool booleanValue => ConstBool booleanValue
     MachineUnit => ConstUnit
 
