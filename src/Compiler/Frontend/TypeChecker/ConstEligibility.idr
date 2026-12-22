@@ -53,32 +53,34 @@ constOperationOfCheckedPreludeCall typeTables preludeName callArguments = do
       argumentType <- lookup argument.astInfo.nodeId typeTables.expressionTypes
       find (\numericClass => LeafPrimitiveType (numericClassPrimitive numericClass) == argumentType) everyNumericClass
 
--- A FunctionCall names a prelude function or a top-level function: the first
--- is const through the prelude's const metadata, the second when it is
--- declared `const fn`.
-isConstFunctionCall : TypeTables -> (topLevelItems : SortedMap SymbolId ResolvedItem) -> SymbolId -> List ResolvedExpr -> Bool
-isConstFunctionCall typeTables topLevelItems functionSymbolId callArguments =
-  case lookup functionSymbolId typeTables.symbols of
-    Nothing => unreachable __FILE__ {function = "isConstFunctionCall"} {reason = "every called symbol has symbol information"}
-    Just symbolInfo =>
-      case symbolInfo.origin of
-        PreludeSymbol => isJust (constOperationOfCheckedPreludeCall typeTables symbolInfo.declaredName callArguments)
-        _ =>
-          case lookup functionSymbolId topLevelItems of
-            Just (MkAstNode _ _ (ItemFunction functionDeclaration)) => isJust functionDeclaration.functionConstness
-            _ => unreachable __FILE__ {function = "isConstFunctionCall"} {reason = "a FunctionCall names a prelude function or a top-level function"}
+||| A direct call that can run at compile time. Keep the declaration so the
+||| interpreter can enter the function without looking it up again.
+public export
+data ConstCall
+  = ConstFunctionCall (FunctionDeclarationNode ResolvedAstPhase)
+  | ConstOperationCall ConstOperation
 
--- Whether a checked call resolves directly to a const-callable function.
-isConstCall : TypeTables -> (topLevelItems : SortedMap SymbolId ResolvedItem) -> (callInfo : AstInfo) -> List ResolvedExpr -> Bool
-isConstCall typeTables topLevelItems callInfo callArguments =
-  case lookup callInfo.nodeId typeTables.calls of
-    Nothing => unreachable __FILE__ {function = "isConstCall"} {reason = "pass B records a resolution for every checked call"}
-    Just (MkCallResolution callee _) =>
-      case callee of
-        FunctionCall functionSymbolId   => isConstFunctionCall typeTables topLevelItems functionSymbolId callArguments
-        MethodCall methodSymbolId       => notImplemented __FILE__ {function = "isConstCall"} {feature = "method calls in constant expressions"}
-        ValueCall                       => False
-        BuiltinCall builtin builtinForm => isJust (constOperationOfBuiltinCall builtin builtinForm)
+||| Classify the call from its resolution and the declared constness of its
+||| target. Only evaluation needs to wait for a checked function body.
+export
+classifyConstCall : TypeTables -> (topLevelItems : SortedMap SymbolId ResolvedItem) -> (callInfo : AstInfo) -> List ResolvedExpr -> Maybe ConstCall
+classifyConstCall typeTables topLevelItems callInfo callArguments =
+  case map (.callee) (lookup callInfo.nodeId typeTables.calls) of
+    Nothing => unreachable __FILE__ {function = "classifyConstCall"} {reason = "pass B records a resolution for every checked call"}
+    Just (FunctionCall functionSymbolId) =>
+      case lookup functionSymbolId typeTables.symbols of
+        Nothing => unreachable __FILE__ {function = "classifyConstCall"} {reason = "every called symbol has symbol information"}
+        Just symbolInfo =>
+          case symbolInfo.origin of
+            PreludeSymbol => ConstOperationCall <$> constOperationOfCheckedPreludeCall typeTables symbolInfo.declaredName callArguments
+            _ =>
+              case lookup functionSymbolId topLevelItems of
+                Just (MkAstNode _ _ (ItemFunction declaration)) =>
+                  if isJust declaration.functionConstness then Just (ConstFunctionCall declaration) else Nothing
+                _ => unreachable __FILE__ {function = "classifyConstCall"} {reason = "a FunctionCall names a prelude function or a top-level function"}
+    Just (BuiltinCall builtin builtinForm) => ConstOperationCall <$> constOperationOfBuiltinCall builtin builtinForm
+    Just ValueCall => Nothing
+    Just (MethodCall _) => notImplemented __FILE__ {function = "classifyConstCall"} {feature = "method calls in constant expressions"}
 
 mutual
   ||| `Right ()` when a checked constant initializer, array length or repeat
@@ -107,7 +109,7 @@ mutual
         checkNestedExpression repeatCount
       ExprStructLiteral _ _ => notImplemented __FILE__ {function = "checkConstEligibilityOfExpression"} {feature = "struct literals in constant expressions"}
       ExprCall callee callArguments => do
-        unless (isConstCall typeTables topLevelItems expressionInfo callArguments) $
+        when (isNothing (classifyConstCall typeTables topLevelItems expressionInfo callArguments)) $
           Left (NotAConstantExpression expressionInfo.span)
         case callee of
           MkAstNode _ _ (ExprBuiltin _) => Right ()

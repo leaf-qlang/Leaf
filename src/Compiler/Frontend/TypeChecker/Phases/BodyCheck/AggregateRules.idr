@@ -4,6 +4,7 @@ import Data.List1
 
 import Control.Monad.State
 import Compiler.Frontend.TypeChecker.Data
+import Compiler.Frontend.TypeChecker.Helper
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.ASTData
@@ -36,37 +37,6 @@ integerLiteralIndexValue (MkAstNode _ _ (ExprLiteral (MkAstNode _ _ (LiteralInte
   integerLiteralValue rawLiteralText
 integerLiteralIndexValue _ = Nothing
 
-||| A slice range's literal endpoints must lie within a known array length. The start and
-||| an exclusive end may equal the length, which gives an empty slice at the end; an
-||| inclusive end may not. An endpoint past the length is IndexOutOfBounds at the whole
-||| indexing expression, as rustc reports a failed element index, and a range that runs
-||| backwards is BackwardsRange at the range. As in Rust, a start past the length is
-||| reported first, then an end past the length, and then a backwards range. A range stored
-||| in a local first is checked at run time.
-checkLiteralSliceRangeBounds : (indexingSpan : SourceSpan) -> (arrayLength : Nat) -> (rangeIndex : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) ()
-checkLiteralSliceRangeBounds indexingSpan arrayLength (MkAstNode rangeInfo _ (ExprRange maybeStart (MkAstNode _ _ rangeOperator) maybeEnd)) = do
-  let literalStartValue = maybeStart >>= integerLiteralIndexValue
-      literalEndValue = maybeEnd >>= integerLiteralIndexValue
-      -- An inclusive end e stops the slice where the exclusive end e + 1 would.
-      sliceEndOf : Nat -> Nat
-      sliceEndOf endValue = if rangeOperator == RangeInclusive then S endValue else endValue
-  case literalStartValue of
-    Just startValue =>
-      when (startValue > arrayLength) $
-        liftTypeError (IndexOutOfBounds (cast startValue) arrayLength indexingSpan)
-    Nothing => pure ()
-  case literalEndValue of
-    Just endValue =>
-      when (sliceEndOf endValue > arrayLength) $
-        liftTypeError (IndexOutOfBounds (cast endValue) arrayLength indexingSpan)
-    Nothing => pure ()
-  case (literalStartValue, literalEndValue) of
-    (Just startValue, Just endValue) =>
-      when (startValue > sliceEndOf endValue) $
-        liftTypeError (BackwardsRange (cast startValue) rangeOperator (cast endValue) rangeInfo.span)
-    _ => pure ()
-checkLiteralSliceRangeBounds _ _ _ = pure ()
-
 ||| `a[i]` indexes an array or a slice, behind any number of references. The index is
 ||| decided by its type, not its syntax, since a range may be stored in a local first: a
 ||| range index must have `usize` endpoints and yields the unsized slice `[T]`; any other
@@ -92,9 +62,13 @@ typeIndexing indexingSpan indexedType index indexType = do
   case resolvedIndexType of
     TcRangeType rangeShape _ => do
       isAssignableTo index.astInfo.span index.astInfo.nodeId resolvedIndexType (TcRangeType rangeShape (TcPrimitiveType TypPrimUsize))
-      case knownArrayLength of
-        Just arrayLength => checkLiteralSliceRangeBounds indexingSpan arrayLength index
-        Nothing => pure ()
+      case (knownArrayLength, index.nodeValue) of
+        (Just arrayLength, ExprRange maybeStart (MkAstNode _ _ rangeOperator) maybeEnd) =>
+          case checkSliceRangeBounds indexingSpan index.astInfo.span arrayLength
+                 (maybeStart >>= integerLiteralIndexValue) rangeOperator (maybeEnd >>= integerLiteralIndexValue) of
+            Left typeError => liftTypeError typeError
+            Right _ => pure ()
+        _ => pure ()
       pure (TcSliceType elementType)
     _ => do
       isAssignableTo index.astInfo.span index.astInfo.nodeId resolvedIndexType (TcPrimitiveType TypPrimUsize)

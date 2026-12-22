@@ -5,7 +5,6 @@ import Control.Monad.State
 import Data.List1
 import Data.Maybe
 import Data.SortedMap
-import Data.SortedSet
 import Data.String
 import Text.Bounds
 
@@ -17,7 +16,6 @@ import Compiler.Frontend.TypeChecker.ArrayValue
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck
 import Compiler.Frontend.TypeChecker.Phases.TypedAstTranslation
-import Compiler.Frontend.TypeChecker.Phases.ConstEval.Values
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.TcType
 import Compiler.Frontend.TypeChecker.Type
@@ -81,13 +79,6 @@ typedAstDebugDump inputProgram =
     dumpTypedModule resolvedModule = do
       typedModule <- typeCheck resolvedModule
       pure (assert_total (showTypedAstDebug typedModule.typeTables typedModule.ast))
-
-topLevelItemEntries : ResolvedItem -> List (SymbolId, ResolvedItem)
-topLevelItemEntries resolvedItem@(MkAstNode _ _ itemNode) =
-  case itemNode of
-    ItemFunction declaration => [(declaration.functionName.nodeValue.nameNodeSymbolId, resolvedItem)]
-    ItemConst declaration => [(declaration.constName.nodeValue.nameNodeSymbolId, resolvedItem)]
-    _ => []
 
 ||| A published value compared by the test framework. Two NaNs match, but
 ||| the signs of zeros must agree, since a later division can observe them.
@@ -266,9 +257,8 @@ enterLoopInFunctionBody = do
 
 ||| Run `checkCount` on the count of the program's only `qalloc(count);`, from the state of
 ||| enterLoopInFunctionBody. Pass B cannot type a qalloc call yet, so the function that holds
-||| it is left out of passes A and B, which run on the other items first; the functions among
-||| them are the checked bodies. Return the count, the state that `checkCount` leaves and its
-||| result.
+||| it is left out of passes A and B. Use the state from checking the other items to run
+||| `checkCount`, returning the count, the resulting state and the result.
 runOnQallocCountInsideLoopInFunctionBody :
      (checkCount : ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) result)
   -> String
@@ -280,19 +270,12 @@ runOnQallocCountInsideLoopInFunctionBody checkCount = checkResolvedFixture check
       enterLoopInFunctionBody
       checkCount count
 
-    declaredFunctionSymbols : ResolvedItem -> List SymbolId
-    declaredFunctionSymbols (MkAstNode _ _ (ItemFunction declaration)) = [declaration.functionName.nodeValue.nameNodeSymbolId]
-    declaredFunctionSymbols _ = []
-
     checkCountAfterOtherItems : ResolvedModule -> Either TypeError (ResolvedExpr, TypeCheckerState, result)
     checkCountAfterOtherItems resolvedModule = do
       let MkAstNode sourceFileInfo sourceFileMetadata (MkSourceFileNode sourceFileDocs resolvedItems) = resolvedModule.ast
       let itemsWithoutQalloc = filter (null . qallocCountsInItem) resolvedItems
-      typeTables <- typeCheckSignaturesAndBodies
+      initialState <- inferAndCheckTypes
         ({ ast := MkAstNode sourceFileInfo sourceFileMetadata (MkSourceFileNode sourceFileDocs itemsWithoutQalloc) } resolvedModule)
-      let topLevelItems = fromList (concatMap topLevelItemEntries resolvedItems)
-      let checkedBodies = fromList (concatMap declaredFunctionSymbols itemsWithoutQalloc)
-      let initialState = MkTypeCheckerState typeTables Nothing emptyInferenceState topLevelItems checkedBodies empty empty
       case concatMap qallocCountsInItem resolvedItems of
         [count] =>
           case runStateT initialState (checkCountInsideLoop count) of

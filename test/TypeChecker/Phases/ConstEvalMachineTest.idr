@@ -575,6 +575,10 @@ constantDependencyTests = Test.do
 
 constFunctionTests : List TestResult
 constFunctionTests = Test.do
+  test "a const fn shadowing abs executes its own body" $
+    constantValuesOutcome "const N: i32 = abs(-3); const fn abs(x: i32) -> i32 { x + 1 }"
+      `shouldBe` Right (expectedConstantValues [("N", ConstInteger (-2))])
+
   test "arguments run left to right in the caller and bind in parameter order" $
     constantValuesOutcome "const fn pair(a: i32, b: i32) -> i32 { a * 10 + b } const A: i32 = { let mut i = 0; pair({ i += 1; i }, { i += 1; i }) + i };"
       `shouldBe` Right (expectedConstantValues [("A", ConstInteger 14)])
@@ -712,6 +716,10 @@ sliceAndRangeTests = Test.do
   test "a range that runs backwards at run time is BackwardsRange at the range" $
     constantValuesOutcome "const N: i32 = { let a = [1, 2, 3]; let i = 2usize; let j = 1usize; let s = &a[i..j]; 0 };"
       `shouldBe` Left (show (BackwardsRange 2 RangeExclusive 1 (spanAt 1 80)))
+
+  test "a literal start and a computed inclusive end are compared once both are known" $
+    constantValuesOutcome "const N: i32 = { let a = [1, 2, 3]; let j = 0usize; let s = &a[2..=j]; 0 };"
+      `shouldBe` Left (show (BackwardsRange 2 RangeInclusive 0 (spanAt 1 64)))
 
   -- As in Rust and in pass B's check of literal endpoints.
   test "a range start past the length is reported before an end past it and before a backwards range" $

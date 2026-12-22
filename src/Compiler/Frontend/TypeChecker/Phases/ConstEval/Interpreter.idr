@@ -4,12 +4,14 @@ import Compiler.Helper
 import Control.Monad.State
 import Data.List
 import Data.List1
+import Data.Maybe
 import Data.SortedMap
 import Data.SortedSet
 
 import Compiler.Frontend.TypeChecker.ArrayValue
 import Compiler.Frontend.TypeChecker.ConstEligibility
 import Compiler.Frontend.TypeChecker.Data
+import Compiler.Frontend.TypeChecker.Helper
 import Compiler.Frontend.TypeChecker.Numeric
 import Compiler.Frontend.TypeChecker.PreludeSignatures
 import Compiler.Frontend.TypeChecker.State
@@ -89,8 +91,12 @@ arrayElementPlace typeTables indexingSpan indexedObject index = do
       rangeValue <- valueOf index
       case rangeValue of
         MachineRange maybeStartValue rangeOperator maybeEndValue => do
-          selectedExtent <- orStop (sliceExtentOfRange indexingSpan index.astInfo.span indexedLength
-                                      (map integerOfMachineValue maybeStartValue) rangeOperator (map integerOfMachineValue maybeEndValue))
+          let rangeStart = map (integerToNat . integerOfMachineValue) maybeStartValue
+              rangeEnd = map (integerToNat . integerOfMachineValue) maybeEndValue
+          exclusiveEnd <- orStop (checkSliceRangeBounds indexingSpan index.astInfo.span indexedLength rangeStart rangeOperator rangeEnd)
+          let sliceStart = fromMaybe 0 rangeStart
+              sliceEnd = fromMaybe indexedLength exclusiveEnd
+              selectedExtent = MkMachineSliceExtent sliceStart (minus sliceEnd sliceStart)
           pure (MkMachinePlace (slicePlaceOfIndexedPlace selectedExtent resolvedIndexedPlace) [])
         _ => unreachable __FILE__ {function = "arrayElementPlace"} {reason = "a value of a range type is a MachineRange"}
     -- An element index selects an element when it is less than the length; its
@@ -301,18 +307,16 @@ evaluateConstOperation typeTables callInfo constOperation arguments =
 ||| body. The function's parameters and outermost block share a scope, released
 ||| together when the body returns. A callee whose body is not checked yet blocks
 ||| the evaluation.
-evaluateFunctionCall : TypeCheckerState -> (functionSymbolId : SymbolId) -> List ResolvedExpr -> Evaluation MachineValue
-evaluateFunctionCall checkerState functionSymbolId arguments = do
+evaluateFunctionCall : TypeCheckerState -> FunctionDeclarationNode ResolvedAstPhase -> List ResolvedExpr -> Evaluation MachineValue
+evaluateFunctionCall checkerState declaration arguments = do
   argumentValues <- valuesInOrder [] arguments
-  case lookup functionSymbolId checkerState.topLevelItems of
-    Just (MkAstNode _ _ (ItemFunction declaration)) =>
-      if contains functionSymbolId checkerState.checkedBodies
-        then inCallScope $ do
-          modify (\calleeMemory => foldl bindParameter calleeMemory (zip declaration.functionParameters argumentValues))
-          let MkAstNode _ _ (MkBlockNode _ statements finalExpression) = declaration.functionBody
-          runStatements checkerState.typeTables statements finalExpression
-        else Stop (Blocked functionSymbolId)
-    _ => unreachable __FILE__ {function = "evaluateFunctionCall"} {reason = "a call that is not a prelude function's names a top-level function"}
+  let functionSymbolId = declaration.functionName.nodeValue.nameNodeSymbolId
+  if contains functionSymbolId checkerState.checkedBodies
+    then inCallScope $ do
+      modify (\calleeMemory => foldl bindParameter calleeMemory (zip declaration.functionParameters argumentValues))
+      let MkAstNode _ _ (MkBlockNode _ statements finalExpression) = declaration.functionBody
+      runStatements checkerState.typeTables statements finalExpression
+    else Stop (Blocked functionSymbolId)
   where
     bindParameter : MachineMemory -> (ResolvedFunctionParameter, MachineValue) -> MachineMemory
     bindParameter memory (MkAstNode _ _ parameter, argument) =
@@ -323,28 +327,6 @@ evaluateFunctionCall checkerState functionSymbolId arguments = do
             Just SymbolConstant => memory  -- an irrefutable unit pattern
             _ => unreachable __FILE__ {function = "evaluateFunctionCall"} {reason = "a parameter binds a name or matches a unit constant"}
         ReceiverParameter _ _ => notImplemented __FILE__ {function = "evaluateFunctionCall"} {feature = "method receivers"}
-
-||| Evaluates a direct call. A prelude function or a builtin has no body:
-||| ConstEligibility accepted the call because it has a ConstOperation, which is
-||| applied instead.
-evaluateCall : TypeCheckerState -> (callInfo : AstInfo) -> List ResolvedExpr -> Evaluation MachineValue
-evaluateCall checkerState callInfo arguments =
-  case map (.callee) (lookup callInfo.nodeId checkerState.typeTables.calls) of
-    Just (FunctionCall symbolId) =>
-      case lookup symbolId checkerState.typeTables.symbols of
-        Nothing => unreachable __FILE__ {function = "evaluateCall"} {reason = "every called symbol has symbol information"}
-        Just symbolInfo =>
-          case symbolInfo.origin of
-            PreludeSymbol =>
-              case constOperationOfCheckedPreludeCall checkerState.typeTables symbolInfo.declaredName arguments of
-                Just constOperation => evaluateConstOperation checkerState.typeTables callInfo constOperation arguments
-                Nothing => unreachable __FILE__ {function = "evaluateCall"} {reason = "ConstEligibility accepts only prelude calls that have a const operation"}
-            _ => evaluateFunctionCall checkerState symbolId arguments
-    Just (BuiltinCall builtin builtinForm) =>
-      case constOperationOfBuiltinCall builtin builtinForm of
-        Just constOperation => evaluateConstOperation checkerState.typeTables callInfo constOperation arguments
-        Nothing => unreachable __FILE__ {function = "evaluateCall"} {reason = "ConstEligibility accepts only builtin calls that have a const operation"}
-    _ => unreachable __FILE__ {function = "evaluateCall"} {reason = "ConstEligibility accepts only direct function and builtin calls here"}
 
 --------------------------------------------------------------------------------
 -- Expressions
@@ -417,7 +399,11 @@ evaluateBeforeCoercions checkerState expression@(MkAstNode expressionInfo _ expr
           pure (MachineArray (repeatedArrayValue arrayLength elementValue))
         _ => unreachable __FILE__ {function = "evaluateBeforeCoercions"} {reason = "pass B gives a repeat expression an array type"}
     ExprStructLiteral _ _ => notImplemented __FILE__ {function = "evaluateBeforeCoercions"} {feature = "struct literals in constant evaluation"}
-    ExprCall _ arguments => evaluateCall checkerState expressionInfo arguments
+    ExprCall _ arguments =>
+      case classifyConstCall checkerState.typeTables checkerState.topLevelItems expressionInfo arguments of
+        Just (ConstFunctionCall declaration) => evaluateFunctionCall checkerState declaration arguments
+        Just (ConstOperationCall operation) => evaluateConstOperation checkerState.typeTables expressionInfo operation arguments
+        Nothing => unreachable __FILE__ {function = "evaluateBeforeCoercions"} {reason = "ConstEligibility rejects calls that cannot run at compile time"}
     ExprMethodCall _ _ _ => notImplemented __FILE__ {function = "evaluateBeforeCoercions"} {feature = "method calls in constant evaluation"}
     ExprField _ _ => notImplemented __FILE__ {function = "evaluateBeforeCoercions"} {feature = "field access in constant evaluation"}
     ExprTupleIndex _ _ => valueAtOwnPlace

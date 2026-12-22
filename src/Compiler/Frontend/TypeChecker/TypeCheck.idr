@@ -200,12 +200,17 @@ runBodyAndSignatureChecks (S remainingRounds) remainingWork = do
     bodyCheckIsBlocked : List (ResolvedItem, SymbolId) -> ResolvedItem -> Bool
     bodyCheckIsBlocked blockedBodyItems pendingItem = any (isSameItem pendingItem . fst) blockedBodyItems
 
-inferAndCheckTypes : TypeCheckerState -> List ResolvedItem -> Either TypeError TypeTables
-inferAndCheckTypes seededTypeCheckerState resolvedCodeItems =
-  let remainingWorkTodo = MkRemainingWorkTodo resolvedCodeItems resolvedCodeItems
+||| Run passes A and B to completion, preserving checked bodies, evaluated
+||| constants and memoized lengths for any subsequent checks.
+export
+inferAndCheckTypes : ResolvedModule -> Either TypeError TypeCheckerState
+inferAndCheckTypes resolvedModule =
+  let resolvedCodeItems = getResolvedCodeItems resolvedModule.ast
+      seededTypeCheckerState = seedTypeCheckerState resolvedModule resolvedCodeItems
+      remainingWorkTodo = MkRemainingWorkTodo resolvedCodeItems resolvedCodeItems
       remainingRounds = 2 * length resolvedCodeItems + 1
   in case execStateT seededTypeCheckerState (runBodyAndSignatureChecks remainingRounds remainingWorkTodo) of
-    Right finalTypeCheckerState => Right finalTypeCheckerState.typeTables
+    Right finalTypeCheckerState => Right finalTypeCheckerState
     Left (Failed typeError)     => Left typeError
     Left (Blocked _)            => unreachable __FILE__ {function = "inferAndCheckTypes"} {reason = "runCheckRollingBackIfBlocked catches every block"}
 
@@ -213,13 +218,10 @@ inferAndCheckTypes seededTypeCheckerState resolvedCodeItems =
 -- The pipeline
 --------------------------------------------------------------------------------
 
-||| Passes A and B run in rounds until every signature and body is checked;
+||| The committed type tables from passes A and B.
 export
 typeCheckSignaturesAndBodies : ResolvedModule -> Either TypeError TypeTables
-typeCheckSignaturesAndBodies resolvedModule = do
-  let resolvedCodeItems = getResolvedCodeItems resolvedModule.ast
-  let seededTypeCheckerState = seedTypeCheckerState resolvedModule resolvedCodeItems
-  inferAndCheckTypes seededTypeCheckerState resolvedCodeItems                           -- A and B
+typeCheckSignaturesAndBodies resolvedModule = map (.typeTables) (inferAndCheckTypes resolvedModule)
 
 ||| Passes A and B run in rounds until every signature and body is checked;
 ||| then the typed AST is built, and effects and ownership are checked once each.

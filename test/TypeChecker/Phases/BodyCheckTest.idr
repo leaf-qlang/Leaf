@@ -1661,6 +1661,14 @@ sliceTests = Test.do
     signaturesAndBodiesOutcome "fn f(a: [i32; 3]) -> i32 { a[4..][0] }"
       `shouldBe` rejectedWith (IndexOutOfBounds 4 3 (spanAt 1 28))
 
+  test "a dynamic start still allows checking a literal inclusive end" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 3], i: usize) { let s = &a[i..=3]; }"
+      `shouldBe` rejectedWith (IndexOutOfBounds 3 3 (spanAt 1 40))
+
+  test "a dynamic end still allows checking a literal start" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 3], i: usize) { let s = &a[4..i]; }"
+      `shouldBe` rejectedWith (IndexOutOfBounds 4 3 (spanAt 1 40))
+
   test "a literal slice range running backwards is rejected" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 5]) -> i32 { a[3..1][0] }"
       `shouldBe` rejectedWith (BackwardsRange 3 RangeExclusive 1 (spanAt 1 30))
@@ -3880,6 +3888,14 @@ isolatedConstContextTests = Test.do
   test "a const fn checked before the body may compute a length in it" $
     arrayLengthAndMemoizedLengths Nothing "const fn size() -> usize { 3 } fn f() -> i32 { loop { qalloc(size()); } }"
       `shouldBe` Right (3, [3])
+
+  test "a length can read a previously evaluated constant" $
+    arrayLengthAndMemoizedLengths Nothing "const N: usize = 3; fn f() -> i32 { loop { qalloc(N); } }"
+      `shouldBe` Right (3, [3])
+
+  test "a length keeps the memoized lengths from earlier declarations" $
+    arrayLengthAndMemoizedLengths Nothing "const A: [usize; 2] = [3, 4]; const fn size() -> usize { A[1] } fn f() -> i32 { loop { qalloc(size()); } }"
+      `shouldBe` Right (4, [2, 4])
 
   test "a length and the lengths inside it are memoized" $
     arrayLengthAndMemoizedLengths Nothing "fn f() -> i32 { loop { qalloc({ let x = [0; 2]; 2 + 3 }); } }"
