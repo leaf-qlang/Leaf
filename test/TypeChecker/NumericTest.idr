@@ -517,6 +517,41 @@ runNumericTests = runTests $ Test.do
        , 1.0 / floatRemainder negativeZero 3.0 ) `shouldBe`
          ([True, True, True, True, True, True], 1.5, negate infinity)
 
+  -- 1.0 divided by a zero shows the zero's sign.
+  test "a float's absolute value drops the sign, that of -0.0 too, and keeps NaN" $
+    let magnitudeOfNan = floatAbsoluteValue (0.0 / 0.0)
+    in ( map floatAbsoluteValue [-1.75, 0.25, negate (1.0 / 0.0)]
+       , 1.0 / floatAbsoluteValue (negate 0.0)
+       , magnitudeOfNan == magnitudeOfNan ) `shouldBe`
+         ([1.75, 0.25, 1.0 / 0.0], 1.0 / 0.0, False)
+
+  test "the smaller and the larger of two floats ignore a NaN next to a number" $
+    let nan = 0.0 / 0.0
+        smallerOfNans = floatMinimum nan nan
+        largerOfNans = floatMaximum nan nan
+        operandPairs = [(-1.5, 2.0), (2.0, -1.5), (nan, 1.0), (1.0, nan), (negate (1.0 / 0.0), 3.0)]
+    in ( map (uncurry floatMinimum) operandPairs
+       , map (uncurry floatMaximum) operandPairs
+       , smallerOfNans == smallerOfNans || largerOfNans == largerOfNans ) `shouldBe`
+         ([-1.5, -1.5, 1.0, 1.0, negate (1.0 / 0.0)], [2.0, 2.0, 1.0, 1.0, 3.0], False)
+
+  test "the smaller and the larger of 0.0 and -0.0 are the left operand" $
+    let zeroPairs = [(0.0, negate 0.0), (negate 0.0, 0.0)]
+    in (map (\zeros => 1.0 / uncurry floatMinimum zeros) zeroPairs, map (\zeros => 1.0 / uncurry floatMaximum zeros) zeroPairs) `shouldBe`
+         ([1.0 / 0.0, negate (1.0 / 0.0)], [1.0 / 0.0, negate (1.0 / 0.0)])
+
+  -- floor (x + 0.5) makes the sixth 1.0 and the seventh 4503599627370498.0.
+  test "rounding goes to the nearest integral float, halfway cases away from zero" $
+    map roundHalfAwayFromZero [1.25, 1.75, -1.75, 2.5, -2.5, 0.49999999999999994, 4503599627370497.0, 8388607.5] `shouldBe`
+      [1.0, 2.0, -2.0, 3.0, -3.0, 0.0, 4503599627370497.0, 8388608.0]
+
+  test "rounding keeps the sign of a negative value that rounds to zero, NaN and the infinities" $
+    let roundedNan = roundHalfAwayFromZero (0.0 / 0.0)
+    in ( map (\value => 1.0 / roundHalfAwayFromZero value) [-0.4, negate 0.0, 0.4]
+       , map roundHalfAwayFromZero [1.0 / 0.0, negate (1.0 / 0.0)]
+       , roundedNan == roundedNan ) `shouldBe`
+         ([negate (1.0 / 0.0), negate (1.0 / 0.0), 1.0 / 0.0], [1.0 / 0.0, negate (1.0 / 0.0)], False)
+
   test "an angle is reduced modulo 4 pi into [-2 pi, 2 pi) and to lowest terms" $
     map (uncurry (angleFromFractionOfPi TypPrimAngle64)) [(2, 7), (6, 21), (2, 1), (-2, 1), (4, 1), (7, 2), (-7, 2), (0, 5)] `shouldBe`
       [(2, 7), (2, 7), (-2, 1), (-2, 1), (0, 1), (-1, 2), (1, 2), (0, 1)]
@@ -527,6 +562,15 @@ runNumericTests = runTests $ Test.do
     in (map (uncurry (angleFromFractionOfPi TypPrimAngle32)) fractionsOfPi, map (uncurry (angleFromFractionOfPi TypPrimAngle64)) fractionsOfPi) `shouldBe`
          ( [(1, 4611686018427387904), (1, 3), (715827883, 2147483648), (-2, 1)]
          , [(1, 4611686018427387904), (1, 3), (768614336404564651, 2305843009213693952), (9223372036854775807, 4611686018427387904)] )
+
+  test "turns(n, d) is the exact fraction n / d of 2 pi, reduced modulo 4 pi" $
+    map (\(numerator, denominator) => mapFst show (angleOfTurns TypPrimAngle32 numerator denominator numericTestSpan))
+        [(1, 4), (-1, 4), (5, 4), (1, 1), (2, 1), (1, 7), (1, 4611686018427387904)] `shouldBe`
+      map Right [(1, 2), (-1, 2), (-3, 2), (-2, 1), (0, 1), (2, 7), (1, 2305843009213693952)]
+
+  test "the denominator of turns must be in 1..2^62" $
+    map (\denominator => mapFst show (angleOfTurns TypPrimAngle64 1 denominator numericTestSpan)) [0, -4, 4611686018427387905] `shouldBe`
+      map (\denominator => Left (show (TurnsDenominatorOutOfRange denominator numericTestSpan))) [0, -4, 4611686018427387905]
 
   test "an angle64 literal is rounded once from its exact decimal value, unlike a rounding through f64" $
     ( floatLiteralExactValue "1.07" >>= uncurry (roundDecimalToAngle TypPrimAngle64)

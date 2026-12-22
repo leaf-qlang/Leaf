@@ -399,6 +399,46 @@ floatRemainder dividend divisor =
            S halvingsLeft => subtractScaledDivisors halvingsLeft reducedRemainder (scaledDivisor / 2.0)
 
 --------------------------------------------------------------------------------
+-- Float math functions
+--------------------------------------------------------------------------------
+-- abs, min, max and round on an f64, or on an f32 held exactly in a Double. The
+-- result for an f32 is an f32 too, so it needs no rounding. floor and ceil are
+-- Idris's floor and ceiling, which keep NaN, the infinities and the sign of
+-- -0.0, as in Rust.
+--------------------------------------------------------------------------------
+
+||| The magnitude of a float. Subtracting from 0.0 makes 0.0 of -0.0, whose sign
+||| Idris's abs keeps.
+export
+floatAbsoluteValue : Double -> Double
+floatAbsoluteValue value = if value <= 0.0 then 0.0 - value else value
+
+||| The smaller float. As in Rust, a NaN operand gives the other operand, and two
+||| equal operands, such as 0.0 and -0.0, give the left one.
+export
+floatMinimum : (leftValue : Double) -> (rightValue : Double) -> Double
+floatMinimum leftValue rightValue =
+  if leftValue /= leftValue || rightValue < leftValue then rightValue else leftValue
+
+||| The larger float, with NaN and equal operands as in `floatMinimum`.
+export
+floatMaximum : (leftValue : Double) -> (rightValue : Double) -> Double
+floatMaximum leftValue rightValue =
+  if leftValue /= leftValue || rightValue > leftValue then rightValue else leftValue
+
+||| The integral float nearest to a float, with a value halfway between two going
+||| to the one farther from zero, as Rust's round does. floor (value + 0.5) is
+||| wrong for 0.49999999999999994, whose sum with 0.5 rounds to 1.0. A value that
+||| rounds to zero keeps its sign, and NaN and the infinities stay as they are.
+export
+roundHalfAwayFromZero : Double -> Double
+roundHalfAwayFromZero value =
+  let truncatedValue = if value < 0.0 then ceiling value else floor value
+  in if abs (value - truncatedValue) >= 0.5
+       then (if value < 0.0 then truncatedValue - 1.0 else truncatedValue + 1.0)
+       else truncatedValue
+
+--------------------------------------------------------------------------------
 -- Angles
 --------------------------------------------------------------------------------
 -- An angle is a multiple of pi, numerator * pi / denominator, given as the pair
@@ -489,6 +529,16 @@ angleFromFractionOfPi angleType numerator denominator =
       let numeratorInRange = (unreducedNumerator + 2 * unreducedDenominator) `mod` (4 * unreducedDenominator) - 2 * unreducedDenominator
           commonDivisor = greatestCommonDivisor numeratorInRange unreducedDenominator
       in (numeratorInRange `div` commonDivisor, unreducedDenominator `div` commonDivisor)
+
+||| The angle turns(n, d), the fraction n / d of 2 pi. It is exact, so the
+||| denominator must be in 1..2^62, or it is TurnsDenominatorOutOfRange at the
+||| denominator's span.
+export
+angleOfTurns : (angleType : TypPrimName) -> (numerator : Integer) -> (denominator : Integer) -> (denominatorSpan : SourceSpan) -> Either TypeError (Integer, Integer)
+angleOfTurns angleType numerator denominator denominatorSpan =
+  if denominator < 1 || denominator > largestAngleDenominator
+    then Left (TurnsDenominatorOutOfRange denominator denominatorSpan)
+    else Right (angleFromFractionOfPi angleType (2 * numerator) denominator)
 
 ||| The angle of numerator / denominator radians, for a positive denominator,
 ||| rounded once to the nearest step of the angle type. No number of radians but

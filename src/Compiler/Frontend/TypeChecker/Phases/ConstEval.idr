@@ -11,8 +11,10 @@ import Data.SortedMap
 import Data.SortedSet
 
 import Compiler.Frontend.TypeChecker.ArrayValue
+import Compiler.Frontend.TypeChecker.ConstRules
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Numeric
+import Compiler.Frontend.TypeChecker.PreludeSignatures
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.ASTData
@@ -155,6 +157,10 @@ data Continuation
   | ReleaseBlockStorage (SortedMap SymbolId Nat) (List Nat)                        -- the enclosing scope's bindings and locations
   | CollectCallArguments SymbolId (List MachineValue) (List ResolvedExpr)          -- callee, argument values so far, last first, and arguments still to evaluate
   | FinishCall (SortedMap SymbolId Nat) (List Nat)                                 -- the caller's bindings and the locations of its current scope
+  | ApplyOneArgumentOperation SourceSpan ConstOperation LeafType                   -- call span, operation and the call's type, awaiting the argument
+  | EvaluateSecondOperationArgument ConstOperation LeafType ResolvedExpr           -- operation, the call's type and the second argument, awaiting the first
+  | ApplyTwoArgumentOperation SourceSpan ConstOperation LeafType MachineValue      -- second argument's span, operation, the call's type and the first argument, awaiting the second
+  | MeasureLengthOfPlace (Maybe Nat)                                               -- the length the type of `len`'s argument gives, Nothing for a slice, awaiting the argument's place
   | ReturnWithValue                                                                -- a return, awaiting its value
   | BindLetPattern ResolvedPattern                                                 -- a let's pattern, to bind to its initializer's value
   | ApplyCoercions (List Coercion)                                                 -- the coercions pass B recorded for the expression, in the order they apply
@@ -277,7 +283,7 @@ indexedElementTypeAndArrayLength typeTables indexedObject =
   case typeBehindAllReferences (recordedExpressionType typeTables indexedObject.astInfo.nodeId) of
     LeafArrayType elementType arrayLength => (elementType, Just arrayLength)
     LeafSliceType elementType => (elementType, Nothing)
-    _ => unreachable __FILE__ {function = "indexedElementTypeAndArrayLength"} {reason = "pass B indexes only arrays and slices, behind any number of references"}
+    _ => unreachable __FILE__ {function = "indexedElementTypeAndArrayLength"} {reason = "pass B indexes only arrays and slices, and takes the length of nothing else, behind any number of references"}
 
 ||| A tuple index, written as a decimal integer that pass B checked.
 tupleElementIndex : (tupleIndexRawText : String) -> Nat
@@ -463,6 +469,19 @@ resolvePendingSteps place machine =
             _ => unreachable __FILE__ {function = "resolvePendingSteps"} {reason = "a value of a reference type is a MachineReference"}
         PendingTupleElement elementIndex => Right ({ placeProjections $= (++ [TupleElementProjection elementIndex]) } reachedPlace)
         PendingArrayElement elementIndex => Right (elementPlaceOfIndexedPlace elementIndex reachedPlace)
+
+||| The length `len` gives for the array or the slice at a place, once its pending
+||| steps are applied. An array's type gives its length, and a slice's place gives
+||| its own. No element is read, but a local that holds no value is
+||| UninitializedPlace at its name, since `len` borrows its argument, as in Rust.
+lengthOfPlace : (arrayLengthOfPlaceType : Maybe Nat) -> MachinePlace -> ConstEvaluationMachine -> Either TypeError Nat
+lengthOfPlace arrayLengthOfPlaceType place machine = do
+  resolvedPlace <- resolvePendingSteps place machine
+  case resolvedPlace.placeRoot of
+    LocalPlaceRoot storageLocation localName nameSpan =>
+      when (isNothing (lookup storageLocation machine.valuesByStorageLocation)) $ Left (UninitializedPlace localName nameSpan)
+    _ => Right ()
+  maybe (sliceLengthOfResolvedPlace resolvedPlace machine) Right arrayLengthOfPlaceType
 
 ||| The value at a place, once its pending steps are applied.
 readPlace : MachinePlace -> ConstEvaluationMachine -> Either TypeError MachineValue
@@ -788,6 +807,38 @@ applyCast castSpan sourceType targetType sourceValue =
                 else unreachable __FILE__ {function = "applyCast"} {reason = "pass B casts an angle only to its own type"}
     _ => unreachable __FILE__ {function = "applyCast"} {reason = "pass B casts a non-primitive type only between qbit qualifiers, and no constant expression produces a qbit"}
 
+||| `abs`, `floor`, `ceil` or `round` of its argument's value, whose type is the
+||| call's own. The magnitude of a signed minimum does not fit its type, which is
+||| ArithmeticOverflow at the call, as in Rust.
+applyOneArgumentOperation : (callSpan : SourceSpan) -> ConstOperation -> (callType : LeafType) -> MachineValue -> Either TypeError MachineValue
+applyOneArgumentOperation callSpan constOperation callType argumentValue =
+  case (constOperation, callType, argumentValue) of
+    (ConstOperationAbs, LeafPrimitiveType integerType, MachineInteger integerValue) =>
+      if integerValue < 0
+        then machineValueOfIntegerOperationResult <$> evalIntegerUnary UnaryNegate integerType integerValue callSpan
+        else Right argumentValue
+    (ConstOperationAbs, _, MachineFloat floatValue) => Right (MachineFloat (floatAbsoluteValue floatValue))
+    (ConstOperationFloor, _, MachineFloat floatValue) => Right (MachineFloat (floor floatValue))
+    (ConstOperationCeil, _, MachineFloat floatValue) => Right (MachineFloat (ceiling floatValue))
+    (ConstOperationRound, _, MachineFloat floatValue) => Right (MachineFloat (roundHalfAwayFromZero floatValue))
+    _ => unreachable __FILE__ {function = "applyOneArgumentOperation"} {reason = "abs takes one signed integer or float, floor, ceil and round take one float, and no other operation takes one argument's value"}
+
+||| `min` or `max` of two values of one type, or the angle `turns(n, d)`, whose
+||| type is the call's. A denominator of `turns` that is out of range is reported
+||| at the second argument.
+applyTwoArgumentOperation : (secondArgumentSpan : SourceSpan) -> ConstOperation -> (callType : LeafType) -> (firstValue : MachineValue) -> (secondValue : MachineValue) -> Either TypeError MachineValue
+applyTwoArgumentOperation secondArgumentSpan constOperation callType firstValue secondValue =
+  case (constOperation, firstValue, secondValue) of
+    (ConstOperationMin, MachineInteger firstInteger, MachineInteger secondInteger) => Right (MachineInteger (min firstInteger secondInteger))
+    (ConstOperationMin, MachineFloat firstFloat, MachineFloat secondFloat) => Right (MachineFloat (floatMinimum firstFloat secondFloat))
+    (ConstOperationMax, MachineInteger firstInteger, MachineInteger secondInteger) => Right (MachineInteger (max firstInteger secondInteger))
+    (ConstOperationMax, MachineFloat firstFloat, MachineFloat secondFloat) => Right (MachineFloat (floatMaximum firstFloat secondFloat))
+    (ConstOperationTurns, MachineInteger numerator, MachineInteger denominator) =>
+      case callType of
+        LeafPrimitiveType angleType => MachineAngle <$> angleOfTurns angleType numerator denominator secondArgumentSpan
+        _ => unreachable __FILE__ {function = "applyTwoArgumentOperation"} {reason = "pass B gives turns the type angle32 or angle64"}
+    _ => unreachable __FILE__ {function = "applyTwoArgumentOperation"} {reason = "min and max take two integers or two floats, turns takes two integers, and no other operation takes two arguments"}
+
 ||| `BitToBool` turns a `bit` condition into the `bool` `b == 1`. `ArrayToSlice n`
 ||| turns a reference to an array of length n into a slice reference covering
 ||| all of it, and `MutableToSharedReference` makes a mutable reference shared.
@@ -979,19 +1030,65 @@ startBlock typeTables (MkAstNode _ _ (MkBlockNode _ blockStatements finalExpress
      , continuationStack $= (ReleaseBlockStorage machine.localStorageLocations machine.scopeStorageLocations ::)
      } machine)
 
-||| Arguments are evaluated left to right before entering the callee. A jump
-||| from an argument therefore still belongs to the caller.
-startCall : TypeTables -> NodeId -> List ResolvedExpr -> ConstEvaluationMachine -> ConstEvaluationMachine
-startCall typeTables callNodeId arguments machine =
-  case map (.callee) (lookup callNodeId typeTables.calls) of
+||| Starts the place of the array, slice or tuple that an index or a tuple index
+||| projects, or whose length `len` gives: the object's own place, or, for an
+||| object behind references, the place they lead to, since all three read
+||| through any number of references, as in Rust. The object is evaluated once, as
+||| a place, and its references are read only when the place is used.
+startPlaceBehindReferences : TypeTables -> (projectedObject : ResolvedExpr) -> ConstEvaluationMachine -> ConstEvaluationMachine
+startPlaceBehindReferences typeTables projectedObject machine =
+  case referenceCountAround (recordedExpressionType typeTables projectedObject.astInfo.nodeId) of
+    Z => { nextAction := EvaluatePlace projectedObject } machine
+    referenceCount => { nextAction := EvaluatePlace projectedObject, continuationStack $= (DereferencePlace referenceCount ::) } machine
+
+||| Starts a call of a prelude function or a builtin, whose operation is applied
+||| once its arguments are evaluated, left to right. `len` measures its
+||| argument's place, or the place its references lead to, so an array is not
+||| read and a slice, which has no value of its own, can be measured.
+startConstOperation : TypeTables -> (callInfo : AstInfo) -> ConstOperation -> List ResolvedExpr -> ConstEvaluationMachine -> ConstEvaluationMachine
+startConstOperation typeTables callInfo constOperation arguments machine =
+  let callType = recordedExpressionType typeTables callInfo.nodeId
+  in case (constOperation, arguments) of
+       (ConstOperationLen, [measuredObject]) =>
+         let (_, arrayLengthOfMeasuredType) = indexedElementTypeAndArrayLength typeTables measuredObject
+         in startPlaceBehindReferences typeTables measuredObject ({ continuationStack $= (MeasureLengthOfPlace arrayLengthOfMeasuredType ::) } machine)
+       (_, [argument]) =>
+         { nextAction := EvaluateExpression argument
+         , continuationStack $= (ApplyOneArgumentOperation callInfo.span constOperation callType ::)
+         } machine
+       (_, [firstArgument, secondArgument]) =>
+         { nextAction := EvaluateExpression firstArgument
+         , continuationStack $= (EvaluateSecondOperationArgument constOperation callType secondArgument ::)
+         } machine
+       _ => unreachable __FILE__ {function = "startConstOperation"} {reason = "every const operation takes one or two arguments"}
+
+||| Starts a direct call. The arguments of a `const fn` are evaluated left to
+||| right before entering it. A jump from an argument therefore still belongs to
+||| the caller. A prelude function or a builtin has no body: ConstRules accepted
+||| the call because it has a ConstOperation, which is applied instead.
+startCall : TypeTables -> (callInfo : AstInfo) -> List ResolvedExpr -> ConstEvaluationMachine -> ConstEvaluationMachine
+startCall typeTables callInfo arguments machine =
+  case map (.callee) (lookup callInfo.nodeId typeTables.calls) of
     Just (FunctionCall symbolId) =>
-      case arguments of
-        [] => { nextAction := EnterCall symbolId [] } machine
-        first :: later =>
-          { nextAction := EvaluateExpression first
-          , continuationStack $= (CollectCallArguments symbolId [] later ::)
-          } machine
-    Just (BuiltinCall _ _) => notImplemented __FILE__ {function = "startCall"} {feature = "const builtins"}
+      case lookup symbolId typeTables.symbols of
+        Nothing => unreachable __FILE__ {function = "startCall"} {reason = "every called symbol has symbol information"}
+        Just symbolInfo =>
+          case symbolInfo.origin of
+            PreludeSymbol =>
+              case constOperationOfCheckedPreludeCall typeTables symbolInfo.declaredName arguments of
+                Just constOperation => startConstOperation typeTables callInfo constOperation arguments machine
+                Nothing => unreachable __FILE__ {function = "startCall"} {reason = "ConstRules accepts only prelude calls that have a const operation"}
+            _ =>
+              case arguments of
+                [] => { nextAction := EnterCall symbolId [] } machine
+                first :: later =>
+                  { nextAction := EvaluateExpression first
+                  , continuationStack $= (CollectCallArguments symbolId [] later ::)
+                  } machine
+    Just (BuiltinCall builtin builtinForm) =>
+      case constOperationOfBuiltinCall builtin builtinForm of
+        Just constOperation => startConstOperation typeTables callInfo constOperation arguments machine
+        Nothing => unreachable __FILE__ {function = "startCall"} {reason = "ConstRules accepts only builtin calls that have a const operation"}
     _ => unreachable __FILE__ {function = "startCall"} {reason = "ConstRules accepts only direct function and builtin calls here"}
 
 ||| A function's parameters and outermost block share a scope, released
@@ -1010,8 +1107,7 @@ enterCall checkerState symbolId arguments machine =
                  machineWithParameters = foldl bindParameter calleeFrame (zip declaration.functionParameters arguments)
              in MachineContinues (startRemainingBlock checkerState.typeTables statements finalExpression machineWithParameters)
         else MachineBlocked symbolId
-    Nothing => notImplemented __FILE__ {function = "enterCall"} {feature = "const prelude operations"}
-    _ => unreachable __FILE__ {function = "enterCall"} {reason = "a direct function call names a function"}
+    _ => unreachable __FILE__ {function = "enterCall"} {reason = "a call that is not a prelude function's names a top-level function"}
   where
     bindParameter : ConstEvaluationMachine -> (ResolvedFunctionParameter, MachineValue) -> ConstEvaluationMachine
     bindParameter frame (MkAstNode _ _ parameter, argument) =
@@ -1040,17 +1136,6 @@ startLoopIteration typeTables loopBody machine =
 startWhileCondition : (whileCondition : ResolvedExpr) -> (whileBody : ResolvedBlock) -> ConstEvaluationMachine -> ConstEvaluationMachine
 startWhileCondition whileCondition whileBody machine =
   { nextAction := EvaluateExpression whileCondition, continuationStack $= (CheckWhileCondition whileCondition whileBody ::) } machine
-
-||| Starts the place of the array, slice or tuple that an index or a tuple index
-||| projects: the object's own place, or, for an object behind references, the
-||| place they lead to, since indexing and tuple indexing read through any number
-||| of references, as in Rust. The object is evaluated once, as a place, and its
-||| references are read only when the place is used.
-startPlaceBehindReferences : TypeTables -> (projectedObject : ResolvedExpr) -> ConstEvaluationMachine -> ConstEvaluationMachine
-startPlaceBehindReferences typeTables projectedObject machine =
-  case referenceCountAround (recordedExpressionType typeTables projectedObject.astInfo.nodeId) of
-    Z => { nextAction := EvaluatePlace projectedObject } machine
-    referenceCount => { nextAction := EvaluatePlace projectedObject, continuationStack $= (DereferencePlace referenceCount ::) } machine
 
 ||| Starts the place `a[i]` names: the array's or the slice's place first, then
 ||| the index, whose type decides what it selects, before the index is
@@ -1159,7 +1244,7 @@ startEvaluatingExpression typeTables expression@(MkAstNode expressionInfo _ expr
           Right ({ nextAction := EvaluateExpression repeatedElement, continuationStack $= (RepeatArrayElement arrayLength ::) } machine)
         _ => unreachable __FILE__ {function = "startEvaluatingExpression"} {reason = "pass B gives a repeat expression an array type"}
     ExprStructLiteral _ _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "struct literals in constant evaluation"}
-    ExprCall _ arguments => Right (startCall typeTables expressionInfo.nodeId arguments machine)
+    ExprCall _ arguments => Right (startCall typeTables expressionInfo arguments machine)
     ExprMethodCall _ _ _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "method calls in constant evaluation"}
     ExprField _ _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "field access in constant evaluation"}
     ExprTupleIndex _ _ => Right (startEvaluatingPlace typeTables expression ({ continuationStack $= (ReadPlace ::) } machine))
@@ -1240,6 +1325,14 @@ resumeContinuationWithValue typeTables continuation producedValue machine =
                  } machine)
         [] => Right ({ nextAction := EnterCall symbolId (reverse (producedValue :: earlierValuesLastFirst)) } machine)
     FinishCall _ _ => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "the desugarer ends every function body with a return, so a call ends by a return, never with its body's value"}
+    ApplyOneArgumentOperation callSpan constOperation callType =>
+      deliverValue <$> applyOneArgumentOperation callSpan constOperation callType producedValue
+    EvaluateSecondOperationArgument constOperation callType secondArgument =>
+      Right ({ nextAction := EvaluateExpression secondArgument
+             , continuationStack $= (ApplyTwoArgumentOperation secondArgument.astInfo.span constOperation callType producedValue ::)
+             } machine)
+    ApplyTwoArgumentOperation secondArgumentSpan constOperation callType firstValue =>
+      deliverValue <$> applyTwoArgumentOperation secondArgumentSpan constOperation callType firstValue producedValue
     ReturnWithValue => Right ({ nextAction := DeliverControlResult (ReturnResult producedValue) } machine)
     BindLetPattern letPattern => Right (bindLetPattern letPattern (Just producedValue) machine)
     ApplyCoercions recordedCoercions => Right (deliverValue (foldl applyCoercion producedValue recordedCoercions))
@@ -1332,6 +1425,7 @@ resumeContinuationWithValue typeTables continuation producedValue machine =
     DereferencePlace _ => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "a continuation that awaits a place never takes a value"}
     EvaluateElementIndexOfPlace _ _ _ => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "a continuation that awaits a place never takes a value"}
     EvaluateRangeIndexOfPlace _ _ _ => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "a continuation that awaits a place never takes a value"}
+    MeasureLengthOfPlace _ => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "a continuation that awaits a place never takes a value"}
     ReadPlace => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "a continuation that awaits a place never takes a value"}
     AssignToPlace _ _ _ _ _ => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "a continuation that awaits a place never takes a value"}
     ChooseIfBranch ifThenBlock elseBranch =>
@@ -1393,6 +1487,9 @@ resumeContinuationWithPlace continuation place machine =
              , continuationStack $= (ApplyRangeIndexToPlace indexingSpan range.astInfo.span indexedLength resolvedIndexedPlace ::)
              } machine)
     BorrowPlace borrowKind borrowSpan => borrowPlace borrowKind borrowSpan place machine
+    MeasureLengthOfPlace arrayLengthOfPlaceType => do
+      placeLength <- lengthOfPlace arrayLengthOfPlaceType place machine
+      Right ({ nextAction := DeliverControlResult (NormalResult (MachineInteger (natToInteger placeLength))) } machine)
     ReadPlace => do
       placeValue <- readPlace place machine
       Right ({ nextAction := DeliverControlResult (NormalResult placeValue) } machine)

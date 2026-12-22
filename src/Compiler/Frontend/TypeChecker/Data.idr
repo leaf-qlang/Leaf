@@ -213,6 +213,7 @@ data TypeError
   | ArrayLengthTooLarge Integer SourceSpan                     -- count outside 0..usize::MAX; defensive, since a typed usize value and an in-range literal cannot cause it
   | ArithmeticOverflow LeafType SourceSpan                     -- type of the overflowing operation, ex: 255u8 + 1 or 1u8 << 8
   | DivisionByZeroInConstant SourceSpan
+  | TurnsDenominatorOutOfRange Integer SourceSpan              -- constant denominator of turns(n, d) outside 1..2^62
   | ConstEvaluationLimitExceeded SourceSpan                    -- constant evaluation ran out of steps
   | InvalidConstantControlFlow String SourceSpan               -- jump keyword leaving a constant expression, ex: [0; { break; 3 }]
   -- Expressions, patterns and places
@@ -304,6 +305,8 @@ showTypeError typeError =
       at sourceSpan $ "Arithmetic overflow in a constant of type '" ++ show operationType ++ "'."
     DivisionByZeroInConstant sourceSpan =>
       at sourceSpan "Division by zero in a constant expression."
+    TurnsDenominatorOutOfRange denominator sourceSpan =>
+      at sourceSpan $ "The denominator of 'turns' must be between 1 and 2^62, but is " ++ show denominator ++ "."
     ConstEvaluationLimitExceeded sourceSpan =>
       at sourceSpan "Constant evaluation exceeded its step limit."
     InvalidConstantControlFlow jumpKeyword sourceSpan =>

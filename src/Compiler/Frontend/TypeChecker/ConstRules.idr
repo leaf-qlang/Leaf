@@ -38,13 +38,15 @@ import Compiler.Frontend.TypeChecker.Type
 -- written types are constant contexts of their own and are not visited.
 --------------------------------------------------------------------------------
 
--- A prelude call is const when its name and the numeric class of each
--- argument, in order, select an overload with const metadata.
-isConstPreludeFunctionCall : TypeTables -> (preludeName : String) -> List ResolvedExpr -> Bool
-isConstPreludeFunctionCall typeTables preludeName callArguments =
-  case the (Maybe (List NumericClass)) (traverse argumentNumericClass callArguments) of
-    Nothing => False
-    Just argumentClasses => isJust (constOperationOfPreludeFunCall preludeName argumentClasses)
+||| The compile-time operation of a checked call to a prelude function, selected
+||| by its name and the numeric class of each argument, in order, or Nothing when
+||| the call is not const. The eligibility walk and the interpreter both take the
+||| operation from here, so they agree on every call.
+export
+constOperationOfCheckedPreludeCall : TypeTables -> (preludeName : String) -> List ResolvedExpr -> Maybe ConstOperation
+constOperationOfCheckedPreludeCall typeTables preludeName callArguments = do
+  argumentClasses <- traverse argumentNumericClass callArguments
+  constOperationOfPreludeFunCall preludeName argumentClasses
   where
     argumentNumericClass : ResolvedExpr -> Maybe NumericClass
     argumentNumericClass argument = do
@@ -60,7 +62,7 @@ isConstFunctionCall typeTables topLevelItems functionSymbolId callArguments =
     Nothing => unreachable __FILE__ {function = "isConstFunctionCall"} {reason = "every called symbol has symbol information"}
     Just symbolInfo =>
       case symbolInfo.origin of
-        PreludeSymbol => isConstPreludeFunctionCall typeTables symbolInfo.declaredName callArguments
+        PreludeSymbol => isJust (constOperationOfCheckedPreludeCall typeTables symbolInfo.declaredName callArguments)
         _ =>
           case lookup functionSymbolId topLevelItems of
             Just (MkAstNode _ _ (ItemFunction functionDeclaration)) => isJust functionDeclaration.functionConstness
