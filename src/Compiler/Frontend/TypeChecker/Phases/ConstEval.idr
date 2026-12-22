@@ -36,7 +36,10 @@ import Compiler.Frontend.Token
 -- is a machine kept apart from TypeCheckerState. Its call frame maps the
 -- SymbolId of each local to a location in the machine's storage, where the
 -- local's value is read and written. Calls share storage and fuel, but each
--- gets its own bindings. Blocks and calls release their locations on exit.
+-- gets its own bindings. Blocks and calls release their locations on exit. A
+-- reference holds the storage location it borrows, so it reaches the same
+-- place wherever it is copied, and reading or writing through it after that
+-- storage is released is EscapingReference.
 -- The machine starts evaluating an expression or hands a control result to
 -- the innermost continuation on its stack. This holds what remains to be
 -- done with that result, such as the
@@ -50,6 +53,29 @@ import Compiler.Frontend.Token
 -- recorded, and each expression's recorded coercions apply to its value.
 --------------------------------------------------------------------------------
 
+||| A step from a tuple or an array to one of its elements.
+data MachinePlaceProjection
+  = TupleElementProjection Nat
+  | ArrayElementProjection Nat                                                     -- an index already checked against the array's length
+
+||| The elements of an array that a slice covers.
+record MachineSliceExtent where
+  constructor MkMachineSliceExtent
+  sliceStart  : Nat                                                                -- the index of the slice's first element in the array
+  sliceLength : Nat
+
+||| What a reference holds: the storage location it borrows, the projections
+||| that reach its referent from the value held there, and, for a slice, the
+||| elements of the array reached that the slice covers. A copy of a reference
+||| reaches the same storage, so a write through one is seen through the other.
+record MachineReferenceValue where
+  constructor MkMachineReferenceValue
+  referencedStorageLocation : Nat
+  referencedProjections     : List MachinePlaceProjection                          -- applied in order, starting from the value at the storage location
+  referencedSliceExtent     : Maybe MachineSliceExtent                             -- Nothing for a reference to a whole value
+  referenceBorrowKind       : BorrowKind
+  referenceBorrowSpan       : SourceSpan                                           -- the borrow of the storage location, where a read or a write through the reference after the storage is released is EscapingReference
+
 ||| A value the machine computes. An integer of any integer type, or a `bit`, is
 ||| held as its mathematical value; the checked type of the node that uses it
 ||| gives its width. A float of either type is a Double, which holds an `f32`
@@ -58,7 +84,9 @@ import Compiler.Frontend.Token
 ||| held compactly, so a repeat expression takes the same memory for any length.
 ||| A tuple or an array read from a published constant stays as it was
 ||| published: reading one of its elements converts only that element, and
-||| writing one converts only the tuples and arrays on the way to it.
+||| writing one converts only the tuples and arrays on the way to it. A range
+||| holds its endpoints' values and its operator, as written: `..` has neither
+||| endpoint.
 data MachineValue
   = MachineInteger Integer
   | MachineFloat Double
@@ -67,25 +95,36 @@ data MachineValue
   | MachineTuple (List1 MachineValue)
   | MachineArray (ArrayValue MachineValue)
   | MachinePublishedAggregate ConstValue                                           -- a ConstTuple or a ConstArray of a published constant, or a part of one
+  | MachineRange (Maybe MachineValue) RangeOperator (Maybe MachineValue)           -- start, operator, end
+  | MachineReference MachineReferenceValue
 
-||| Where a place's value is held: a local's storage location, or a temporary
-||| holding the value of an expression that is not a place, such as the array
-||| in `[1, 2][i]`.
+||| Where a place's value is held: a local's storage location, a storage
+||| location reached through a reference, or a temporary holding the value of an
+||| expression that is not a place, such as the array in `[1, 2][i]`.
 data MachinePlaceRoot
   = LocalPlaceRoot Nat String SourceSpan                                           -- storage location, the local's name and the span naming it, for UninitializedPlace
+  | ReferencedPlaceRoot Nat SourceSpan                                             -- storage location and the borrow of it, for EscapingReference once it is released
   | TemporaryPlaceRoot MachineValue
 
-||| A step from a tuple or an array to one of its elements.
-data MachinePlaceProjection
-  = TupleElementProjection Nat
-  | ArrayElementProjection Nat                                                     -- an index already checked against the array's length
+||| A step of a place that waits until the place is used, because a reference
+||| on the place's path is read only then, as in Rust: `r[{ r = &b; 0 }]` reads
+||| `b[0]`.
+data MachinePendingPlaceStep
+  = PendingDereference                                                             -- read the reference at the place reached so far, and go on from its place
+  | PendingTupleElement Nat
+  | PendingArrayElement Nat                                                        -- an index already checked against the length of the array's type
 
 ||| A place an expression names: its root, then the projections that reach the
-||| place from the root's value.
+||| place from the root's value. A slice place, such as `a[1..3]` or `*s` for a
+||| slice reference `s`, is the part of the array reached that its extent covers.
+||| The pending steps follow, starting with a dereference; a place without them
+||| is resolved.
 record MachinePlace where
   constructor MkMachinePlace
-  placeRoot        : MachinePlaceRoot
-  placeProjections : List MachinePlaceProjection                                   -- applied in order, starting from the root's value
+  placeRoot         : MachinePlaceRoot
+  placeProjections  : List MachinePlaceProjection                                  -- applied in order, starting from the root's value
+  placeSliceExtent  : Maybe MachineSliceExtent                                     -- Nothing for a place that is not a slice
+  placePendingSteps : List MachinePendingPlaceStep                                 -- applied in order when the place is used
 
 ||| What evaluating an expression produced: a value, or a jump that passes every
 ||| continuation that does not take it, until its loop or its call takes it.
@@ -111,10 +150,16 @@ data Continuation
   | CollectTupleElements (List MachineValue) (List ResolvedExpr)                   -- a tuple's element values so far, last first, and its elements still to evaluate
   | CollectArrayElements (List MachineValue) (List ResolvedExpr)                   -- an array's element values so far, last first, and its elements still to evaluate
   | RepeatArrayElement Nat                                                         -- a repeat expression's length, from its recorded type, awaiting the element
+  | EvaluateRangeEnd RangeOperator (Maybe ResolvedExpr)                            -- a range's operator and end, awaiting its start
+  | MakeRange (Maybe MachineValue) RangeOperator                                   -- a range's start and operator, awaiting its end
   | MakeTemporaryPlace                                                             -- awaiting the value of an expression that is used as a place but is not one
+  | DereferencePlace Nat                                                           -- how many references to read through, awaiting the place that holds the first
+  | BorrowPlace BorrowKind SourceSpan                                              -- borrow kind and span, awaiting the borrowed place
   | ProjectTupleElementOfPlace Nat                                                 -- a tuple index, awaiting the tuple's place
-  | EvaluateIndexOfPlace SourceSpan Nat ResolvedExpr                               -- indexing span, array length and index, awaiting the array's place
-  | ProjectArrayElementOfPlace SourceSpan Nat MachinePlace                         -- indexing span, array length and the array's place, awaiting the index
+  | EvaluateElementIndexOfPlace SourceSpan (Maybe Nat) ResolvedExpr                -- indexing span, the length the indexed type gives, Nothing for a slice, and index, awaiting the indexed place
+  | ApplyElementIndexToPlace SourceSpan (Maybe Nat) MachinePlace                   -- indexing span, the length the indexed type gives and the indexed place, awaiting the index
+  | EvaluateRangeIndexOfPlace SourceSpan (Maybe Nat) ResolvedExpr                  -- indexing span, the length the indexed type gives, Nothing for a slice, and range, awaiting the indexed place
+  | ApplyRangeIndexToPlace SourceSpan SourceSpan Nat MachinePlace                  -- indexing span, range span, and the length and resolved place of the indexed array or slice, awaiting the range
   | ReadPlace                                                                      -- awaiting a place, whose value is the expression's
   | EvaluateAssignmentTarget SourceSpan AssignmentOperator ResolvedAssignmentTarget LeafType LeafType  -- statement span, operator, target, its place's type and the value's type, awaiting the value
   | AssignToPlace SourceSpan AssignmentOperator LeafType LeafType MachineValue     -- statement span, operator, the place's type, the value's type and the value, awaiting the target's place
@@ -196,29 +241,39 @@ recordedLocalType typeTables localSymbolId =
     Just (ResolvedType localType) => localType
     _ => unreachable __FILE__ {function = "recordedLocalType"} {reason = "pass B records the type of every local it binds"}
 
-||| The element type and the length of an indexed array, from the type pass B
-||| recorded for it.
-arrayElementTypeAndLength : TypeTables -> (indexedObject : ResolvedExpr) -> (LeafType, Nat)
-arrayElementTypeAndLength typeTables indexedObject =
-  case recordedExpressionType typeTables indexedObject.astInfo.nodeId of
-    LeafArrayType elementType arrayLength => (elementType, arrayLength)
-    LeafSliceType _ => notImplemented __FILE__ {function = "arrayElementTypeAndLength"} {feature = "indexing slices in constant evaluation"}
-    LeafReferenceType _ _ => notImplemented __FILE__ {function = "arrayElementTypeAndLength"} {feature = "indexing through references in constant evaluation"}
-    _ => unreachable __FILE__ {function = "arrayElementTypeAndLength"} {reason = "pass B indexes only arrays and slices, behind any number of references"}
+||| The type behind every reference around a type: `[i32]` for `&&[i32]`.
+typeBehindAllReferences : LeafType -> LeafType
+typeBehindAllReferences (LeafReferenceType _ referencedType) = typeBehindAllReferences referencedType
+typeBehindAllReferences valueType = valueType
+
+||| How many references are around a type: two for `&&[i32]`.
+referenceCountAround : LeafType -> Nat
+referenceCountAround (LeafReferenceType _ referencedType) = S (referenceCountAround referencedType)
+referenceCountAround _ = Z
+
+||| The element type of an indexed array or slice, behind any number of
+||| references, and the array's length, from the type pass B recorded for it. A
+||| slice's type gives no length: its place has an extent instead.
+indexedElementTypeAndArrayLength : TypeTables -> (indexedObject : ResolvedExpr) -> (LeafType, Maybe Nat)
+indexedElementTypeAndArrayLength typeTables indexedObject =
+  case typeBehindAllReferences (recordedExpressionType typeTables indexedObject.astInfo.nodeId) of
+    LeafArrayType elementType arrayLength => (elementType, Just arrayLength)
+    LeafSliceType elementType => (elementType, Nothing)
+    _ => unreachable __FILE__ {function = "indexedElementTypeAndArrayLength"} {reason = "pass B indexes only arrays and slices, behind any number of references"}
 
 ||| A tuple index, written as a decimal integer that pass B checked.
 tupleElementIndex : (tupleIndexRawText : String) -> Nat
 tupleElementIndex tupleIndexRawText = cast tupleIndexRawText
 
-||| The type of a tuple's element, from the type pass B recorded for the tuple.
+||| The type of a tuple's element, from the type pass B recorded for the tuple,
+||| behind any number of references.
 tupleElementType : TypeTables -> (tupleObject : ResolvedExpr) -> (elementIndex : Nat) -> LeafType
 tupleElementType typeTables tupleObject elementIndex =
-  case recordedExpressionType typeTables tupleObject.astInfo.nodeId of
+  case typeBehindAllReferences (recordedExpressionType typeTables tupleObject.astInfo.nodeId) of
     LeafTupleType elementTypes =>
       case getAt elementIndex (forget elementTypes) of
         Just elementType => elementType
         Nothing => unreachable __FILE__ {function = "tupleElementType"} {reason = "pass B rejects a tuple index past the tuple's last element"}
-    LeafReferenceType _ _ => notImplemented __FILE__ {function = "tupleElementType"} {feature = "tuple fields through references in constant evaluation"}
     _ => unreachable __FILE__ {function = "tupleElementType"} {reason = "pass B takes a tuple index only of a tuple, behind any number of references"}
 
 booleanOfMachineValue : MachineValue -> Bool
@@ -310,39 +365,188 @@ valueWithProjectedPartReplaced value (projection :: laterProjections) newPart =
            Nothing => unreachable __FILE__ {function = "valueWithProjectedPartReplaced"} {reason = "an array index is checked against the array's length when it is evaluated"}
        _ => unreachable __FILE__ {function = "valueWithProjectedPartReplaced"} {reason = "a tuple index projects a tuple and an array index an array"}
 
-||| The value at a place. A local that holds no value yet is UninitializedPlace
-||| at the name that reaches it.
-readPlace : MachinePlace -> ConstEvaluationMachine -> Either TypeError MachineValue
-readPlace (MkMachinePlace placeRoot placeProjections) machine =
-  case placeRoot of
-    TemporaryPlaceRoot temporaryValue => Right (projectedValue temporaryValue placeProjections)
-    LocalPlaceRoot storageLocation localName nameSpan =>
-      case lookup storageLocation machine.valuesByStorageLocation of
-        Just storedValue => Right (projectedValue storedValue placeProjections)
-        Nothing => Left (UninitializedPlace localName nameSpan)
-
-||| Writes a value to a place. A whole local takes the value even when it holds
-||| none yet, while a part of a local that holds no value is UninitializedPlace
-||| at the name that reaches it. A write to a temporary is lost with it. Each
-||| published element the write converts is a step the runner charges.
-writePlace : MachinePlace -> MachineValue -> ConstEvaluationMachine -> Either TypeError ConstEvaluationMachine
-writePlace (MkMachinePlace placeRoot placeProjections) newValue machine =
-  case placeRoot of
-    TemporaryPlaceRoot _ => Right machine
-    LocalPlaceRoot storageLocation localName nameSpan =>
-      case (placeProjections, lookup storageLocation machine.valuesByStorageLocation) of
-        ([], _) => Right ({ valuesByStorageLocation $= insert storageLocation newValue } machine)
-        (_, Just storedValue) =>
-          let (updatedValue, convertedElementCount) = valueWithProjectedPartReplaced storedValue placeProjections newValue
-          in Right ({ valuesByStorageLocation $= insert storageLocation updatedValue, stepsToCharge $= (+ convertedElementCount) } machine)
-        (_, Nothing) => Left (UninitializedPlace localName nameSpan)
-
 ||| The place of a local: its storage location, with no projection.
 localPlace : (nameSpan : SourceSpan) -> ResolvedNameNode -> ConstEvaluationMachine -> MachinePlace
 localPlace nameSpan localName machine =
   case lookup localName.nameNodeSymbolId machine.localStorageLocations of
-    Just storageLocation => MkMachinePlace (LocalPlaceRoot storageLocation localName.nameNodeText nameSpan) []
+    Just storageLocation => MkMachinePlace (LocalPlaceRoot storageLocation localName.nameNodeText nameSpan) [] Nothing []
     Nothing => unreachable __FILE__ {function = "localPlace"} {reason = "every local or parameter has a location in the running frame"}
+
+||| The place a reference names, `*r` for a reference `r`.
+placeOfReference : MachineReferenceValue -> MachinePlace
+placeOfReference reference =
+  MkMachinePlace (ReferencedPlaceRoot reference.referencedStorageLocation reference.referenceBorrowSpan)
+    reference.referencedProjections reference.referencedSliceExtent []
+
+||| The value at a resolved place. A local that holds no value yet is
+||| UninitializedPlace at the name that reaches it, and storage released before
+||| it is read through a reference is EscapingReference at the borrow of it.
+readResolvedPlace : MachinePlace -> ConstEvaluationMachine -> Either TypeError MachineValue
+readResolvedPlace (MkMachinePlace placeRoot placeProjections placeSliceExtent placePendingSteps) machine =
+  case (placeSliceExtent, placePendingSteps) of
+    (Just _, _) => unreachable __FILE__ {function = "readResolvedPlace"} {reason = "pass B uses an unsized slice only through a reference, by indexing it or by borrowing it"}
+    (Nothing, _ :: _) => unreachable __FILE__ {function = "readResolvedPlace"} {reason = "a place is resolved before it is read"}
+    (Nothing, []) =>
+      case placeRoot of
+        TemporaryPlaceRoot temporaryValue => Right (projectedValue temporaryValue placeProjections)
+        LocalPlaceRoot storageLocation localName nameSpan =>
+          case lookup storageLocation machine.valuesByStorageLocation of
+            Just storedValue => Right (projectedValue storedValue placeProjections)
+            Nothing => Left (UninitializedPlace localName nameSpan)
+        ReferencedPlaceRoot storageLocation borrowSpan =>
+          case lookup storageLocation machine.valuesByStorageLocation of
+            Just storedValue => Right (projectedValue storedValue placeProjections)
+            Nothing => Left (EscapingReference borrowSpan)
+
+||| The place of an array's or a slice's element, at an index already checked
+||| against its length, in a resolved place. An element of a slice is the
+||| element of the array that the slice starts in, counted from the slice's
+||| start.
+elementPlaceOfIndexedPlace : (elementIndex : Nat) -> MachinePlace -> MachinePlace
+elementPlaceOfIndexedPlace elementIndex indexedPlace =
+  case indexedPlace.placeSliceExtent of
+    Just sliceExtent =>
+      { placeProjections $= (++ [ArrayElementProjection (sliceExtent.sliceStart + elementIndex)]), placeSliceExtent := Nothing } indexedPlace
+    Nothing => { placeProjections $= (++ [ArrayElementProjection elementIndex]) } indexedPlace
+
+||| The place with its pending steps applied in order, so that each dereference
+||| reads the reference it reaches now. Reading a reference held by a local that
+||| holds no value, or in released storage, fails as reading any place does.
+resolvePendingSteps : MachinePlace -> ConstEvaluationMachine -> Either TypeError MachinePlace
+resolvePendingSteps place machine =
+  foldlM applyPendingStep ({ placePendingSteps := [] } place) place.placePendingSteps
+  where
+    applyPendingStep : (reachedPlace : MachinePlace) -> MachinePendingPlaceStep -> Either TypeError MachinePlace
+    applyPendingStep reachedPlace pendingStep =
+      case pendingStep of
+        PendingDereference => do
+          referenceValue <- readResolvedPlace reachedPlace machine
+          case referenceValue of
+            MachineReference reference => Right (placeOfReference reference)
+            _ => unreachable __FILE__ {function = "resolvePendingSteps"} {reason = "a value of a reference type is a MachineReference"}
+        PendingTupleElement elementIndex => Right ({ placeProjections $= (++ [TupleElementProjection elementIndex]) } reachedPlace)
+        PendingArrayElement elementIndex => Right (elementPlaceOfIndexedPlace elementIndex reachedPlace)
+
+||| The value at a place, once its pending steps are applied.
+readPlace : MachinePlace -> ConstEvaluationMachine -> Either TypeError MachineValue
+readPlace place machine = do
+  resolvedPlace <- resolvePendingSteps place machine
+  readResolvedPlace resolvedPlace machine
+
+||| Writes a value to a place, once its pending steps are applied. A whole local
+||| takes the value even when it holds none yet, while a part of a local that
+||| holds no value is UninitializedPlace at the name that reaches it. Storage
+||| released before it is written through a reference is EscapingReference at
+||| the borrow of it. A write to a temporary is lost with it. Each published
+||| element the write converts is a step the runner charges.
+writePlace : MachinePlace -> MachineValue -> ConstEvaluationMachine -> Either TypeError ConstEvaluationMachine
+writePlace place newValue machine = do
+  MkMachinePlace placeRoot placeProjections placeSliceExtent _ <- resolvePendingSteps place machine
+  case placeSliceExtent of
+    Just _ => unreachable __FILE__ {function = "writePlace"} {reason = "pass B rejects an assignment to an unsized slice as UnsizedValue"}
+    Nothing =>
+      case placeRoot of
+        TemporaryPlaceRoot _ => Right machine
+        LocalPlaceRoot storageLocation localName nameSpan =>
+          case (placeProjections, lookup storageLocation machine.valuesByStorageLocation) of
+            ([], _) => Right ({ valuesByStorageLocation $= insert storageLocation newValue } machine)
+            (_, Just storedValue) => Right (machineWithStoredValueUpdated placeProjections storageLocation storedValue)
+            (_, Nothing) => Left (UninitializedPlace localName nameSpan)
+        ReferencedPlaceRoot storageLocation borrowSpan =>
+          case lookup storageLocation machine.valuesByStorageLocation of
+            Just storedValue => Right (machineWithStoredValueUpdated placeProjections storageLocation storedValue)
+            Nothing => Left (EscapingReference borrowSpan)
+  where
+    machineWithStoredValueUpdated : List MachinePlaceProjection -> (storageLocation : Nat) -> (storedValue : MachineValue) -> ConstEvaluationMachine
+    machineWithStoredValueUpdated placeProjections storageLocation storedValue =
+      let (updatedValue, convertedElementCount) = valueWithProjectedPartReplaced storedValue placeProjections newValue
+      in { valuesByStorageLocation $= insert storageLocation updatedValue, stepsToCharge $= (+ convertedElementCount) } machine
+
+||| A reference to a place, once its pending steps are applied, delivered as the
+||| borrow's value. A place in a local's storage, or reached through a
+||| reference, keeps its storage location, so writes through the new reference
+||| reach it. A reference made through another reference keeps that reference's
+||| borrow span, since it borrows the same storage. A temporary gets a storage
+||| location of its own that no scope releases, as `&5` and `&mut [5]` need:
+||| whether a reference to it may outlive the expression is pass C's check, as
+||| for every borrow. Borrowing a local that holds no value is
+||| UninitializedPlace at its name, as rustc rejects it, so a reference always
+||| reaches storage that held a value, and storage it reaches that holds none
+||| was released. A borrow through a reference to released storage reads and
+||| writes none of it, so, like a copy, a move or an implicit reborrow of such a
+||| reference, it is left to pass C, as rustc rejects them all; only reading or
+||| writing released storage is EscapingReference.
+borrowPlace : BorrowKind -> (borrowSpan : SourceSpan) -> MachinePlace -> ConstEvaluationMachine -> Either TypeError ConstEvaluationMachine
+borrowPlace borrowKind borrowSpan place machine = do
+  MkMachinePlace placeRoot placeProjections placeSliceExtent _ <- resolvePendingSteps place machine
+  let deliverReference : (storageLocation : Nat) -> (storageBorrowSpan : SourceSpan) -> ConstEvaluationMachine -> ConstEvaluationMachine
+      deliverReference storageLocation storageBorrowSpan machineBeforeReference =
+        let reference = MkMachineReferenceValue storageLocation placeProjections placeSliceExtent borrowKind storageBorrowSpan
+        in { nextAction := DeliverControlResult (NormalResult (MachineReference reference)) } machineBeforeReference
+  case placeRoot of
+    LocalPlaceRoot storageLocation localName nameSpan =>
+      if isJust (lookup storageLocation machine.valuesByStorageLocation)
+        then Right (deliverReference storageLocation borrowSpan machine)
+        else Left (UninitializedPlace localName nameSpan)
+    ReferencedPlaceRoot storageLocation originalBorrowSpan => Right (deliverReference storageLocation originalBorrowSpan machine)
+    TemporaryPlaceRoot temporaryValue =>
+      let temporaryLocation = machine.nextFreeStorageLocation
+          machineWithTemporaryStored : ConstEvaluationMachine
+          machineWithTemporaryStored =
+            { valuesByStorageLocation $= insert temporaryLocation temporaryValue
+            , nextFreeStorageLocation := S temporaryLocation
+            } machine
+      in Right (deliverReference temporaryLocation borrowSpan machineWithTemporaryStored)
+
+||| The place of a tuple's element: applied now to a resolved place, and
+||| otherwise pending, after the place's pending dereference.
+tupleElementPlace : (elementIndex : Nat) -> MachinePlace -> MachinePlace
+tupleElementPlace elementIndex tuplePlace =
+  case tuplePlace.placePendingSteps of
+    [] => { placeProjections $= (++ [TupleElementProjection elementIndex]) } tuplePlace
+    _ :: _ => { placePendingSteps $= (++ [PendingTupleElement elementIndex]) } tuplePlace
+
+||| The place of an array's element, at an index already checked against the
+||| length of the array's type: applied now to a resolved place, and otherwise
+||| pending, after the place's pending dereference.
+arrayElementPlace : (elementIndex : Nat) -> MachinePlace -> MachinePlace
+arrayElementPlace elementIndex arrayPlace =
+  case arrayPlace.placePendingSteps of
+    [] => elementPlaceOfIndexedPlace elementIndex arrayPlace
+    _ :: _ => { placePendingSteps $= (++ [PendingArrayElement elementIndex]) } arrayPlace
+
+||| The extent a range selects from an array or a slice of a given length, with
+||| Rust's checks in Rust's order, as pass B checks literal endpoints: a range
+||| whose start is past its end is BackwardsRange at the range, and then an end
+||| or a start past the length is IndexOutOfBounds at the whole indexing. An
+||| inclusive end e stops the slice where the exclusive end e + 1 would. The
+||| endpoints are `usize` values, so neither is negative.
+sliceExtentOfRange : (indexingSpan : SourceSpan) -> (rangeSpan : SourceSpan) -> (indexedLength : Nat) -> (rangeStart : Maybe Integer) -> RangeOperator -> (rangeEnd : Maybe Integer) -> Either TypeError MachineSliceExtent
+sliceExtentOfRange indexingSpan rangeSpan indexedLength rangeStart rangeOperator rangeEnd = do
+  let sliceStartIndex = fromMaybe 0 rangeStart
+      sliceEndIndex = case rangeEnd of
+                        Just endValue => if rangeOperator == RangeInclusive then endValue + 1 else endValue
+                        Nothing => natToInteger indexedLength
+  case (rangeStart, rangeEnd) of
+    (Just startValue, Just endValue) =>
+      when (startValue > sliceEndIndex) $ Left (BackwardsRange startValue rangeOperator endValue rangeSpan)
+    _ => Right ()
+  case rangeEnd of
+    Just endValue => when (sliceEndIndex > natToInteger indexedLength) $ Left (IndexOutOfBounds endValue indexedLength indexingSpan)
+    Nothing => Right ()
+  case rangeStart of
+    Just startValue => when (startValue > natToInteger indexedLength) $ Left (IndexOutOfBounds startValue indexedLength indexingSpan)
+    Nothing => Right ()
+  Right (MkMachineSliceExtent (integerToNat sliceStartIndex) (integerToNat (sliceEndIndex - sliceStartIndex)))
+
+||| The slice place a range selects from an array or a slice place. A slice of
+||| a slice starts where the outer slice does, plus the range's start.
+slicePlaceOfIndexedPlace : MachineSliceExtent -> MachinePlace -> MachinePlace
+slicePlaceOfIndexedPlace selectedExtent indexedPlace =
+  case indexedPlace.placeSliceExtent of
+    Just outerExtent =>
+      { placeSliceExtent := Just (MkMachineSliceExtent (outerExtent.sliceStart + selectedExtent.sliceStart) selectedExtent.sliceLength) } indexedPlace
+    Nothing => { placeSliceExtent := Just selectedExtent } indexedPlace
 
 --------------------------------------------------------------------------------
 -- Operators, casts and coercions
@@ -367,7 +571,7 @@ applyUnaryOperator operationSpan unaryOperator operandType operandValue =
                  UnaryNegate => Right (MachineFloat (negate (floatOfMachineValue operandValue)))
                  _ => unreachable __FILE__ {function = "applyUnaryOperator"} {reason = "pass B applies only - to a float"}
           else notImplemented __FILE__ {function = "applyUnaryOperator"} {feature = "angle operators in constant evaluation"}
-    _ => notImplemented __FILE__ {function = "applyUnaryOperator"} {feature = "operators reading through references in constant evaluation"}
+    _ => unreachable __FILE__ {function = "applyUnaryOperator"} {reason = "pass B applies - and ! only to primitives, and an operand is read through its reference before the operator applies"}
 
 ||| `&`, `|`, `^` and the comparisons on two `bool`s, where `false < true`.
 applyBoolOperator : BinaryOperator -> (leftValue : Bool) -> (rightValue : Bool) -> MachineValue
@@ -442,7 +646,21 @@ applyBinaryOperator operationSpan binaryOperator leftType leftValue rightType ri
         else if (leftPrimitive `elem` [TypPrimF32, TypPrimF64]) && rightPrimitive == leftPrimitive
           then Right (applyFloatOperator binaryOperator leftPrimitive (floatOfMachineValue leftValue) (floatOfMachineValue rightValue))
           else notImplemented __FILE__ {function = "applyBinaryOperator"} {feature = "angle operators in constant evaluation"}
-    _ => notImplemented __FILE__ {function = "applyBinaryOperator"} {feature = "operators reading through references in constant evaluation"}
+    _ => unreachable __FILE__ {function = "applyBinaryOperator"} {reason = "pass B applies binary operators only to primitives, and an operand is read through its reference before the operator applies"}
+
+||| An operand as an operator uses it, with its type. Pass B lets an operator
+||| read through one reference to a primitive, as Rust's operators on references
+||| do: `r + 1` with `r: &i32` adds two `i32`s, and `a == b` with `a, b: &i32`
+||| compares two `i32`s. The referent is read when the operator applies, after
+||| both operands are evaluated. Any other operand is used as it is.
+operandReadThroughReference : (operandType : LeafType) -> MachineValue -> ConstEvaluationMachine -> Either TypeError (LeafType, MachineValue)
+operandReadThroughReference operandType operandValue machine =
+  case (operandType, operandValue) of
+    (LeafReferenceType _ referencedType, MachineReference reference) => do
+      referencedValue <- readPlace (placeOfReference reference) machine
+      Right (referencedType, referencedValue)
+    (LeafReferenceType _ _, _) => unreachable __FILE__ {function = "operandReadThroughReference"} {reason = "a value of a reference type is a MachineReference"}
+    _ => Right (operandType, operandValue)
 
 ||| An integer cast to a type other than its own: to an integer type, truncated
 ||| or extended by `castInteger`; to `f64`, through the backend's conversion,
@@ -493,14 +711,24 @@ applyCast castSpan sourceType targetType sourceValue =
                 else unreachable __FILE__ {function = "applyCast"} {reason = "pass B casts an angle only to its own type"}
     _ => unreachable __FILE__ {function = "applyCast"} {reason = "pass B casts a non-primitive type only between qbit qualifiers, and no constant expression produces a qbit"}
 
-||| `BitToBool` turns a `bit` condition into the `bool` `b == 1`.
+||| `BitToBool` turns a `bit` condition into the `bool` `b == 1`. `ArrayToSlice n`
+||| turns a reference to an array of length n into a slice reference covering
+||| all of it, and `MutableToSharedReference` makes a mutable reference shared.
+||| Both keep the reference's storage, so the coerced reference reaches the same
+||| place.
 applyCoercion : MachineValue -> Coercion -> MachineValue
 applyCoercion coercedValue coercion =
   case coercion of
     BitToBool => MachineBool (integerOfMachineValue coercedValue == 1)
     FloatToAngle _ => notImplemented __FILE__ {function = "applyCoercion"} {feature = "float-to-angle coercions in constant evaluation"}
-    ArrayToSlice _ => notImplemented __FILE__ {function = "applyCoercion"} {feature = "array-to-slice coercions in constant evaluation"}
-    MutableToSharedReference => notImplemented __FILE__ {function = "applyCoercion"} {feature = "mutable-to-shared reference coercions in constant evaluation"}
+    ArrayToSlice arrayLength =>
+      case coercedValue of
+        MachineReference reference => MachineReference ({ referencedSliceExtent := Just (MkMachineSliceExtent 0 arrayLength) } reference)
+        _ => unreachable __FILE__ {function = "applyCoercion"} {reason = "pass B records ArrayToSlice only on a reference to an array"}
+    MutableToSharedReference =>
+      case coercedValue of
+        MachineReference reference => MachineReference ({ referenceBorrowKind := SharedBorrow } reference)
+        _ => unreachable __FILE__ {function = "applyCoercion"} {reason = "pass B records MutableToSharedReference only on a mutable reference"}
 
 --------------------------------------------------------------------------------
 -- Transitions
@@ -587,29 +815,36 @@ compoundAssignmentBinaryOperator assignmentOperator =
     AssignShiftRight => Just BinaryShiftRight
 
 ||| The type of the place an assignment target names, from the types pass B
-||| recorded: a local's own type, or the element type of the indexed array or
-||| tuple.
+||| recorded: a local's own type, the element type of the indexed array, slice
+||| or tuple, behind any number of references, or the referent's type for `*r`.
+||| Pass B rejects an assignment to a slice, so an index is an element index.
 assignmentTargetPlaceType : TypeTables -> ResolvedAssignmentTarget -> LeafType
 assignmentTargetPlaceType typeTables (MkAstNode _ _ targetNode) =
   case targetNode of
     AssignTargetName (MkAstNode _ _ targetName) => recordedLocalType typeTables targetName.nameNodeSymbolId
-    AssignTargetIndex indexedObject _ => fst (arrayElementTypeAndLength typeTables indexedObject)
+    AssignTargetIndex indexedObject _ => fst (indexedElementTypeAndArrayLength typeTables indexedObject)
     AssignTargetTupleIndex tupleObject tupleIndexRawText => tupleElementType typeTables tupleObject (tupleElementIndex tupleIndexRawText)
     AssignTargetField _ _ => notImplemented __FILE__ {function = "assignmentTargetPlaceType"} {feature = "assignment to struct fields in constant evaluation"}
-    AssignTargetDereference _ => notImplemented __FILE__ {function = "assignmentTargetPlaceType"} {feature = "assignment through references in constant evaluation"}
+    AssignTargetDereference targetReference =>
+      case recordedExpressionType typeTables targetReference.astInfo.nodeId of
+        LeafReferenceType _ referencedType => referencedType
+        _ => unreachable __FILE__ {function = "assignmentTargetPlaceType"} {reason = "pass B dereferences only references"}
 
 ||| Writes an assignment's value, already evaluated, to its target's place. A
 ||| compound assignment reads the place only then, so it sees an assignment the
 ||| value made, as Rust does for primitive types, and applies its operator at
 ||| the place's type, with any error at the statement. A compound assignment to
 ||| a local that holds no value yet is UninitializedPlace at the target's name.
+||| Its value may be a reference to a primitive, which it reads through, as an
+||| operator does; pass B rejects a place of that type.
 assignToPlace : (statementSpan : SourceSpan) -> AssignmentOperator -> (placeType : LeafType) -> (valueType : LeafType) -> MachineValue -> MachinePlace -> ConstEvaluationMachine -> Either TypeError ConstEvaluationMachine
 assignToPlace statementSpan assignmentOperator placeType valueType assignedValue targetPlace machine =
   case compoundAssignmentBinaryOperator assignmentOperator of
     Nothing => deliverUnitAfterWrite <$> writePlace targetPlace assignedValue machine
     Just binaryOperator => do
       currentValue <- readPlace targetPlace machine
-      resultValue <- applyBinaryOperator statementSpan binaryOperator placeType currentValue valueType assignedValue
+      (operandType, operandValue) <- operandReadThroughReference valueType assignedValue machine
+      resultValue <- applyBinaryOperator statementSpan binaryOperator placeType currentValue operandType operandValue
       deliverUnitAfterWrite <$> writePlace targetPlace resultValue machine
   where
     deliverUnitAfterWrite : ConstEvaluationMachine -> ConstEvaluationMachine
@@ -730,32 +965,45 @@ startWhileCondition : (whileCondition : ResolvedExpr) -> (whileBody : ResolvedBl
 startWhileCondition whileCondition whileBody machine =
   { nextAction := EvaluateExpression whileCondition, continuationStack $= (CheckWhileCondition whileCondition whileBody ::) } machine
 
-||| Starts the place of an array element `a[i]`: the array's place first, then
-||| the index, which is checked against the array's length when it arrives. An
-||| index past the end is IndexOutOfBounds at the whole `a[i]`, as rustc reports
-||| it.
+||| Starts the place of the array, slice or tuple that an index or a tuple index
+||| projects: the object's own place, or, for an object behind references, the
+||| place they lead to, since indexing and tuple indexing read through any number
+||| of references, as in Rust. The object is evaluated once, as a place, and its
+||| references are read only when the place is used.
+startPlaceBehindReferences : TypeTables -> (projectedObject : ResolvedExpr) -> ConstEvaluationMachine -> ConstEvaluationMachine
+startPlaceBehindReferences typeTables projectedObject machine =
+  case referenceCountAround (recordedExpressionType typeTables projectedObject.astInfo.nodeId) of
+    Z => { nextAction := EvaluatePlace projectedObject } machine
+    referenceCount => { nextAction := EvaluatePlace projectedObject, continuationStack $= (DereferencePlace referenceCount ::) } machine
+
+||| Starts the place `a[i]` names: the array's or the slice's place first, then
+||| the index, whose type decides what it selects, before the index is
+||| evaluated, since Rust's two kinds of indexing read the references on the
+||| object's path at different times. An element index is built in: its place
+||| is read through those references only when it is used, after the index, so
+||| `r[{ r = &b; 0 }]` reads `b[0]`. A slice's length is read when the index
+||| arrives; an array's comes from its type. A range index is Rust's
+||| overloaded `Index`, which borrows the object first, so its place is resolved
+||| before the range is evaluated. Both are checked against the length when the
+||| index arrives, and an index past the end is IndexOutOfBounds at the whole
+||| `a[i]`, as rustc reports it.
 startArrayElementPlace : TypeTables -> (indexingSpan : SourceSpan) -> (indexedObject : ResolvedExpr) -> (index : ResolvedExpr) -> ConstEvaluationMachine -> ConstEvaluationMachine
 startArrayElementPlace typeTables indexingSpan indexedObject index machine =
-  case recordedExpressionType typeTables index.astInfo.nodeId of
-    LeafRangeType _ _ => notImplemented __FILE__ {function = "startArrayElementPlace"} {feature = "slicing in constant evaluation"}
-    _ =>
-      let (_, arrayLength) = arrayElementTypeAndLength typeTables indexedObject
-      in { nextAction := EvaluatePlace indexedObject
-         , continuationStack $= (EvaluateIndexOfPlace indexingSpan arrayLength index ::)
-         } machine
+  let (_, arrayLengthOfIndexedType) = indexedElementTypeAndArrayLength typeTables indexedObject
+      indexContinuation = case recordedExpressionType typeTables index.astInfo.nodeId of
+                            LeafRangeType _ _ => EvaluateRangeIndexOfPlace indexingSpan arrayLengthOfIndexedType index
+                            _ => EvaluateElementIndexOfPlace indexingSpan arrayLengthOfIndexedType index
+  in startPlaceBehindReferences typeTables indexedObject ({ continuationStack $= (indexContinuation ::) } machine)
 
 ||| Starts the place of a tuple element `t.k`: the tuple's place, then the element.
 startTupleElementPlace : TypeTables -> (tupleObject : ResolvedExpr) -> (tupleIndexRawText : String) -> ConstEvaluationMachine -> ConstEvaluationMachine
 startTupleElementPlace typeTables tupleObject tupleIndexRawText machine =
-  case recordedExpressionType typeTables tupleObject.astInfo.nodeId of
-    LeafReferenceType _ _ => notImplemented __FILE__ {function = "startTupleElementPlace"} {feature = "tuple fields through references in constant evaluation"}
-    _ =>
-      { nextAction := EvaluatePlace tupleObject
-      , continuationStack $= (ProjectTupleElementOfPlace (tupleElementIndex tupleIndexRawText) ::)
-      } machine
+  startPlaceBehindReferences typeTables tupleObject
+    ({ continuationStack $= (ProjectTupleElementOfPlace (tupleElementIndex tupleIndexRawText) ::) } machine)
 
 ||| Starts evaluating an expression as a place. A local is a place of its own;
-||| an index or a tuple index is its object's place followed by the element.
+||| an index or a tuple index is its object's place followed by the element, and
+||| `*r` is the place the reference `r` names, read only when the place is used.
 ||| Any other expression's value is held in a temporary, which is its place.
 startEvaluatingPlace : TypeTables -> ResolvedExpr -> ConstEvaluationMachine -> ConstEvaluationMachine
 startEvaluatingPlace typeTables placeExpression@(MkAstNode expressionInfo _ expressionNode) machine =
@@ -767,15 +1015,17 @@ startEvaluatingPlace typeTables placeExpression@(MkAstNode expressionInfo _ expr
     ExprIndex indexedObject index => startArrayElementPlace typeTables expressionInfo.span indexedObject index machine
     ExprTupleIndex tupleObject tupleIndexRawText => startTupleElementPlace typeTables tupleObject tupleIndexRawText machine
     ExprField _ _ => notImplemented __FILE__ {function = "startEvaluatingPlace"} {feature = "struct fields in constant evaluation"}
-    ExprUnary (MkAstNode _ _ UnaryDereference) _ => notImplemented __FILE__ {function = "startEvaluatingPlace"} {feature = "dereferences in constant evaluation"}
+    ExprUnary (MkAstNode _ _ UnaryDereference) dereferencedReference =>
+      { nextAction := EvaluatePlace dereferencedReference, continuationStack $= (DereferencePlace 1 ::) } machine
     _ => { nextAction := EvaluateExpression placeExpression, continuationStack $= (MakeTemporaryPlace ::) } machine
 
 ||| Starts an expression. An operator or a cast evaluates its operands first,
 ||| left to right, and is applied by the continuation it pushes. A `loop` or a
 ||| `while` waits below its body for the body to finish, and takes the `break`
 ||| or `continue` its body produces. A tuple or an array evaluates its elements
-||| left to right, and a repeat expression its element once. An index or a tuple
-||| index is read from its place, once the place is evaluated.
+||| left to right, and a repeat expression its element once. An index, a tuple
+||| index or a dereference is read from its place, once the place is evaluated,
+||| and a borrow takes a reference to its operand's place.
 startEvaluatingExpression : TypeTables -> ResolvedExpr -> ConstEvaluationMachine -> Either TypeError ConstEvaluationMachine
 startEvaluatingExpression typeTables expression@(MkAstNode expressionInfo _ expressionNode) machine =
   case expressionNode of
@@ -837,8 +1087,9 @@ startEvaluatingExpression typeTables expression@(MkAstNode expressionInfo _ expr
     ExprIndex _ _ => Right (startEvaluatingPlace typeTables expression ({ continuationStack $= (ReadPlace ::) } machine))
     ExprUnary (MkAstNode _ _ unaryOperator) operand =>
       case unaryOperator of
-        UnaryBorrow _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "borrows in constant evaluation"}
-        UnaryDereference => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "dereferences in constant evaluation"}
+        UnaryBorrow borrowKind =>
+          Right ({ nextAction := EvaluatePlace operand, continuationStack $= (BorrowPlace borrowKind expressionInfo.span ::) } machine)
+        UnaryDereference => Right (startEvaluatingPlace typeTables expression ({ continuationStack $= (ReadPlace ::) } machine))
         _ =>
           let operandType = recordedExpressionType typeTables operand.astInfo.nodeId
           in Right ({ nextAction := EvaluateExpression operand
@@ -850,7 +1101,12 @@ startEvaluatingExpression typeTables expression@(MkAstNode expressionInfo _ expr
       in Right ({ nextAction := EvaluateExpression leftOperand
                 , continuationStack $= (EvaluateRightOperand expressionInfo.span binaryOperator leftType rightType rightOperand ::)
                 } machine)
-    ExprRange _ _ _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "ranges in constant evaluation"}
+    -- A range evaluates its start, then its end.
+    ExprRange maybeStart (MkAstNode _ _ rangeOperator) maybeEnd =>
+      case (maybeStart, maybeEnd) of
+        (Just start, _) => Right ({ nextAction := EvaluateExpression start, continuationStack $= (EvaluateRangeEnd rangeOperator maybeEnd ::) } machine)
+        (Nothing, Just end) => Right ({ nextAction := EvaluateExpression end, continuationStack $= (MakeRange Nothing rangeOperator ::) } machine)
+        (Nothing, Nothing) => deliverValue (MachineRange Nothing rangeOperator Nothing)
     -- The cast's own recorded type is its target type.
     ExprCast operand _ =>
       let sourceType = recordedExpressionType typeTables operand.astInfo.nodeId
@@ -899,8 +1155,9 @@ resumeContinuationWithValue typeTables continuation producedValue machine =
     ReturnWithValue => Right ({ nextAction := DeliverControlResult (ReturnResult producedValue) } machine)
     BindLetPattern letPattern => Right (bindLetPattern letPattern (Just producedValue) machine)
     ApplyCoercions recordedCoercions => Right (deliverValue (foldl applyCoercion producedValue recordedCoercions))
-    ApplyUnaryOperator operationSpan unaryOperator operandType =>
-      deliverValue <$> applyUnaryOperator operationSpan unaryOperator operandType producedValue
+    ApplyUnaryOperator operationSpan unaryOperator operandType => do
+      (readOperandType, readOperandValue) <- operandReadThroughReference operandType producedValue machine
+      deliverValue <$> applyUnaryOperator operationSpan unaryOperator readOperandType readOperandValue
     -- `&&` and `||` short-circuit: when the left operand decides the result, the
     -- right one is not evaluated; otherwise the right operand's value is the result.
     EvaluateRightOperand operationSpan binaryOperator leftType rightType rightOperand =>
@@ -917,8 +1174,10 @@ resumeContinuationWithValue typeTables continuation producedValue machine =
           Right ({ nextAction := EvaluateExpression rightOperand
                  , continuationStack $= (ApplyBinaryOperator operationSpan binaryOperator leftType producedValue rightType ::)
                  } machine)
-    ApplyBinaryOperator operationSpan binaryOperator leftType leftValue rightType =>
-      deliverValue <$> applyBinaryOperator operationSpan binaryOperator leftType leftValue rightType producedValue
+    ApplyBinaryOperator operationSpan binaryOperator leftType leftValue rightType => do
+      (readLeftType, readLeftValue) <- operandReadThroughReference leftType leftValue machine
+      (readRightType, readRightValue) <- operandReadThroughReference rightType producedValue machine
+      deliverValue <$> applyBinaryOperator operationSpan binaryOperator readLeftType readLeftValue readRightType readRightValue
     ApplyCast castSpan sourceType targetType =>
       deliverValue <$> applyCast castSpan sourceType targetType producedValue
     CollectTupleElements earlierValuesLastFirst remainingElements =>
@@ -936,14 +1195,39 @@ resumeContinuationWithValue typeTables continuation producedValue machine =
                  } machine)
         [] => Right (deliverValue (MachineArray (arrayValueOfElements (reverse (producedValue :: earlierValuesLastFirst)))))
     RepeatArrayElement arrayLength => Right (deliverValue (MachineArray (repeatedArrayValue arrayLength producedValue)))
-    MakeTemporaryPlace => Right ({ nextAction := DeliverPlace (MkMachinePlace (TemporaryPlaceRoot producedValue) []) } machine)
-    -- An index selects an element when it is less than the array's length; its
-    -- type is usize, so it is never negative.
-    ProjectArrayElementOfPlace indexingSpan arrayLength arrayPlace =>
+    EvaluateRangeEnd rangeOperator maybeEnd =>
+      case maybeEnd of
+        Just end => Right ({ nextAction := EvaluateExpression end, continuationStack $= (MakeRange (Just producedValue) rangeOperator ::) } machine)
+        Nothing => Right (deliverValue (MachineRange (Just producedValue) rangeOperator Nothing))
+    MakeRange maybeStartValue rangeOperator => Right (deliverValue (MachineRange maybeStartValue rangeOperator (Just producedValue)))
+    MakeTemporaryPlace => Right ({ nextAction := DeliverPlace (MkMachinePlace (TemporaryPlaceRoot producedValue) [] Nothing []) } machine)
+    -- An element index selects an element when it is less than the length; its
+    -- type is usize, so it is never negative. An array's type gives its length,
+    -- and its element stays pending behind any pending reference. A slice's
+    -- length is read now, after the index, as Rust reads it.
+    ApplyElementIndexToPlace indexingSpan arrayLengthOfIndexedType indexedPlace =>
       let indexValue = integerOfMachineValue producedValue
-      in if indexValue >= natToInteger arrayLength
-           then Left (IndexOutOfBounds indexValue arrayLength indexingSpan)
-           else Right ({ nextAction := DeliverPlace ({ placeProjections $= (++ [ArrayElementProjection (integerToNat indexValue)]) } arrayPlace) } machine)
+      in case arrayLengthOfIndexedType of
+           Just arrayLength =>
+             if indexValue >= natToInteger arrayLength
+               then Left (IndexOutOfBounds indexValue arrayLength indexingSpan)
+               else Right ({ nextAction := DeliverPlace (arrayElementPlace (integerToNat indexValue) indexedPlace) } machine)
+           Nothing => do
+             resolvedSlicePlace <- resolvePendingSteps indexedPlace machine
+             case resolvedSlicePlace.placeSliceExtent of
+               Just sliceExtent =>
+                 if indexValue >= natToInteger sliceExtent.sliceLength
+                   then Left (IndexOutOfBounds indexValue sliceExtent.sliceLength indexingSpan)
+                   else Right ({ nextAction := DeliverPlace (elementPlaceOfIndexedPlace (integerToNat indexValue) resolvedSlicePlace) } machine)
+               Nothing => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "a resolved place of a slice type is reached through a slice reference or a range index, which give it an extent"}
+    -- A range selects a slice of the place resolved before the range was evaluated.
+    ApplyRangeIndexToPlace indexingSpan rangeSpan indexedLength resolvedIndexedPlace =>
+      case producedValue of
+        MachineRange maybeStartValue rangeOperator maybeEndValue => do
+          selectedExtent <- sliceExtentOfRange indexingSpan rangeSpan indexedLength
+                              (map integerOfMachineValue maybeStartValue) rangeOperator (map integerOfMachineValue maybeEndValue)
+          Right ({ nextAction := DeliverPlace (slicePlaceOfIndexedPlace selectedExtent resolvedIndexedPlace) } machine)
+        _ => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "a value of a range type is a MachineRange"}
     -- The value is evaluated, so the target's place is evaluated next, and the
     -- value is assigned to it.
     EvaluateAssignmentTarget statementSpan assignmentOperator (MkAstNode targetInfo _ targetNode) placeType valueType =>
@@ -955,9 +1239,13 @@ resumeContinuationWithValue typeTables continuation producedValue machine =
            AssignTargetIndex indexedObject index => Right (startArrayElementPlace typeTables targetInfo.span indexedObject index machineAwaitingTargetPlace)
            AssignTargetTupleIndex tupleObject tupleIndexRawText => Right (startTupleElementPlace typeTables tupleObject tupleIndexRawText machineAwaitingTargetPlace)
            AssignTargetField _ _ => notImplemented __FILE__ {function = "resumeContinuationWithValue"} {feature = "assignment to struct fields in constant evaluation"}
-           AssignTargetDereference _ => notImplemented __FILE__ {function = "resumeContinuationWithValue"} {feature = "assignment through references in constant evaluation"}
+           AssignTargetDereference targetReference =>
+             Right ({ nextAction := EvaluatePlace targetReference, continuationStack $= (DereferencePlace 1 ::) } machineAwaitingTargetPlace)
+    BorrowPlace _ _ => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "a continuation that awaits a place never takes a value"}
     ProjectTupleElementOfPlace _ => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "a continuation that awaits a place never takes a value"}
-    EvaluateIndexOfPlace _ _ _ => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "a continuation that awaits a place never takes a value"}
+    DereferencePlace _ => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "a continuation that awaits a place never takes a value"}
+    EvaluateElementIndexOfPlace _ _ _ => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "a continuation that awaits a place never takes a value"}
+    EvaluateRangeIndexOfPlace _ _ _ => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "a continuation that awaits a place never takes a value"}
     ReadPlace => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "a continuation that awaits a place never takes a value"}
     AssignToPlace _ _ _ _ _ => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "a continuation that awaits a place never takes a value"}
     ChooseIfBranch ifThenBlock elseBranch =>
@@ -998,14 +1286,30 @@ resumeContinuationWithJump typeTables continuation jump machine =
 
 ||| Carries out a continuation, already popped from the machine's stack, with the
 ||| place its expression named: the place of an element of it, the index of an
-||| array element, the value read from it, or an assignment to it.
+||| array element or a slice, the value read from it, a reference to it, or an
+||| assignment to it.
 resumeContinuationWithPlace : Continuation -> MachinePlace -> ConstEvaluationMachine -> Either TypeError ConstEvaluationMachine
 resumeContinuationWithPlace continuation place machine =
   case continuation of
-    ProjectTupleElementOfPlace elementIndex =>
-      Right ({ nextAction := DeliverPlace ({ placeProjections $= (++ [TupleElementProjection elementIndex]) } place) } machine)
-    EvaluateIndexOfPlace indexingSpan arrayLength index =>
-      Right ({ nextAction := EvaluateExpression index, continuationStack $= (ProjectArrayElementOfPlace indexingSpan arrayLength place ::) } machine)
+    ProjectTupleElementOfPlace elementIndex => Right ({ nextAction := DeliverPlace (tupleElementPlace elementIndex place) } machine)
+    -- Each reference is read only when the place is used.
+    DereferencePlace referenceCount =>
+      Right ({ nextAction := DeliverPlace ({ placePendingSteps $= (++ replicate referenceCount PendingDereference) } place) } machine)
+    EvaluateElementIndexOfPlace indexingSpan arrayLengthOfIndexedType index =>
+      Right ({ nextAction := EvaluateExpression index
+             , continuationStack $= (ApplyElementIndexToPlace indexingSpan arrayLengthOfIndexedType place ::)
+             } machine)
+    -- A slice's extent gives its length, and an array's type gives its own.
+    EvaluateRangeIndexOfPlace indexingSpan arrayLengthOfIndexedType range => do
+      resolvedIndexedPlace <- resolvePendingSteps place machine
+      let indexedLength = case (resolvedIndexedPlace.placeSliceExtent, arrayLengthOfIndexedType) of
+                            (Just sliceExtent, _) => sliceExtent.sliceLength
+                            (Nothing, Just arrayLength) => arrayLength
+                            (Nothing, Nothing) => unreachable __FILE__ {function = "resumeContinuationWithPlace"} {reason = "a resolved place of a slice type is reached through a slice reference or a range index, which give it an extent"}
+      Right ({ nextAction := EvaluateExpression range
+             , continuationStack $= (ApplyRangeIndexToPlace indexingSpan range.astInfo.span indexedLength resolvedIndexedPlace ::)
+             } machine)
+    BorrowPlace borrowKind borrowSpan => borrowPlace borrowKind borrowSpan place machine
     ReadPlace => do
       placeValue <- readPlace place machine
       Right ({ nextAction := DeliverControlResult (NormalResult placeValue) } machine)
@@ -1124,6 +1428,8 @@ constValueOfMachineValue evaluatedExpressionSpan machineValue = do
     MachinePublishedAggregate publishedValue => do
       chargeStepsForPublishedElements evaluatedExpressionSpan publishedValue
       pure publishedValue
+    MachineRange _ _ _ => unreachable __FILE__ {function = "constValueOfMachineValue"} {reason = "no type syntax names a range, so no constant's value holds one"}
+    MachineReference _ => notImplemented __FILE__ {function = "constValueOfMachineValue"} {feature = "publishing references in constant evaluation"}
 
 ||| Evaluates a checked expression that ConstRules found const-eligible, with
 ||| fresh local storage and one step budget, following the types and coercions

@@ -11,6 +11,7 @@ import Compiler.Frontend.ASTData
 import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.Syntax.Literal
+import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.TypeChecker.ArrayValue
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Phases.ConstEval
@@ -497,6 +498,139 @@ constFunctionTests = Test.do
     constantValuesOutcome "const fn divide(n: i32) -> i32 {\n10 / n } const A: i32 = divide(0);"
       `shouldBe` Left (show (DivisionByZeroInConstant (spanAt 2 1)))
 
+-- A reference reaches the place it borrows, not a copy of its value.
+referenceTests : List TestResult
+referenceTests = Test.do
+  test "a write through a mutable reference, or through a reference to it, changes the borrowed local" $
+    constantValuesOutcome "const A: i32 = { let mut x = 5; let r = &mut x; *r += 2; *r = *r * 3; x }; const B: i32 = { let mut x = 1; let r = &mut x; let rr = &mut r; **rr = 4; x };"
+      `shouldBe` Right (expectedConstantValues [("A", ConstInteger 21), ("B", ConstInteger 4)])
+
+  test "a reference to an element or a field reaches that part of the local" $
+    constantValuesOutcome "const N: i32 = { let mut t = (1, [2, 3]); let r = &mut t.1[0]; *r += 10; t.1[0] };"
+      `shouldBe` Right (expectedConstantValues [("N", ConstInteger 12)])
+
+  -- The callee's frame does not bind the caller's local, so the reference must
+  -- carry the local's storage.
+  test "a callee writes its caller's local through a mutable reference parameter" $
+    constantValuesOutcome "const fn bump(xs: &mut [u32; 1]) { xs[0] += 1; } const N: u32 = { let mut a = [1]; bump(&mut a); bump(&mut a); a[0] };"
+      `shouldBe` Right (expectedConstantValues [("N", ConstInteger 3)])
+
+  test "indexing and tuple indexing read through any number of references, and write through a mutable one" $
+    constantValuesOutcome "const A: i32 = { let a = [1, 2, 3]; let r = &a; let rr = &r; rr[2] }; const B: i32 = { let t = (1, 2); let r = &t; let rr = &r; rr.1 }; const C: u32 = { let a = [2u32, 3, 4]; let t = (&a, 1usize); t.0[t.1] }; const D: i32 = { let mut a = [1, 2]; let r = &mut a; r[0] = 10; let mut t = (1, 2); let q = &mut t; q.1 = 9; a[0] + t.1 };"
+      `shouldBe` Right (expectedConstantValues [("A", ConstInteger 3), ("B", ConstInteger 2), ("C", ConstInteger 3), ("D", ConstInteger 19)])
+
+  -- E and F compare referents whose order and equality differ from those of
+  -- their storage locations.
+  test "operators read through a shared reference, and comparisons through two references" $
+    constantValuesOutcome "const A: i32 = { let x = 5; let r = &x; r + 1 }; const B: i32 = { let x = 1; let y = &x; -y }; const C: bool = { let x = true; let r = &x; !r }; const D: i32 = { let mut x = 1; let y = 2; let r = &y; x += r; x }; const E: bool = { let x = 6; let y = 5; let a = &x; let b = &y; a > b }; const F: bool = { let mut x = 1; let mut y = 1; let a = &mut x; let b = &mut y; a == b };"
+      `shouldBe` Right (expectedConstantValues [("A", ConstInteger 6), ("B", ConstInteger (-1)), ("C", ConstBool False), ("D", ConstInteger 3), ("E", ConstBool True), ("F", ConstBool True)])
+
+  test "a borrowed temporary keeps its storage, so writes through it persist and a callee can return a reference to a literal" $
+    constantValuesOutcome "const A: i32 = { let r = &mut [5]; r[0] = 6; r[0] }; const fn five() -> &u32 { &5 } const B: u32 = *five();"
+      `shouldBe` Right (expectedConstantValues [("A", ConstInteger 6), ("B", ConstInteger 5)])
+
+  test "a reference to a constant or to its element reads the constant's value" $
+    constantValuesOutcome "const A: [u32; 3] = [4, 5, 6]; const fn second(xs: &[u32]) -> u32 { xs[1] } const B: u32 = second(&A); const C: u32 = { let r = &A[2]; *r };"
+      `shouldBe` Right (expectedConstantValues [("A", ConstArray (arrayValueOfElements [ConstInteger 4, ConstInteger 5, ConstInteger 6])), ("B", ConstInteger 5), ("C", ConstInteger 6)])
+
+  test "reading through a returned reference to a callee's local is EscapingReference at the borrow" $
+    constantValuesOutcome "const fn r() -> &u32 { let x = 5; &x } const N: u32 = *r();"
+      `shouldBe` Left (show (EscapingReference (spanAt 1 35)))
+
+  test "writing through a reference to a finished block's local is EscapingReference at the borrow" $
+    constantValuesOutcome "const N: i32 = { let s = { let mut y = 2; &mut y }; *s = 3; 0 };"
+      `shouldBe` Left (show (EscapingReference (spanAt 1 43)))
+
+  -- rustc rejects both constants (E0597), as it rejects every use of such a
+  -- reference: that is pass C's check, since the machine reads and writes
+  -- none of the released storage here.
+  test "a borrow through a reference to a finished block's local is accepted, as an implicit reborrow is" $
+    constantValuesOutcome "const fn ignore(x: &mut i32) {} const A: i32 = { let s = { let mut y = 2; &mut y }; ignore(&mut *s); let t = &*s; 0 }; const B: i32 = { let s = { let mut y = 2; &mut y }; ignore(s); let t: &mut i32 = s; 0 };"
+      `shouldBe` Right (expectedConstantValues [("A", ConstInteger 0), ("B", ConstInteger 0)])
+
+  test "reading through a borrow made through a reference to a finished block's local is EscapingReference at the first borrow" $
+    constantValuesOutcome "const N: i32 = { let s = { let y = 2; &y }; let t = &*s; *t };"
+      `shouldBe` Left (show (EscapingReference (spanAt 1 39)))
+
+  test "borrowing a local that holds no value is UninitializedPlace at its name" $
+    constantValuesOutcome "const N: i32 = { let x: i32; let r = &x; 0 };"
+      `shouldBe` Left (show (UninitializedPlace "x" (spanAt 1 39)))
+
+-- A slice covers part of an array; a range's value, not its syntax, selects it.
+sliceAndRangeTests : List TestResult
+sliceAndRangeTests = Test.do
+  test "a slice of a slice starts at the outer slice's start, and an unborrowed slice can be indexed" $
+    constantValuesOutcome "const A: i32 = { let a = [10, 20, 30, 40, 50]; let s: &[i32] = &a[1..4]; let t = &s[1..3]; t[1] }; const B: i32 = { let a = [10, 20, 30, 40]; a[1..3][1] };"
+      `shouldBe` Right (expectedConstantValues [("A", ConstInteger 40), ("B", ConstInteger 30)])
+
+  test "a write through a mutable slice reaches the array" $
+    constantValuesOutcome "const N: i32 = { let mut a = [1, 2, 3, 4]; let s = &mut a[1..]; s[0] = 7; a[1] };"
+      `shouldBe` Right (expectedConstantValues [("N", ConstInteger 7)])
+
+  test "an inclusive end, a missing start and a missing end select as in Rust" $
+    constantValuesOutcome "const A: i32 = { let a = [10, 20, 30, 40]; let j = 2usize; let s = &a[..=j]; s[2] }; const B: i32 = { let a = [10, 20, 30, 40]; let i = 1usize; let s = &a[i..]; s[2] }; const C: i32 = { let a = [10, 20, 30, 40]; let s = &a[..]; s[3] }; const D: i32 = { let a = [10, 20, 30]; let i = 2usize; let j = 1usize; let s = &a[i..=j]; 0 };"
+      `shouldBe` Right (expectedConstantValues [("A", ConstInteger 30), ("B", ConstInteger 40), ("C", ConstInteger 40), ("D", ConstInteger 0)])
+
+  test "a range stored in a local slices, and a range evaluates its start before its end" $
+    constantValuesOutcome "const A: usize = { let a = [1usize, 4, 8, 16]; let range = 1usize..3usize; let s = &a[range]; s[0] + s[1] }; const B: usize = { let a = [1usize, 2, 3, 4, 5]; let mut k = 1usize; let s = &a[{ k += 1; k }..{ k *= 2; k }]; s[0] * 10 + s[1] };"
+      `shouldBe` Right (expectedConstantValues [("A", ConstInteger 12), ("B", ConstInteger 34)])
+
+  test "an element index past a slice's end is IndexOutOfBounds for the slice's length" $
+    constantValuesOutcome "const N: i32 = { let a = [1, 2, 3, 4, 5]; let s = &a[1..3]; s[2] };"
+      `shouldBe` Left (show (IndexOutOfBounds 2 2 (spanAt 1 61)))
+
+  -- As in Rust and in pass B's check of literal endpoints, a backwards range is
+  -- reported before an end past the length.
+  test "a range that runs backwards at run time is BackwardsRange at the range" $
+    constantValuesOutcome "const N: i32 = { let a = [1, 2, 3]; let i = 5usize; let j = 4usize; let s = &a[i..j]; 0 };"
+      `shouldBe` Left (show (BackwardsRange 5 RangeExclusive 4 (spanAt 1 80)))
+
+  test "a range end past the length is IndexOutOfBounds at the indexing" $
+    constantValuesOutcome "const N: i32 = { let a = [1, 2, 3]; let j = 4usize; let s = &a[..j]; 0 };"
+      `shouldBe` Left (show (IndexOutOfBounds 4 3 (spanAt 1 62)))
+
+  test "a range start past the length is IndexOutOfBounds at the indexing" $
+    constantValuesOutcome "const N: i32 = { let a = [1, 2, 3]; let i = 4usize; let s = &a[i..]; 0 };"
+      `shouldBe` Left (show (IndexOutOfBounds 4 3 (spanAt 1 62)))
+
+  test "a mutable array reference passed as a shared slice reference reaches the array's elements" $
+    constantValuesOutcome "const N: i32 = { let mut a = [1, 2]; let r: &mut [i32; 2] = &mut a; let s: &[i32] = r; s[1] };"
+      `shouldBe` Right (expectedConstantValues [("N", ConstInteger 2)])
+
+-- As in Rust, an element index reads the references on its object's path when
+-- the element is used, after the index is evaluated, while a range index
+-- borrows its object before the range is evaluated. Each index below changes a
+-- reference on its object's path; each expected value is the one rustc's
+-- program gives.
+referenceReadOrderTests : List TestResult
+referenceReadOrderTests = Test.do
+  test "an element index is evaluated before the reference to its array or slice is read" $
+    constantValuesOutcome "const A: i32 = { let a = [1]; let b = [2]; let mut r = &a; r[{ r = &b; 0 }] }; const B: i32 = { let a = [1]; let b = [2]; let mut r = &a; (*r)[{ r = &b; 0 }] }; const C: i32 = { let a = [1]; let b = [2]; let mut r: &[i32] = &a; r[{ r = &b; 0 }] };"
+      `shouldBe` Right (expectedConstantValues [("A", ConstInteger 2), ("B", ConstInteger 2), ("C", ConstInteger 2)])
+
+  test "an element index is evaluated before a reference further up its object's path is read" $
+    constantValuesOutcome "const F: i32 = { let t1 = ([1],); let t2 = ([2],); let mut r = &t1; r.0[{ r = &t2; 0 }] }; const G: i32 = { let a = [1]; let b = [2]; let mut r = &a; let rr = &mut r; rr[{ *rr = &b; 0 }] }; const J: i32 = { let a = [[1]]; let b = [[2]]; let mut r = &a; r[0][{ r = &b; 0 }] };"
+      `shouldBe` Right (expectedConstantValues [("F", ConstInteger 2), ("G", ConstInteger 2), ("J", ConstInteger 2)])
+
+  test "a write, a compound assignment and a borrow of an indexed element reach the array the reference holds after the index" $
+    constantValuesOutcome "const D: i32 = { let mut a = [1]; let mut b = [2]; let mut r = &mut a; r[{ r = &mut b; 0 }] = 3; a[0] * 10 + b[0] }; const I: i32 = { let mut a = [1]; let mut b = [2]; let mut r = &mut a; r[{ r = &mut b; 0 }] += 10; a[0] * 100 + b[0] }; const H: i32 = { let a = [1]; let b = [2]; let mut r = &a; let e = &r[{ r = &b; 0 }]; *e };"
+      `shouldBe` Right (expectedConstantValues [("D", ConstInteger 13), ("I", ConstInteger 112), ("H", ConstInteger 2)])
+
+  test "a slice's length is read after the element index is evaluated" $
+    constantValuesOutcome "const E: i32 = { let a = [1]; let b = [5, 6, 7]; let mut r: &[i32] = &a; r[{ r = &b; 2 }] };"
+      `shouldBe` Right (expectedConstantValues [("E", ConstInteger 7)])
+
+  test "a range index borrows its array or slice before the range is evaluated" $
+    constantValuesOutcome "const M: i32 = { let a = [1, 2]; let b = [5, 6]; let mut r = &a; let s = &r[{ r = &b; 0..1 }]; s[0] }; const N: i32 = { let a = [1, 2]; let b = [5, 6]; let mut r: &[i32] = &a; let s = &r[{ r = &b; 0..1 }]; s[0] };"
+      `shouldBe` Right (expectedConstantValues [("M", ConstInteger 1), ("N", ConstInteger 1)])
+
+  -- rustc rejects this program (E0510). The inner index has already checked
+  -- its element of a, so the outer index reads that element's slice, and is
+  -- checked against its length rather than against the slice that b holds.
+  test "an index that changes a reference whose slice element an outer index has checked is checked against that element" $
+    constantValuesOutcome "const L: i32 = { let a: [&[i32]; 1] = [&[1]]; let b: [&[i32]; 1] = [&[5, 6, 7]]; let mut r: &[&[i32]] = &a; r[0][{ r = &b; 2 }] };"
+      `shouldBe` Left (show (IndexOutOfBounds 2 1 (spanAt 1 109)))
+
 --------------------------------------------------------------------------------
 -- The step budget
 --------------------------------------------------------------------------------
@@ -620,5 +754,8 @@ runConstEvalMachineTests =
     , aggregateTests
     , constantDependencyTests
     , constFunctionTests
+    , referenceTests
+    , sliceAndRangeTests
+    , referenceReadOrderTests
     , stepBudgetTests
     ]
