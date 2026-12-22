@@ -78,6 +78,19 @@ symbolOfName nameText debugDump =
   let namedHeaders = filter (isInfixOf (" Name " ++ nameText ++ " sym=")) (debugNodeHeaders debugDump)
   in fromMaybe "" (head' (filter (isPrefixOf "sym=") (concatMap words namedHeaders)))
 
+||| The names of a dump that show a value, each with its `value=<value>`.
+shownConstantValues : String -> List (String, String)
+shownConstantValues debugDump = mapMaybe shownConstantValue (debugNodeHeaders debugDump)
+  where
+    shownConstantValue : String -> Maybe (String, String)
+    shownConstantValue header =
+      case words header of
+        _ :: "Name" :: nameText :: _ :: headingRest@(firstWord :: _) =>
+          if isPrefixOf "value=" firstWord
+            then Just (nameText, unwords (takeWhile (not . isPrefixOf "@") headingRest))
+            else Nothing
+        _ => Nothing
+
 ||| Whether a snippet, with its two backticks, fits the preview limit.
 snippetWithinLimit : String -> Bool
 snippetWithinLimit header = length (snippetOf header) <= snippetLimit + 2
@@ -480,6 +493,46 @@ runASTDebugPrinterTests = runTests $ Test.do
                         filter (isInfixOf "passing=") (debugNodeHeaders debugDump)))
       (typedAstDebugDump "fn g() {} fn f() { g(); }")
       `shouldBe` Right ([], [])
+
+  test "the typed dump shows a constant's value on the name that declares it, and not where it is used" $
+    map (\debugDump => (missingLines ["Name N " ++ symbolOfName "N" debugDump ++ " value=4 @1:7-8", "Name M " ++ symbolOfName "M" debugDump ++ " value=8 @1:31-32"] debugDump,
+                        length (filter (isInfixOf "value=") (debugNodeHeaders debugDump))))
+      (typedAstDebugDump "const N: usize = 2 + 2; const M: usize = N * 2; fn f(a: [i32; N]) -> usize { N + M }")
+      `shouldBe` Right ([], 2)
+
+  test "the typed dump shows the value of a constant that uses one declared after it" $
+    map shownConstantValues (typedAstDebugDump "const M: usize = N * 2; const N: usize = 3;")
+      `shouldBe` Right [("M", "value=6"), ("N", "value=3")]
+
+  test "the typed dump writes numbers, booleans and unit as in Leaf" $
+    map shownConstantValues (typedAstDebugDump "const I: i32 = 2 - 7; const F: f64 = 1.0 / 4.0; const T: bool = 1 < 2; const B: bool = 2 < 1; const U: () = ();")
+      `shouldBe` Right [("I", "value=-5"), ("F", "value=0.25"), ("T", "value=true"), ("B", "value=false"), ("U", "value=()")]
+
+  test "the typed dump writes subnormal floats without a precision suffix" $
+    map shownConstantValues (typedAstDebugDump "const A: f64 = 5e-324; const B: f64 = -1e-310;")
+      `shouldBe` Right [("A", "value=5e-324"), ("B", "value=-1e-310")]
+
+  test "the typed dump writes NaN and the infinities as NaN, inf and -inf" $
+    map shownConstantValues (typedAstDebugDump "const N: f64 = 0.0 / 0.0; const P: f64 = 1.0 / 0.0; const M: f64 = -1.0 / 0.0;")
+      `shouldBe` Right [("N", "value=NaN"), ("P", "value=inf"), ("M", "value=-inf")]
+
+  test "the typed dump writes tuples, arrays and references as in Leaf" $
+    map shownConstantValues (typedAstDebugDump "const T: (i32, bool, ()) = (1, true, ()); const O: (i32,) = (1,); const A: [(i32, i32); 3] = [(1, 2); 3]; const E: [i32; 0] = []; const R: &[i32] = &[4, 5, 6][1..];")
+      `shouldBe` Right [("T", "value=(1, true, ())"), ("O", "value=(1,)"), ("A", "value=[(1, 2), (1, 2), (1, 2)]"), ("E", "value=[]"), ("R", "value=&[5, 6]")]
+
+  test "the typed dump writes an angle as its exact multiple of pi" $
+    map shownConstantValues (typedAstDebugDump "const Z: angle64 = 0.0; const A: angle64 = -1.0;")
+      `shouldBe` Right [("Z", "value=0*pi/1"), ("A", "value=-1467945251641000613*pi/4611686018427387904")]
+
+  test "the typed dump writes a function by its symbol" $
+    map (\debugDump => missingLines ["Name F " ++ symbolOfName "F" debugDump ++ " value=fn " ++ symbolOfName "inc" debugDump ++ " @1:49-50"] debugDump)
+      (typedAstDebugDump "classical fn inc(x: u32) -> u32 { x + 1 } const F: classical fn(x: u32) -> u32 = inc;")
+      `shouldBe` Right []
+
+  test "the typed dump limits the value of a long constant" $
+    map (map (\(constantName, valueText) => (constantName, isPrefixOf "value=[[7, 7, 7, 7, " valueText, length valueText)) . shownConstantValues)
+      (typedAstDebugDump "const A: [[i32; 18446744073709551615]; 18446744073709551615] = [[7; 18446744073709551615]; 18446744073709551615];")
+      `shouldBe` Right [("A", True, length "value=" + snippetLimit)]
 
   test "only the typed dump shows call resolutions" $
     map (filter (isInfixOf "callee=") . debugNodeHeaders) (debugAstOf "fn g() {} fn f() { g(); }")

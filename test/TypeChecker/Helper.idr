@@ -69,8 +69,8 @@ lexParseDesugarResolveAndTypeCheck : String -> String -> Either TypeError TypedS
 lexParseDesugarResolveAndTypeCheck = checkResolvedFixture (map (.ast) . typeCheck)
 
 ||| The debug dump of the typed AST of the complete type-checking pipeline, with
-||| the call resolutions the type checker recorded, or the error reported
-||| instead, shown.
+||| the call resolutions and constant values the type checker recorded, or the
+||| error reported instead, shown.
 export
 typedAstDebugDump : String -> Either String String
 typedAstDebugDump inputProgram =

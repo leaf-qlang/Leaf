@@ -8,6 +8,7 @@ import Text.ILex
 import Text.ILex.RExp.Unicode as Unicode
 import Text.ILex.State.Regular
 
+import Compiler.Helper
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.Source
@@ -24,14 +25,17 @@ import Compiler.Frontend.Syntax.Pattern
 import Compiler.Frontend.Syntax.Type
 import Compiler.Frontend.Tooling.SourceText
 import Compiler.Frontend.Tooling.ASTPrettyPrinter
+import Compiler.Frontend.TypeChecker.ArrayValue
 import Compiler.Frontend.TypeChecker.Data
+
+%hide Prelude.Ops.infixl.(<+>)
 
 --------------------------------------------------------------------------------
 -- Structural AST dump: one line per located node, children indented below.
 --
 --   phase=<phase> file=<file>
 --   <node> [> <node>...] @<span> [`snippet`]
---   where <node> = #<surfaceId>[.<desugarId>] <Label> [payload...] [sym=<id>] [callee=<callee> [passing=[...]]] [[provenance]]
+--   where <node> = #<surfaceId>[.<desugarId>] <Label> [payload...] [sym=<id>] [value=<value>] [callee=<callee> [passing=[...]]] [[provenance]]
 --
 -- * A node whose only child covers the same span shares its line: in
 --   `#12 ExprName > #13 Name H @10:5-6`, Name is the only child of ExprName
@@ -48,6 +52,12 @@ import Compiler.Frontend.TypeChecker.Data
 --   type checker's tables: on a call node, the callee the call resolved to,
 --   `callee=<Callee>`, and how each argument is passed, in order,
 --   `passing=[<ArgumentPassing>, ...]`, left out for a call without arguments.
+-- * Shows the value of each constant, which it reads from the same tables, on
+--   the name that declares the constant, `value=<value>`, and not where the
+--   constant is used. A value is written as in Leaf, except that an angle is
+--   its exact multiple of pi, `-1*pi/2`, a function is `fn sym=<id>`, and the
+--   floats without a literal are `NaN`, `inf` and `-inf`. A long value is
+--   limited like a snippet.
 -- * Labels are constructor names. Located tokens (operators, qualifiers,
 --   effects, ...) are labelled by their type, with their Leaf spelling as
 --   payload. Names, member names and paths are labelled `Name`, `MemberName`
@@ -77,6 +87,7 @@ astDebugLegend = unlines
   , "  #<id>                node ID; a .<n> suffix marks a node made by desugaring"
   , "  <Label> <payload>    node kind (AST constructor or token type) and the data it holds directly"
   , "  sym=<id>             the symbol a name resolves to"
+  , "  value=<value>        the evaluated value of a constant, on the name that declares it"
   , "  callee=<callee>      what a call resolved to: FunctionCall, MethodCall, ValueCall or BuiltinCall"
   , "  passing=[...]        how each call argument is passed: ByValue (copied or moved) or Threaded (updated in place)"
   , "  [<provenance>]       why the compiler generated the node; [same]: as the node before it"
@@ -323,8 +334,7 @@ mutual
 -- Call resolutions
 --------------------------------------------------------------------------------
 -- The type checker records how each call was resolved in its tables, keyed by
--- the call's NodeId, not in the typed AST. The typed dump appends them to the
--- headings of the finished tree.
+-- the call's NodeId, not in the typed AST.
 --------------------------------------------------------------------------------
 
 builtinFormText : BuiltinForm -> String
@@ -356,10 +366,85 @@ callResolutionText typeTables nodeId =
     Just (MkCallResolution callee argumentPassing) =>
       "callee=" ++ calleeText callee ++ " passing=[" ++ joinBy ", " (map argumentPassingText argumentPassing) ++ "]"
 
-appendCallResolutionsToHeadings : TypeTables -> DebugTree -> DebugTree
-appendCallResolutionsToHeadings typeTables tree =
-  { heading := unwords (tree.heading :: filter (/= "") [callResolutionText typeTables tree.nodeId])
-  , children := map (appendCallResolutionsToHeadings typeTables) tree.children
+--------------------------------------------------------------------------------
+-- Constant values
+--------------------------------------------------------------------------------
+-- The type checker records the value of each constant in its tables, keyed by
+-- the constant's symbol. The name that declares the constant is the occurrence
+-- of the symbol's declaration reference.
+--------------------------------------------------------------------------------
+
+-- The value of each constant, by the NodeId of the name that declares it.
+constantValuesByDeclaringName : TypeTables -> SortedMap NodeId ConstValue
+constantValuesByDeclaringName typeTables =
+  fromList (map (\(constantSymbolId, constantValue) => (declaringNameNodeId constantSymbolId, constantValue)) (SortedMap.toList typeTables.constValues))
+  where
+    isDeclaration : SymbolReference -> Bool
+    isDeclaration symbolReference =
+      case symbolReference.role of
+        DeclarationReference => True
+        _ => False
+
+    declaringNameNodeId : SymbolId -> NodeId
+    declaringNameNodeId constantSymbolId =
+      case find isDeclaration (maybe [] (<>> []) (lookup constantSymbolId typeTables.references)) of
+        Just declarationReference => declarationReference.occurrence.nodeId
+        Nothing => unreachable __FILE__ {function = "constantValuesByDeclaringName"} {reason = "the resolver records a declaration reference for every constant"}
+
+floatValueText : Double -> String
+floatValueText floatValue =
+  if floatValue /= floatValue then "NaN"
+    else if floatValue == 1.0 / 0.0 then "inf"
+    else if floatValue == -1.0 / 0.0 then "-inf"
+    -- Chez appends a precision suffix to subnormals, e.g. 5e-324|1.
+    -- In Leaf the vertical bar would start a bitwise OR.
+    else pack (takeWhile (/= '|') (unpack (show floatValue)))
+
+-- An array can have up to 2^64 - 1 elements, and nested arrays far more. Every
+-- document below is therefore built only as far as the preview reads it.
+mutual
+  constantValueDoc : ConstValue -> SourceText
+  constantValueDoc constantValue =
+    case constantValue of
+      ConstInteger integerValue                       => text (show integerValue)
+      ConstFloat floatValue                           => text (floatValueText floatValue)
+      ConstBool booleanValue                          => text (if booleanValue then "true" else "false")
+      ConstUnit                                       => "()"
+      ConstTuple (onlyElement ::: [])                 => "(" <+> constantValueDoc onlyElement <+> ",)"
+      ConstTuple (firstElement ::: remainingElements) => "(" <+> constantValueDoc firstElement <+> laterTupleElementsDoc remainingElements <+> ")"
+      ConstArray elements                             => "[" <+> arrayElementsDocFrom 0 elements <+> "]"
+      ConstAngle numerator denominator                => text (show numerator ++ "*pi/" ++ show denominator)
+      ConstReference referent                         => "&" <+> constantValueDoc referent
+      ConstFunction functionSymbolId                  => text ("fn sym=" ++ show functionSymbolId.id)
+
+  laterTupleElementsDoc : List ConstValue -> SourceText
+  laterTupleElementsDoc [] = ""
+  laterTupleElementsDoc (element :: remainingElements) = ", " <+> constantValueDoc element <+> laterTupleElementsDoc remainingElements
+
+  -- The elements from an index on.
+  arrayElementsDocFrom : (elementIndex : Nat) -> ArrayValue ConstValue -> SourceText
+  arrayElementsDocFrom elementIndex elements =
+    case arrayValueElementAt elementIndex elements of
+      Nothing => ""
+      Just element => (if elementIndex == 0 then "" else ", ") <+> constantValueDoc element <+> arrayElementsDocFrom (S elementIndex) elements
+
+-- `value=<value>` for a name that declares a constant, or "" for any other node.
+constantValueText : SortedMap NodeId ConstValue -> NodeId -> String
+constantValueText constantValues nodeId =
+  case lookup nodeId constantValues of
+    Nothing => ""
+    Just constantValue => "value=" ++ renderSourcePreview escapePayloadChar snippetLimit (constantValueDoc constantValue)
+
+--------------------------------------------------------------------------------
+-- Type checker results in headings
+--------------------------------------------------------------------------------
+
+-- The typed dump appends what the type checker recorded in its tables to the
+-- headings of the finished tree.
+appendTypeCheckerResultsToHeadings : TypeTables -> (constantValues : SortedMap NodeId ConstValue) -> DebugTree -> DebugTree
+appendTypeCheckerResultsToHeadings typeTables constantValues tree =
+  { heading := unwords (tree.heading :: filter (/= "") [constantValueText constantValues tree.nodeId, callResolutionText typeTables tree.nodeId])
+  , children := map (appendTypeCheckerResultsToHeadings typeTables constantValues) tree.children
   } tree
 
 --------------------------------------------------------------------------------
@@ -761,12 +846,13 @@ showAstDebug astNode@(MkAstNode astInfo _ (MkSourceFileNode fileDocs sourceFileI
   renderSource (layoutForest astInfo.span.file 0
     (node "MkSourceFileNode" [] astNode [concatMap debugDoc fileDocs, concatMap debugItem sourceFileItems]))
 
-||| The `showAstDebug` dump of a type-checked AST, with the resolution the type
-||| checker recorded for each call; see the format at the top of this module.
+||| The `showAstDebug` dump of a type-checked AST, with what the type checker
+||| recorded: the resolution of each call and the value of each constant; see the
+||| format at the top of this module.
 export
 showTypedAstDebug : TypeTables -> TypedSourceFile -> String
 showTypedAstDebug typeTables astNode@(MkAstNode astInfo _ (MkSourceFileNode fileDocs sourceFileItems)) =
   "phase=" ++ phaseLabel {phase = TypedAstPhase} ++ " file=" ++ escapePayloadText astInfo.span.file ++ "\n" ++
   renderSource (layoutForest astInfo.span.file 0
-    (map (appendCallResolutionsToHeadings typeTables)
+    (map (appendTypeCheckerResultsToHeadings typeTables (constantValuesByDeclaringName typeTables))
       (node "MkSourceFileNode" [] astNode [concatMap debugDoc fileDocs, concatMap debugItem sourceFileItems])))
