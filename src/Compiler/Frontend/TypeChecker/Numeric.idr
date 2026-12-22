@@ -245,7 +245,9 @@ castFloatToInteger sourceType targetType floatValue sourceSpan =
 -- The number of bits of a positive integer, 0 for zero: 1 has one bit, 4 has three.
 -- It is the least p with value < 2^p. Doubling p from 1 brackets it, and halving
 -- the bracket finds it, so a value of n bits takes about 2 log2(n) comparisons
--- instead of n shifts of the whole value, whose total time grows with n^2.
+-- instead of n shifts of the whole value, whose total time grows with n^2. The
+-- doubling ends because 2^p outgrows every value, and the halving because each half
+-- of a bracket wider than 1 is narrower than the bracket. Idris cannot see either.
 integerBitLength : Integer -> Nat
 integerBitLength value =
   if value <= 0 then 0

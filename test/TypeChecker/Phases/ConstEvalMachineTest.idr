@@ -809,6 +809,15 @@ publishedReferenceTests = Test.do
                    , ("F", publishedArrayReference [6, 7])
                    ])
 
+  test "borrowed arrays and tuples of slices of different lengths are published and read" $
+    constantValuesOutcome "const S: &[&[i32]] = &[&[1, 2], &[3]]; const A: i32 = S[0][1] * 10 + S[1][0]; const T: &(&[i32], i32) = &(&[4, 5], 6); const B: i32 = T.0[1] * 10 + T.1;"
+      `shouldBe` Right (expectedConstantValues
+                   [ ("S", ConstReference (ConstArray (arrayValueOfElements [publishedArrayReference [1, 2], publishedArrayReference [3]])))
+                   , ("A", ConstInteger 23)
+                   , ("T", ConstReference (ConstTuple (publishedArrayReference [4, 5] ::: [ConstInteger 6])))
+                   , ("B", ConstInteger 56)
+                   ])
+
   test "a slice of an array of the largest usize length is published without visiting every index" $
     constantValuesOutcome "const S: &[u8] = &[7; 18446744073709551615][1..];"
       `shouldBe` Right (expectedConstantValues [("S", ConstReference (ConstArray (repeatedArrayValue 18446744073709551614 (ConstInteger 7))))])

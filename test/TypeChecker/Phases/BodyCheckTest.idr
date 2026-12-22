@@ -3347,6 +3347,49 @@ coercionBoundaryTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let a = [1, 2]; let s: &mut [i32] = &a; }"
       `shouldBe` rejectedWith (TypeMismatch (refMut (slice i32)) (ref (array i32 2)) (spanAt 1 46))
 
+  test "each element of a borrowed array coerces to the element type of the expected slice or array" $
+    signaturesAndBodiesOutcome "fn g(xs: &[&[i32]]) {} fn f() { let a: &[&[i32]] = &[&[1, 2], &[3]]; let b: &[&[i32]; 2] = &[&[1, 2], &[3]]; let c: &mut [&[i32]] = &mut [&[1, 2], &[3]]; let d: &[&[&[i32]]] = &[&[&[1, 2], &[3]], &[&[4]]]; g(&[&[1, 2], &[3]]); }"
+      `shouldBe` accepted
+
+  test "each component of a borrowed tuple coerces to its expected component type" $
+    signaturesAndBodiesOutcome "fn f() { let a: &(&[i32], i32) = &(&[1, 2], 3); let b: &[(&[i32], u8)] = &[(&[1, 2], 1), (&[3], 2)]; }"
+      `shouldBe` accepted
+
+  test "a borrowed repetition, block, if or loop passes on the expected referenced type" $
+    signaturesAndBodiesOutcome "fn f(c: bool, r: &[i32; 2]) { let a: &[&[i32]; 3] = &[&[1, 2]; 3]; let b: & &[i32] = &{ r }; let d: &[&[i32]; 2] = &if c { [&[1, 2], &[3]] } else { [&[1], &[]] }; let e: &[&[i32]; 2] = &loop { break [&[1, 2], &[3]]; }; }"
+      `shouldBe` accepted
+
+  test "a borrow of a borrow passes on the expected type, but the inner borrow does not coerce" $
+    ( signaturesAndBodiesOutcome "fn f() { let a: & &[&[i32]; 2] = & &[&[1, 2], &[3]]; let b: & &(&[i32], i32) = & &(&[1, 2], 3); }"
+    , signaturesAndBodiesOutcome "fn f() { let a: & &[i32] = & &[1, 2]; }"
+    ) `shouldBe` (accepted, rejectedWith (TypeMismatch (ref (ref (slice i32))) (ref (ref (array i32 2))) (spanAt 1 28)))
+
+  test "the elements of a borrowed local array do not coerce" $
+    signaturesAndBodiesOutcome "fn f() { let a = [&[1, 2], &[3, 4]]; let s: &[&[i32]] = &a; }"
+      `shouldBe` rejectedWith (TypeMismatch (ref (slice (ref (slice i32)))) (ref (array (ref (array i32 2)) 2)) (spanAt 1 57))
+
+  -- As in Rust, which passes no element type from a slice to a repetition.
+  test "the element of a borrowed repetition does not coerce to the element type of an expected slice" $
+    signaturesAndBodiesOutcome "fn f() { let s: &[&[i32]] = &[&[1, 2]; 3]; }"
+      `shouldBe` rejectedWith (TypeMismatch (ref (slice (ref (slice i32)))) (ref (array (ref (array i32 2)) 3)) (spanAt 1 29))
+
+  test "a borrowed array reports a wrong element at the element, and a wrong length at the borrow" $
+    ( signaturesAndBodiesOutcome "fn f() { let s: &[i32] = &[true]; }"
+    , signaturesAndBodiesOutcome "fn f() { let s: &[&[i32]; 3] = &[&[1, 2], &[3]]; }"
+    ) `shouldBe`
+      ( rejectedWith (TypeMismatch i32 bool (spanAt 1 28))
+      , rejectedWith (TypeMismatch (ref (array (ref (slice i32)) 3)) (ref (array (ref (slice i32)) 2)) (spanAt 1 32)) )
+
+  -- The expected type of a reference states no quantum usage for the qubits it borrows.
+  test "owned qubits can be borrowed as parts of a new tuple, array or block value" $
+    signaturesAndBodiesOutcome "fn f(p: qbit, q: qbit, r: qbit, s: qbit, t: qbit) { let a: &(qbit, qbit) = &(p, q); let b: &[qbit] = &[r, s]; let c: &qbit = &{ t }; }"
+      `shouldBe` accepted
+
+  -- Checking the elements in turn would fix the open element type to a's type.
+  test "the elements of a borrowed array assigned where the element type is open are joined" $
+    signaturesAndBodiesOutcome "classical fn a(x: u32) -> u32 { x } fn b(x: u32) -> u32 { x } fn f() { let mut s = &[][0..0]; s = &[a, b]; }"
+      `shouldBe` accepted
+
 
 -- Runtime prelude overloads (spec §6, §14, §65)
 mathPreludeTests : List TestResult

@@ -44,15 +44,15 @@ import Compiler.Frontend.Token
 -- storage is released is EscapingReference.
 -- The machine starts evaluating an expression or hands a control result to
 -- the innermost continuation on its stack. This holds what remains to be
--- done with that result, such as the
--- rest of a block. An index, a tuple index or an assignment's target is
--- evaluated as a place, a local or a temporary value and the elements reached
--- from it, so its value is read or written only once its indexes are
--- evaluated, as in Rust. The runner makes one transition per step, so no evaluation
--- is recursive, and one step budget bounds a whole top-level evaluation,
--- converting its value to the published ConstValue included. The
--- machine performs no inference: each operation follows the types pass B
--- recorded, and each expression's recorded coercions apply to its value.
+-- done with that result, such as the rest of a block. An index, a tuple index
+-- or an assignment's target is evaluated as a place, a local or a temporary
+-- value and the elements reached from it, so its value is read or written only
+-- once its indexes are evaluated, as in Rust. The runner makes one transition
+-- per step, so no evaluation is recursive, and one step budget bounds a whole
+-- top-level evaluation, converting its value to the published ConstValue
+-- included. The machine performs no inference: each operation follows the
+-- types pass B recorded, and each expression's recorded coercions apply to its
+-- value.
 --
 -- This is a CESK machine, a standard way to write an interpreter as a machine
 -- that takes small steps. It is named after its four parts: control,

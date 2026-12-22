@@ -113,8 +113,8 @@ constantControlFlowTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let a: [i32; 3] = [0; { let mut k = 0; loop { k += 1; if k == 3 { break; } } k }]; }"
       `shouldBe` accepted
 
--- Interpreter storage, frames and exported constants (spec §9 slices, §34
--- tuple projection, §46 const functions and §51 references).
+-- Interpreter storage, frames and exported constants (spec sections 9 slices,
+-- 34 tuple projection, 46 const functions and 51 references).
 constantStorageTests : List TestResult
 constantStorageTests = Test.do
   test "each const function call gets fresh parameter and local storage" $
@@ -330,7 +330,7 @@ constantCastTests = Test.do
       `shouldBe` accepted
 
 -- Observe each prelude result, not only that the call is const-eligible
--- (spec §3, §14).
+-- (spec sections 3 and 14).
 constantMathValueTests : List TestResult
 constantMathValueTests = Test.do
   test "integer abs computes negative, positive and zero magnitudes" $
@@ -362,7 +362,7 @@ constantMathValueTests = Test.do
       `shouldBe` accepted
 
   -- A and B are compared with 0.0 for the same reason as in constantCastTests.
-  test "turns reduces modulo two full turns into [-2π, 2π)" $
+  test "turns reduces modulo two full turns into [-2 pi, 2 pi)" $
     signaturesAndBodiesOutcome "const A: angle64 = turns(-1, 4); const B: angle64 = turns(5, 4); const N: u32 = if A < 0.0 && A > -1.58 && A < -1.57 && B < 0.0 && B > -4.72 && B < -4.71 { 1 } else { 0 }; fn f() { let a: [i32; N as usize] = [0; 1]; }"
       `shouldBe` accepted
 
@@ -370,29 +370,10 @@ constantMathValueTests = Test.do
     signaturesAndBodiesOutcome "const N: u32 = if min(-2i32, 1i32) == -2i32 && max(-1.5, 2.0) == 2.0 { min(3u32, 5u32) + max(3u32, 5u32) } else { 0 }; fn f() { let a: [i32; N as usize] = [0; 8]; }"
       `shouldBe` accepted
 
--- Static const eligibility
+-- Const eligibility of prelude functions, builtins and quantum operations.
+-- ConstRulesTest covers the other rules.
 constEligibilityTests : List TestResult
 constEligibilityTests = Test.do
-  test "a non-const function cannot be called in a constant" $
-    signaturesAndBodiesOutcome "fn g() -> u32 { 3 } const N: u32 = g();"
-      `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 36))
-
-  test "a non-const call in a branch that is not executed is still rejected" $
-    signaturesAndBodiesOutcome "fn g() -> i32 { 1 } const X: i32 = if false { g() } else { 1 };"
-      `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 47))
-
-  test "a non-const call behind short-circuiting is still rejected" $
-    signaturesAndBodiesOutcome "fn g() -> bool { true } const B: bool = false && g();"
-      `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 50))
-
-  test "a for loop is not allowed in a const fn that is never called" $
-    signaturesAndBodiesOutcome "const fn f() -> u32 { let mut s = 0; for i in 0..3 { s += i; } s }"
-      `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 38))
-
-  test "a call through a function value is not const" $
-    signaturesAndBodiesOutcome "const fn run(g: classical fn(x: u32) -> u32) -> u32 { g(2) }"
-      `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 55))
-
   -- Waits for step 11 (qalloc).
   -- test "a quantum operation is not allowed in a constant" $
   --   signaturesAndBodiesOutcome "const N: u32 = { let q = qalloc(); 1 };"
@@ -426,30 +407,14 @@ constEligibilityTests = Test.do
   -- test "len is const" $
   --   signaturesAndBodiesOutcome "const N: usize = len([1, 2, 3]); fn f() { let a: [i32; N] = [0; 3]; }" `shouldBe` accepted
 
-  test "Param is not const" $
-    signaturesAndBodiesOutcome "const P: param = Param(\"p\");"
-      `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 18))
-
   -- Waits for step 11 (rev).
   -- test "rev is excluded from constant evaluation even when its result is unused" $
   --   signaturesAndBodiesOutcome "const fn f() -> u32 { let r = rev(0..3); 1 }"
   --     `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 31))
 
-  test "a locally aliased const function is still an indirect const call" $
-    signaturesAndBodiesOutcome "const fn inc(x: u32) -> u32 { x + 1 } const N: u32 = { let f = inc; f(2) };"
-      `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 69))
-
-  test "a non-const user function shadowing abs does not inherit prelude constness" $
-    signaturesAndBodiesOutcome "fn abs(x: u32) -> u32 { x } const N: u32 = abs(3);"
-      `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 44))
-
   test "a const user function shadowing sin uses its own const eligibility" $
     signaturesAndBodiesOutcome "const fn sin(x: u32) -> u32 { x + 1 } const N: u32 = sin(2); fn f() { let a: [i32; N as usize] = [0; 3]; }"
       `shouldBe` accepted
-
-  test "a for loop is not allowed in a constant initializer" $
-    signaturesAndBodiesOutcome "const N: u32 = { let mut s = 0; for i in 0..3 { s += i; } s };"
-      `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 33))
 
 -- Evaluation limits and runtime errors
 constantLimitTests : List TestResult

@@ -217,14 +217,14 @@ typeCheckSignaturesAndBodies : ResolvedModule -> Either TypeError TypeTables
 typeCheckSignaturesAndBodies resolvedModule = do
   let resolvedCodeItems = getResolvedCodeItems resolvedModule.ast
   let seededTypeCheckerState = seedTypeCheckerState resolvedModule resolvedCodeItems
-  inferAndCheckTypes seededTypeCheckerState resolvedCodeItems                           -- A ⇄ B
+  inferAndCheckTypes seededTypeCheckerState resolvedCodeItems                           -- A and B
 
 ||| Passes A and B run in rounds until every signature and body is checked;
 ||| then the typed AST is built, and effects and ownership are checked once each.
 public export
 typeCheck : ResolvedModule -> Either TypeError TypedModule
 typeCheck resolvedModule = do 
-  typeTables <- typeCheckSignaturesAndBodies resolvedModule                              -- A ⇄ B
+  typeTables <- typeCheckSignaturesAndBodies resolvedModule                              -- A and B
   let typedAst = translateAst typeTables resolvedModule.ast                              -- T
   checkEffects typeTables typedAst                                                       -- E
   ownershipTables <- checkOwnership typeTables typedAst                                  -- C
