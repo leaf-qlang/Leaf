@@ -9,6 +9,7 @@ import Data.SortedSet
 
 import Control.Monad.State
 import Compiler.Frontend.Resolver.Data
+import Compiler.Frontend.TypeChecker.ConstRules
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Helper
 import Compiler.Frontend.TypeChecker.Numeric
@@ -44,116 +45,6 @@ import Compiler.Frontend.TypeChecker.Phases.BodyCheck.BindingRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Writeback
 
 %default total
-
-export
-evalConstExprNat : Expr ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) Nat
-evalConstExprNat (MkAstNode astInfo metadata expressionNode) =
-  case expressionNode of
-    ExprLiteral (MkAstNode literalAstInfo literalMetadata literalNode) =>
-      case literalNode of
-        LiteralIntegerRaw raw =>
-          case integerLiteralValue raw of
-            Nothing => unreachable __FILE__ {function = "evalConstExprNat"} {reason = "the lexer accepted a malformed integer literal: " ++ raw}
-            Just _ =>
-              case arrayLengthProblem raw of
-                Just (NonUsizeLengthSuffix suffixType) => liftTypeError (IncorrectArrayLengthType (LeafPrimitiveType suffixType) astInfo.span)
-                _ =>
-                  case inferIntegerLiteral (Just TypPrimUsize) raw astInfo.span of
-                    Left typeError => liftTypeError typeError
-                    Right (primitive, value) =>
-                      case checkArrayLength (LeafPrimitiveType primitive) value astInfo.span of
-                        Left typeError => liftTypeError typeError
-                        Right count => pure count
-        LiteralFloatRaw rawLiteralText =>
-          let floatLiteralType = fromMaybe TypPrimF64 (floatLiteralSuffixType rawLiteralText)
-          in liftTypeError (IncorrectArrayLengthType (LeafPrimitiveType floatLiteralType) astInfo.span)
-        LiteralStringRaw rawSpelling => liftTypeError (UnsupportedFeature "string literal" literalAstInfo.span)
-        LiteralByteRaw rawSpelling => notImplemented __FILE__ {function = "evalConstExprNat"} {feature = "byte literals"}
-        LiteralByteStringRaw rawSpelling => notImplemented __FILE__ {function = "evalConstExprNat"} {feature = "byte string literals"}
-        LiteralBasisStringRaw rawSpelling => liftTypeError (UnsupportedFeature "basis-string value" literalAstInfo.span)
-        LiteralBoolean value => liftTypeError (IncorrectArrayLengthType (LeafPrimitiveType TypPrimBool) astInfo.span)
-        LiteralUnit => liftTypeError (IncorrectArrayLengthType LeafUnitType astInfo.span)
-        LiteralQuantumState basisStateName => notImplemented __FILE__ {function = "evalConstExprNat"} {feature = "quantum state literals"}
-    ExprName name => notImplemented __FILE__ {function = "evalConstExprNat"} {feature = "names in constant expressions"}
-    ExprPath path => notImplemented __FILE__ {function = "evalConstExprNat"} {feature = "paths in constant expressions"}
-    -- A builtin callee is handled by the call, so this is a builtin in any other position.
-    ExprBuiltin builtin => reportBuiltinOutsideCalleePosition astInfo.span builtin
-    ExprSelf selfReceiver => notImplemented __FILE__ {function = "evalConstExprNat"} {feature = "self in constant expressions"}
-    ExprParenthesized inner => unreachable __FILE__ {function = "evalConstExprNat"} {reason = "parenthesized expressions should have been removed during the desugaring phase"}
-    ExprTuple elements => ?evalConstExprNatTupleHole
-    ExprArray elements => ?evalConstExprNatArrayHole
-    ExprRepeatedArray element count => ?evalConstExprNatRepeatedArrayHole
-    ExprStructLiteral path fields => notImplemented __FILE__ {function = "evalConstExprNat"} {feature = "struct literals in constant expressions"}
-    ExprCall callee arguments =>
-      case callee of
-        MkAstNode builtinInfo _ (ExprBuiltin builtin) => do
-          checkBuiltinCanBeCalledDirectly builtinInfo.span builtin
-          ?evalConstExprNatBuiltinCallHole
-        _ => ?evalConstExprNatCallHole
-    ExprMethodCall receiver name arguments => notImplemented __FILE__ {function = "evalConstExprNat"} {feature = "method calls in constant expressions"}
-    ExprField object name => notImplemented __FILE__ {function = "evalConstExprNat"} {feature = "field access in constant expressions"}
-    ExprTupleIndex tuple indexText => ?evalConstExprNatTupleIndexHole
-    ExprIndex object index => ?evalConstExprNatIndexHole
-    ExprUnary operator operand => ?evalConstExprNatUnaryHole
-    ExprBinary operator left right => ?evalConstExprNatBinaryHole
-    ExprRange start operator end => ?evalConstExprNatRangeHole
-    ExprCast operand target => ?evalConstExprNatCastHole
-    ExprBlock block => ?evalConstExprNatBlockHole
-    ExprIf ifNode => ?evalConstExprNatIfHole
-    ExprQIf ifNode => notImplemented __FILE__ {function = "evalConstExprNat"} {feature = "qif in constant expressions"}
-    ExprSIf ifNode => notImplemented __FILE__ {function = "evalConstExprNat"} {feature = "sif in constant expressions"}
-    ExprMatch matchNode => notImplemented __FILE__ {function = "evalConstExprNat"} {feature = "match in constant expressions"}
-    ExprQMatch matchNode => notImplemented __FILE__ {function = "evalConstExprNat"} {feature = "qmatch in constant expressions"}
-    ExprSMatch matchNode => notImplemented __FILE__ {function = "evalConstExprNat"} {feature = "smatch in constant expressions"}
-    ExprLoop body => ?evalConstExprNatLoopHole
-    ExprWhile condition body => ?evalConstExprNatWhileHole
-    ExprFor pattern iterator body => ?evalConstExprNatForHole
-    ExprBreak value => ?evalConstExprNatBreakHole
-    ExprContinue => ?evalConstExprNatContinueHole
-    ExprReturn value => ?evalConstExprNatReturnHole
-    ExprCtrl control =>
-      case control of
-        ControlledBlock controlQbits onBasisRaw controlledBlock => liftTypeError (UnsupportedFeature "ctrl block" astInfo.span)
-        ControlledCallable controlQbits onBasisRaw controlledCallable => ?evalConstExprNatControlledCallableHole
-    ExprAdjoint adjoint => liftTypeError (UnsupportedFeature "adjoint" astInfo.span)
-
-||| A slice type [T] has no length known at compile time, so it can't be a parameter, result or constant type on its own. 
-||| A reference to a slice, &[T], is fine, a slice reference carries both a pointer to its first element and its length.
-export
-checkWrittenTypeIsSizedAndSupported : ResolvedTy -> StateT TypeCheckerState (Either CheckFailure) ()
-checkWrittenTypeIsSizedAndSupported = walk False
-  where
-    walk : (unsizedAllowed : Bool) -> ResolvedTy -> StateT TypeCheckerState (Either CheckFailure) ()
-    walk unsizedAllowed typeAstNode@(MkAstNode astInfo metadata typeNode) =
-      case typeNode of
-        TyPrimitive primitiveName => pure ()
-        TyPath typePath => notImplemented __FILE__ {function = "checkWrittenTypeIsSizedAndSupported"} {feature = "structs, enums or qenums"}
-        TyUnit => pure ()
-        TyParenthesized innerType => unreachable __FILE__ {function = "checkWrittenTypeIsSizedAndSupported"} {reason = "parenthesized types should have been removed during the desugaring phase."}
-        TyTuple elementTypes => traverse_ (\element => walk False (assert_smaller typeNode element)) elementTypes
-        TyArray elementType sizeExpression => walk False (assert_smaller typeNode elementType)
-        TySlice elementType =>
-          if unsizedAllowed
-            then walk False (assert_smaller typeNode elementType)
-            else do
-              leafType <- writtenLeafTypeM evalConstExprNat typeAstNode
-              liftTypeError (UnsizedValue leafType astInfo.span)
-        TyReference borrowKind referencedType => walk True (assert_smaller typeNode referencedType)
-        TyQualified (MkAstNode qualifierInfo _ quantumUsageQualifier) qualifiedType =>
-          case quantumUsageQualifier of
-            QuantumUsageAffine => liftTypeError (UnsupportedFeature "affine" qualifierInfo.span)
-            QuantumUsageLinear => walk unsizedAllowed (assert_smaller typeNode qualifiedType)
-        -- A result holding a reference borrows from a parameter, chosen by elision as in
-        -- Rust; with two or more references in the parameter types, none can be chosen.
-        TyFunction functionEffect functionParameters returnType => do
-          traverse_ (\parameter => walk False (assert_smaller typeNode parameter.nodeValue.parameterType)) functionParameters
-          traverse_ (\result => walk False (assert_smaller typeNode result)) returnType
-          case returnType of
-            Nothing => pure ()
-            Just writtenResultType =>
-              when (countReferencesInWrittenType writtenResultType > 0 && 
-                    sum (map (\parameter => countReferencesInWrittenType parameter.nodeValue.parameterType) functionParameters) >= 2) $
-                liftTypeError (AmbiguousReturnedReference writtenResultType.astInfo.span)
 
 isPreludeParamFunction : ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) Bool
 isPreludeParamFunction (MkAstNode calleeInfo calleeMetadata (ExprName (MkAstNode nameInfo nameMetadata calleeName))) = do
@@ -262,7 +153,6 @@ mutual
       ExprRepeatedArray element count => do
         elementType <- inferSizedNestedExpression element
         repeatCount <- evalConstExprNat count
-        recordExpressionType count.astInfo.nodeId (TcPrimitiveType TypPrimUsize)
         checkRepeatedElementTypeIsCopyable element.astInfo.span repeatCount elementType
         pure (TcArrayType elementType repeatCount)
       ExprStructLiteral path fields => notImplemented __FILE__ {function = "inferExpression"} {feature = "struct literals"}
@@ -374,7 +264,8 @@ mutual
       ExprCast operand target => do
         sourceType <- inferNestedExpression operand
         checkWrittenTypeIsSizedAndSupported target
-        targetLeafType <- writtenLeafTypeM evalConstExprNat target
+        targetLeafType <- writtenLeafTypeM (\lengthExpression => evalConstExprNat (assert_smaller target lengthExpression)) target
+        giveUnsuffixedIntegerLiteralItsCastTargetType operand sourceType targetLeafType
         typeCast expressionInfo.span sourceType targetLeafType
       ExprBlock block => inferBlockType block
       ExprIf ifNode => inferClassicalIfType ifNode
@@ -803,7 +694,6 @@ mutual
           TcArrayType expectedElementType _ => do
             checkExpression expectedElementType (assert_smaller resolvedExpression element)
             repeatCount <- evalConstExprNat count
-            recordExpressionType count.astInfo.nodeId (TcPrimitiveType TypPrimUsize)
             checkRepeatedElementTypeIsCopyable element.astInfo.span repeatCount expectedElementType
             let repeatedArrayType = TcArrayType expectedElementType repeatCount
             recordExpressionType expressionInfo.nodeId repeatedArrayType
@@ -883,6 +773,72 @@ mutual
         lengthType <- inferExpression lengthExpression
         checkArrayLengthType lengthInfo.span lengthType
 
+  ||| The value of an array length or a repeat count, checked, evaluated and memoized in
+  ||| `constExprs` the first time it is asked for. The check runs in an isolated const context,
+  ||| since the length may stand in the middle of a body, and commits the types that the const
+  ||| rules and the evaluation then read. Evaluation blocks on a constant whose value is not
+  ||| known yet and on a `const fn` whose body is not checked yet. A blocked attempt is
+  ||| rolled back whole, with its committed types and memoized lengths.
+  export
+  evalConstExprNat : Expr ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) Nat
+  evalConstExprNat lengthExpression@(MkAstNode lengthInfo _ _) = do
+    checkerStateBeforeCheck <- get
+    case lookup lengthInfo.nodeId checkerStateBeforeCheck.constExprs of
+      Just memoizedLength => pure memoizedLength
+      Nothing => do
+        checkInIsolatedConstContext (checkArrayLengthExpression lengthExpression)
+        checkerState <- get
+        case checkConstEligibilityOfExpression checkerState.typeTables checkerState.topLevelItems lengthExpression of
+          Left typeError => liftTypeError typeError
+          Right () => pure ()
+        lengthValue <- lift (evaluateConstantExpression checkerState lengthExpression)
+        case lengthValue of
+          ConstInteger integerValue =>
+            case checkArrayLength (LeafPrimitiveType TypPrimUsize) integerValue lengthInfo.span of
+              Left typeError => liftTypeError typeError
+              Right arrayLength => do
+                modify $ \currentState => { constExprs := insert lengthInfo.nodeId arrayLength currentState.constExprs } currentState
+                pure arrayLength
+          _ => unreachable __FILE__ {function = "evalConstExprNat"} {reason = "an expression checked against usize evaluates to an integer"}
+
+  ||| A slice type [T] has no length known at compile time, so it can't be a parameter, result or constant type on its own.
+  ||| A reference to a slice, &[T], is fine, a slice reference carries both a pointer to its first element and its length.
+  export
+  checkWrittenTypeIsSizedAndSupported : ResolvedTy -> StateT TypeCheckerState (Either CheckFailure) ()
+  checkWrittenTypeIsSizedAndSupported writtenType = walk False writtenType
+    where
+      walk : (unsizedAllowed : Bool) -> ResolvedTy -> StateT TypeCheckerState (Either CheckFailure) ()
+      walk unsizedAllowed typeAstNode@(MkAstNode astInfo metadata typeNode) =
+        case typeNode of
+          TyPrimitive primitiveName => pure ()
+          TyPath typePath => notImplemented __FILE__ {function = "checkWrittenTypeIsSizedAndSupported"} {feature = "structs, enums or qenums"}
+          TyUnit => pure ()
+          TyParenthesized innerType => unreachable __FILE__ {function = "checkWrittenTypeIsSizedAndSupported"} {reason = "parenthesized types should have been removed during the desugaring phase."}
+          TyTuple elementTypes => traverse_ (\element => walk False (assert_smaller typeNode element)) elementTypes
+          TyArray elementType sizeExpression => walk False (assert_smaller typeNode elementType)
+          TySlice elementType =>
+            if unsizedAllowed
+              then walk False (assert_smaller typeNode elementType)
+              else do
+                leafType <- writtenLeafTypeM (\lengthExpression => evalConstExprNat (assert_smaller typeNode lengthExpression)) typeAstNode
+                liftTypeError (UnsizedValue leafType astInfo.span)
+          TyReference borrowKind referencedType => walk True (assert_smaller typeNode referencedType)
+          TyQualified (MkAstNode qualifierInfo _ quantumUsageQualifier) qualifiedType =>
+            case quantumUsageQualifier of
+              QuantumUsageAffine => liftTypeError (UnsupportedFeature "affine" qualifierInfo.span)
+              QuantumUsageLinear => walk unsizedAllowed (assert_smaller typeNode qualifiedType)
+          -- A result holding a reference borrows from a parameter, chosen by elision as in
+          -- Rust; with two or more references in the parameter types, none can be chosen.
+          TyFunction functionEffect functionParameters returnType => do
+            traverse_ (\parameter => walk False (assert_smaller typeNode parameter.nodeValue.parameterType)) functionParameters
+            traverse_ (\result => walk False (assert_smaller typeNode result)) returnType
+            case returnType of
+              Nothing => pure ()
+              Just writtenResultType =>
+                when (countReferencesInWrittenType writtenResultType > 0 &&
+                      sum (map (\parameter => countReferencesInWrittenType parameter.nodeValue.parameterType) functionParameters) >= 2) $
+                  liftTypeError (AmbiguousReturnedReference writtenResultType.astInfo.span)
+
   ||| The qualifiers and the initializer marker are checked before the initializer. With an
   ||| annotation, the initializer is checked against it; without one, the initializer's type
   ||| is inferred. A binding without an initializer takes its annotation, or else a fresh
@@ -892,8 +848,8 @@ mutual
     traverse_ (checkStageOneLetQualifier letPattern.astInfo.nodeId) letQualifiers
     traverse_ checkStageOneInitializerMarker letInitializer
     annotatedType <- for letTypeAnnotation $ \typeAnnotation => do
-      checkWrittenTypeIsSizedAndSupported typeAnnotation
-      leafTypeToTcType <$> writtenLeafTypeM evalConstExprNat typeAnnotation
+      checkWrittenTypeIsSizedAndSupported (assert_smaller letTypeAnnotation typeAnnotation)
+      leafTypeToTcType <$> writtenLeafTypeM (\lengthExpression => evalConstExprNat (assert_smaller letTypeAnnotation lengthExpression)) typeAnnotation
     bindingType <-
       case (annotatedType, letInitializer) of
         (Just expectedType, Just initializer) => do

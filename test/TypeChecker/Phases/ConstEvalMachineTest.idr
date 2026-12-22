@@ -178,8 +178,12 @@ boolAndBitOperatorTests = Test.do
 
 castTests : List TestResult
 castTests = Test.do
+  test "an unsuffixed literal is evaluated in the integer type it is cast to" $
+    constantValuesOutcome "const A: u64 = 3000000000 as u64; const B: i8 = -128 as i8; const C: u8 = !0 as u8;"
+      `shouldBe` Right (expectedConstantValues [("A", ConstInteger 3000000000), ("B", ConstInteger (-128)), ("C", ConstInteger 255)])
+
   test "an integer cast truncates, sign-extends a signed source and zero-extends an unsigned one" $
-    constantValuesOutcome "const A: u8 = 300 as u8; const B: u8 = -1 as u8; const C: i64 = -1i8 as i64; const D: i8 = 255u8 as i8; const E: u64 = 255u8 as u64;"
+    constantValuesOutcome "const A: u8 = 300i32 as u8; const B: u8 = -1i32 as u8; const C: i64 = -1i8 as i64; const D: i8 = 255u8 as i8; const E: u64 = 255u8 as u64;"
       `shouldBe` Right (expectedConstantValues [("A", ConstInteger 44), ("B", ConstInteger 255), ("C", ConstInteger (-1)), ("D", ConstInteger (-1)), ("E", ConstInteger 255)])
 
   test "each cast in a chain takes effect before the next" $

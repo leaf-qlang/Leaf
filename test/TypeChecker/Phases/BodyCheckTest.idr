@@ -448,10 +448,9 @@ excludedConstructTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let x = [measr; 2]; }"
       `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 19))
 
-  -- Waits for step 10 (array values in repeat counts).
-  -- test "a builtin inside an array used as a repeat count is an invalid builtin context" $
-  --   signaturesAndBodiesOutcome "fn f() { let x = [0; [1; measr]]; }"
-  --     `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 26))
+  test "a builtin inside an array used as a repeat count is an invalid builtin context" $
+    signaturesAndBodiesOutcome "fn f() { let x = [0; [1; measr]]; }"
+      `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 26))
 
   test "a builtin as an index is an invalid builtin context" $
     signaturesAndBodiesOutcome "fn f() { let a = [1, 2]; let x = a[len]; }"
@@ -1036,6 +1035,34 @@ castTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let a = 34 as i8; let b = 34 as u128; let c = 34 as f32; let d = 34 as angle32; let e = 34 as usize; }"
       `shouldBe` accepted
 
+  test "an unsuffixed negative literal does not cast to usize" $
+    signaturesAndBodiesOutcome "fn f() { let x = (-5) as usize; }"
+      `shouldBe` rejectedWith (InvalidUnaryOperand "-" usize (spanAt 1 18))
+
+  test "an unsuffixed negative literal does not cast to a narrower unsigned type" $
+    signaturesAndBodiesOutcome "fn f() { let x = -1 as u8; }"
+      `shouldBe` rejectedWith (InvalidUnaryOperand "-" u8 (spanAt 1 18))
+
+  test "an unsuffixed literal must fit the integer type it is cast to" $
+    signaturesAndBodiesOutcome "fn f() { let x = 300 as u8; }"
+      `shouldBe` rejectedWith (IntegerLiteralOutOfRange 300 u8 (spanAt 1 18))
+
+  test "an unsuffixed literal may use the whole range of the integer type it is cast to" $
+    signaturesAndBodiesOutcome "fn f() { let a = 18446744073709551615 as usize; let b = -9223372036854775808 as i64; }"
+      `shouldBe` accepted
+
+  test "an unsuffixed literal under a logical not takes the integer type it is cast to" $
+    signaturesAndBodiesOutcome "fn f() { let x = !300 as u8; }"
+      `shouldBe` rejectedWith (IntegerLiteralOutOfRange 300 u8 (spanAt 1 19))
+
+  test "an unsuffixed literal at the end of a block takes the integer type the block is cast to" $
+    signaturesAndBodiesOutcome "fn f() { let x = { let y = 2; -1 } as usize; }"
+      `shouldBe` rejectedWith (InvalidUnaryOperand "-" usize (spanAt 1 31))
+
+  test "a negative value with a type of its own casts to usize" $
+    signaturesAndBodiesOutcome "fn f(b: bool, n: i32) { let v = n as usize; let w = -1i32 as usize; let x = (-1 + 0) as usize; let y = (if b { -1 } else { 2 }) as usize; let z = -1; let t = z as usize; }"
+      `shouldBe` accepted
+
   test "floats cast to integers and angles" $
     signaturesAndBodiesOutcome "fn f() { let a = 34.5 as i32; let b = 1.5 as angle64; let c = 2.5 as f32; }"
       `shouldBe` accepted
@@ -1231,6 +1258,41 @@ arrayTests = Test.do
       (signaturesAndBodiesTables "fn f() { let a = [true; 3]; }")
       `shouldBe` Right 1
 
+  test "a repeat count may be computed" $
+    signaturesAndBodiesOutcome "fn f() { let a = [0; 1 + 2]; let b: [u8; 3] = a; }" `shouldBe` accepted
+
+  test "a repeat count checked against an annotated array may be computed" $
+    signaturesAndBodiesOutcome "fn f() { let a: [i32; 4] = [0; 1 + 2]; }"
+      `shouldBe` rejectedWith (TypeMismatch (array i32 4) (array i32 3) (spanAt 1 28))
+
+  test "a let annotation's length may be computed" $
+    signaturesAndBodiesOutcome "fn f() { let a: [i32; 2 * 2] = [1, 2, 3]; }"
+      `shouldBe` rejectedWith (TypeMismatch (array i32 4) (array i32 3) (spanAt 1 32))
+
+  test "a length in a cast's target type is evaluated" $
+    signaturesAndBodiesOutcome "fn f() { let a = 5 as [i32; 1 + 1]; }"
+      `shouldBe` rejectedWith (InvalidCast i32 (array i32 2) (spanAt 1 18))
+
+  test "a qubit may fill a repeat expression whose count evaluates to one" $
+    signaturesAndBodiesOutcome "fn f(q: qbit) -> [qbit; 1] { [q; 3 - 2] }" `shouldBe` accepted
+
+  test "a computed repeat count keeps the loop and the open types of the body around it" $
+    signaturesAndBodiesOutcome "fn f() -> i8 { let result = 7; loop { let a = [0; { let result = 2; loop { break result; } }]; let b: [u8; 2] = a; break; } result }"
+      `shouldBe` accepted
+
+  test "every node of a computed repeat count is recorded as usize" $
+    bimap show (\typeTables => length (filter (== usize) (values typeTables.expressionTypes)))
+      (signaturesAndBodiesTables "fn f() { let a = [true; 1 + 2]; }")
+      `shouldBe` Right 3
+
+  test "a non-const call cannot be a repeat count" $
+    signaturesAndBodiesOutcome "fn g() -> usize { 3 } fn f() { let a = [0; g()]; }"
+      `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 44))
+
+  test "an evaluation error in a repeat count is reported" $
+    signaturesAndBodiesOutcome "fn f() { let a = [0; 18446744073709551615 + 1]; }"
+      `shouldBe` rejectedWith (ArithmeticOverflow usize (spanAt 1 22))
+
   test "a bool repeat count is rejected" $
     signaturesAndBodiesOutcome "fn f() { let a = [0; true]; }"
       `shouldBe` rejectedWith (IncorrectArrayLengthType bool (spanAt 1 22))
@@ -1318,16 +1380,15 @@ arrayTests = Test.do
     signaturesAndBodiesOutcome "fn f(i: usize) { let e = []; let a = [&e[i]; 3]; let b: [qbit; 0] = e; }"
       `shouldBe` rejectedWith (RepeatedElementNotCopyable qbitRef (spanAt 1 39))
 
-  -- Waits for step 10 (constants and casts in repeat counts).
+  -- Waits for step 10 (values of constants).
   -- test "a constant may be a repeat count" $
   --   signaturesAndBodiesOutcome "const N: u32 = 3; fn f() { let a: [i32; 3] = [0; N as usize]; }" `shouldBe` accepted
 
-  -- Waits for step 10 (constants in repeat counts).
-  -- test "a repeat count must have type usize" $
-  --   signaturesAndBodiesOutcome "const N: i32 = 3; fn f() { let a = [0; N]; }"
-  --     `shouldBe` rejectedWith (IncorrectArrayLengthType i32 (spanAt 1 40))
+  test "a repeat count must have type usize" $
+    signaturesAndBodiesOutcome "const N: i32 = 3; fn f() { let a = [0; N]; }"
+      `shouldBe` rejectedWith (IncorrectArrayLengthType i32 (spanAt 1 40))
 
-  -- Waits for step 10 (constants and casts in array lengths).
+  -- Waits for step 10 (values of constants).
   -- test "a constant may size a local array annotation" $
   --   signaturesAndBodiesOutcome "const N: u64 = 4; fn f() { let c: [i32; N as usize] = [0; 4]; }" `shouldBe` accepted
 
@@ -3710,6 +3771,14 @@ isolatedConstContextTests = Test.do
   test "a constant expression must infer its own types" $
     arrayLengthOutcome "fn f() -> i32 { loop { qalloc({ let x = []; 3 }); } }"
       `shouldBe` rejectedWith (CannotInferType (spanAt 1 37))
+
+  test "a length and the lengths inside it are memoized" $
+    arrayLengthAndMemoizedLengths Nothing "fn f() -> i32 { loop { qalloc({ let x = [0; 2]; 2 + 3 }); } }"
+      `shouldBe` Right (5, [5, 2])
+
+  test "a memoized length is not evaluated again" $
+    arrayLengthAndMemoizedLengths (Just 7) "fn f() -> i32 { loop { qalloc(2 + 3); } }"
+      `shouldBe` Right (7, [7])
 
   test "the body around a constant expression keeps its inference state and return type" $
     enclosingBodyStateAfterArrayLengthCheck "fn f() -> i32 { loop { qalloc({ let x = 7; 3 }); } }"

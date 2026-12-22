@@ -283,11 +283,11 @@ constantArithmeticTests = Test.do
 constantCastTests : List TestResult
 constantCastTests = Test.do
   test "an integer narrowing cast truncates" $
-    typeCheckOutcome "const N: u32 = 300 as u8 as u32; fn f() { let a: [i32; N as usize] = [0; 44]; }"
+    typeCheckOutcome "const N: u32 = 300i32 as u8 as u32; fn f() { let a: [i32; N as usize] = [0; 44]; }"
       `shouldBe` accepted
 
   test "a negative integer cast to unsigned wraps" $
-    typeCheckOutcome "const N: u32 = (-1 as u8) as u32; fn f() { let a: [i32; N as usize] = [0; 255]; }"
+    typeCheckOutcome "const N: u32 = (-1i32 as u8) as u32; fn f() { let a: [i32; N as usize] = [0; 255]; }"
       `shouldBe` accepted
 
   test "a float-to-integer cast truncates toward zero" $

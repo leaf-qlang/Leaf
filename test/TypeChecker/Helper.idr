@@ -321,14 +321,22 @@ enterLoopInFunctionBody = do
   pushEnclosingLoop UnitLoop
   setCurrentPathDiverges True
 
-||| Check the count of the program's only `qalloc(count);` as an array length in an isolated
-||| const context, from the state of enterLoopInFunctionBody. Pass B cannot type a qalloc
-||| call yet, so the function that holds it is left out of passes A and B, which run on the
-||| other items first. Return the count and the state the check leaves.
-checkQallocCountInsideLoopInFunctionBody : String -> Either TypeError (ResolvedExpr, TypeCheckerState)
-checkQallocCountInsideLoopInFunctionBody = checkResolvedFixture checkCountAfterOtherItems "test-fixture.rs"
+||| Run `checkCount` on the count of the program's only `qalloc(count);`, from the state of
+||| enterLoopInFunctionBody. Pass B cannot type a qalloc call yet, so the function that holds
+||| it is left out of passes A and B, which run on the other items first. Return the count,
+||| the state that `checkCount` leaves and its result.
+runOnQallocCountInsideLoopInFunctionBody :
+     (checkCount : ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) result)
+  -> String
+  -> Either TypeError (ResolvedExpr, TypeCheckerState, result)
+runOnQallocCountInsideLoopInFunctionBody checkCount = checkResolvedFixture checkCountAfterOtherItems "test-fixture.rs"
   where
-    checkCountAfterOtherItems : ResolvedModule -> Either TypeError (ResolvedExpr, TypeCheckerState)
+    checkCountInsideLoop : ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) result
+    checkCountInsideLoop count = do
+      enterLoopInFunctionBody
+      checkCount count
+
+    checkCountAfterOtherItems : ResolvedModule -> Either TypeError (ResolvedExpr, TypeCheckerState, result)
     checkCountAfterOtherItems resolvedModule = do
       let MkAstNode sourceFileInfo sourceFileMetadata (MkSourceFileNode sourceFileDocs resolvedItems) = resolvedModule.ast
       let itemsWithoutQalloc = filter (null . qallocCountsInItem) resolvedItems
@@ -337,11 +345,33 @@ checkQallocCountInsideLoopInFunctionBody = checkResolvedFixture checkCountAfterO
       let initialState = MkTypeCheckerState typeTables Nothing emptyInferenceState (fromList (concatMap topLevelItemEntries resolvedItems)) empty empty
       case concatMap qallocCountsInItem resolvedItems of
         [count] =>
-          case execStateT initialState (enterLoopInFunctionBody >> checkInIsolatedConstContext (checkArrayLengthExpression count)) of
-            Right finalState => Right (count, finalState)
+          case runStateT initialState (checkCountInsideLoop count) of
+            Right (finalState, checkResult) => Right (count, finalState, checkResult)
             Left (Failed typeError) => Left typeError
-            Left (Blocked _) => unreachable __FILE__ {function = "checkQallocCountInsideLoopInFunctionBody"} {reason = "passes A and B have finished every item the count can name"}
+            Left (Blocked _) => unreachable __FILE__ {function = "runOnQallocCountInsideLoopInFunctionBody"} {reason = "passes A and B have finished every item the count can name"}
         counts => assert_total $ idris_crash $ "Invalid array length fixture: it has " ++ show (length counts) ++ " qalloc counts"
+
+||| Check the count of the program's only `qalloc(count);` as an array length in an isolated
+||| const context. Return the count and the state the check leaves.
+checkQallocCountInsideLoopInFunctionBody : String -> Either TypeError (ResolvedExpr, TypeCheckerState)
+checkQallocCountInsideLoopInFunctionBody inputProgram = do
+  (count, finalState, ()) <- runOnQallocCountInsideLoopInFunctionBody (\count => checkInIsolatedConstContext (checkArrayLengthExpression count)) inputProgram
+  Right (count, finalState)
+
+||| Evaluate the count of the program's `qalloc(count);` as an array length, and return its
+||| value with every length memoized by then, in node order. With a `memoizedCount`, the memo
+||| table already holds that value for the count.
+export
+arrayLengthAndMemoizedLengths : (memoizedCount : Maybe Nat) -> String -> Either String (Nat, List Nat)
+arrayLengthAndMemoizedLengths memoizedCount inputProgram = do
+  (_, finalState, arrayLength) <- mapFst show (runOnQallocCountInsideLoopInFunctionBody evaluateCount inputProgram)
+  Right (arrayLength, values finalState.constExprs)
+  where
+    evaluateCount : ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) Nat
+    evaluateCount count = do
+      for_ memoizedCount $ \memoizedLength =>
+        modify $ \currentState => { constExprs := insert count.astInfo.nodeId memoizedLength currentState.constExprs } currentState
+      evalConstExprNat count
 
 ||| `Right ()` when the count of the program's `qalloc(count);` checks as an array length,
 ||| otherwise the error it reports, shown.

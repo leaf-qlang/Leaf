@@ -1,5 +1,7 @@
 module TypeChecker.Phases.SignatureCheckTest
 
+import Data.SortedMap
+import Compiler.Frontend.ASTData
 import TestFramework
 
 import Compiler.Frontend.TypeChecker.Data
@@ -67,7 +69,7 @@ functionSignatureTests = Test.do
     signaturesAndBodiesOutcome "classical fn inc(y: i32) -> i32 { y + 1 } fn run(g: classical fn(x: i32) -> i32) -> i32 { g(1) } fn main() -> i32 { run(inc) }"
       `shouldBe` accepted
 
-  -- Waits for step 10 (casts in constant expressions).
+  -- Waits for step 10 (values of constants).
   -- test "pub items type-check like private ones" $
   --   signaturesAndBodiesOutcome "pub const N: u32 = 2; pub fn f(a: [i32; N as usize]) -> [i32; N as usize] { a }" `shouldBe` accepted
 
@@ -250,6 +252,7 @@ forwardReferenceTests = Test.do
   test "a function may read a constant declared later" $
     signaturesAndBodiesOutcome "fn f() -> i32 { FIVE } const FIVE: i32 = 5;" `shouldBe` accepted
 
+  -- The tests below wait for step 10 (values of constants and checked const fns).
   -- test "a signature length may use a constant declared later" $
   --   signaturesAndBodiesOutcome "fn f(a: [i32; N as usize]) -> i32 { a[0] } const N: u32 = 4;" `shouldBe` accepted
 
@@ -269,6 +272,7 @@ forwardReferenceTests = Test.do
 -- Each fixture makes a demand whose producer occurs later in source order.
 signatureRetryTests : List TestResult
 signatureRetryTests = Test.do
+  -- The commented tests of this group wait for step 10 (values of constants and checked const fns).
   -- test "mutually recursive const functions can produce a finite signature length" $
   --   signaturesAndBodiesOutcome "fn f(a: [i32; even(4) as usize]) {} const fn even(n: u32) -> u32 { if n == 0 { 1 } else { odd(n - 1) } } const fn odd(n: u32) -> u32 { if n == 0 { 0 } else { even(n - 1) } } fn g() { f([0; 1]); }"
   --     `shouldBe` accepted
@@ -281,9 +285,9 @@ signatureRetryTests = Test.do
   --   signaturesAndBodiesOutcome "fn f(a: [i32; size() as usize], b: [bool; size() as usize]) -> ([i32; size() as usize], [bool; size() as usize]) { (a, b) } const fn size() -> u32 { COUNT } const COUNT: u32 = 2; fn g() { let pair: ([i32; 2], [bool; 2]) = f([1, 2], [true, false]); }"
   --     `shouldBe` accepted
 
-  test "a blocked body retries with its return context and earlier local inference intact" $
-    signaturesAndBodiesOutcome "fn f() -> i16 { let result = 7; let a: [i32; N as usize] = [0; N as usize]; result } const N: u32 = size(); const fn size() -> u32 { 2 }"
-      `shouldBe` accepted
+  -- test "a blocked body retries with its return context and earlier local inference intact" $
+  --   signaturesAndBodiesOutcome "fn f() -> i16 { let result = 7; let a: [i32; N as usize] = [0; N as usize]; result } const N: u32 = size(); const fn size() -> u32 { 2 }"
+  --     `shouldBe` accepted
 
   test "an isolated length does not default unrelated local inference variables" $
     signaturesAndBodiesOutcome "fn f() -> i8 { let result = 7; let a: [u32; { let result = 2; result }] = [0; 2]; result }"
@@ -299,32 +303,80 @@ signatureLengthTests = Test.do
   test "a literal length in a signature type-checks" $
     signaturesAndBodiesOutcome "fn f(qs: [qbit; 2]) -> [qbit; 2] { qs }" `shouldBe` accepted
 
-  -- test "a constant-expression length is evaluated" $
-  --   signaturesAndBodiesOutcome "fn f(a: [i32; 2 + 2]) {} fn g() { let a: [i32; 4] = [0; 4]; f(a); }" `shouldBe` accepted
+  test "a constant-expression length is evaluated" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 2 + 2]) {} fn g() { let a: [i32; 4] = [0; 4]; f(a); }" `shouldBe` accepted
 
+  -- Waits for step 10 (values of constants).
   -- test "an explicit usize cast lets a u64 constant size an array" $
   --   signaturesAndBodiesOutcome "const N: u64 = 4; fn f(a: [i32; N as usize]) {} fn g() { let a: [i32; 4] = [0; 4]; f(a); }"
   --     `shouldBe` accepted
 
-  -- test "a signed constant cannot size an array" $
-  --   signaturesAndBodiesOutcome "const N: i32 = 4; fn f(a: [i32; N]) {}"
-  --     `shouldBe` rejectedWith (IncorrectArrayLengthType i32 (spanAt 1 33))
+  test "a signed constant cannot size an array" $
+    signaturesAndBodiesOutcome "const N: i32 = 4; fn f(a: [i32; N]) {}"
+      `shouldBe` rejectedWith (IncorrectArrayLengthType i32 (spanAt 1 33))
 
-  -- test "a bool constant cannot size an array" $
-  --   signaturesAndBodiesOutcome "const FLAG: bool = true; fn f(a: [i32; FLAG]) {}"
-  --     `shouldBe` rejectedWith (IncorrectArrayLengthType bool (spanAt 1 40))
+  test "a bool constant cannot size an array" $
+    signaturesAndBodiesOutcome "const FLAG: bool = true; fn f(a: [i32; FLAG]) {}"
+      `shouldBe` rejectedWith (IncorrectArrayLengthType bool (spanAt 1 40))
 
-  -- test "a u128 length is rejected even when its value is known" $
-  --   signaturesAndBodiesOutcome "const N: u128 = 18446744073709551616; fn f(a: [i32; N]) {}"
-  --     `shouldBe` rejectedWith (IncorrectArrayLengthType u128 (spanAt 1 53))
+  test "a u128 length is rejected even when its value is known" $
+    signaturesAndBodiesOutcome "const N: u128 = 18446744073709551616; fn f(a: [i32; N]) {}"
+      `shouldBe` rejectedWith (IncorrectArrayLengthType u128 (spanAt 1 53))
 
-  -- test "a non-const call cannot size a signature" $
-  --   signaturesAndBodiesOutcome "fn g() -> u32 { 3 } fn f(a: [i32; g() as usize]) {}"
-  --     `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 35))
+  test "a non-const call cannot size a signature" $
+    signaturesAndBodiesOutcome "fn g() -> u32 { 3 } fn f(a: [i32; g() as usize]) {}"
+      `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 35))
 
-  -- test "an argument's array length must equal the parameter's" $
-  --   signaturesAndBodiesOutcome "fn f(a: [i32; 3]) {} fn g() { f([1, 2]); }"
-  --     `shouldBe` rejectedWith (TypeMismatch (array i32 3) (array i32 2) (spanAt 1 33))
+  test "an argument's array length must equal the parameter's" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 3]) {} fn g() { f([1, 2]); }"
+      `shouldBe` rejectedWith (TypeMismatch (array i32 3) (array i32 2) (spanAt 1 33))
+
+  test "a cast in a length truncates to its target type" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 300u16 as u8 as usize]) -> [i32; 44] { a }" `shouldBe` accepted
+
+  test "a negative literal cast to usize is not a length" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; (-1) as usize]) {}"
+      `shouldBe` rejectedWith (InvalidUnaryOperand "-" usize (spanAt 1 15))
+
+  test "a length may be computed by a loop over its own locals" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; { let mut k = 0; while k < 3 { k += 1; } k }]) -> [i32; 3] { a }" `shouldBe` accepted
+
+  test "each length of a nested array type is evaluated" $
+    signaturesAndBodiesOutcome "fn f(a: [[i32; 1 + 1]; 2 * 3]) -> [[i32; 2]; 6] { a }" `shouldBe` accepted
+
+  test "lengths in a function type are evaluated in its parameters and result" $
+    signaturesAndBodiesOutcome "fn run(g: fn(a: [i32; 1 + 1]) -> [i32; 4 - 1]) -> [i32; 3] { g([1, 2]) }" `shouldBe` accepted
+
+  test "a length in a constant's type is evaluated" $
+    signaturesAndBodiesOutcome "const A: [i32; 1 + 1] = [1, 2]; fn f() -> [i32; 2] { A }" `shouldBe` accepted
+
+  test "a length may use arrays with lengths of their own" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; { let b: [u8; 1 + 1] = [3; 4 / 2]; b[1] as usize }]) -> [i32; 3] { a }" `shouldBe` accepted
+
+  test "a literal length records its own type" $
+    bimap show (\typeTables => length (filter (== usize) (values typeTables.expressionTypes)))
+      (signaturesAndBodiesTables "fn f(a: [i32; 3]) {}")
+      `shouldBe` Right 1
+
+  test "a length below zero overflows usize" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 2 - 3]) {}"
+      `shouldBe` rejectedWith (ArithmeticOverflow usize (spanAt 1 15))
+
+  test "an evaluation error in a length nested in another length is reported there" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; { let b = [0; 4 / 0]; 3 }]) {}"
+      `shouldBe` rejectedWith (DivisionByZeroInConstant (spanAt 1 29))
+
+  test "a length that never finishes exceeds the step limit" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; loop {}]) {}"
+      `shouldBe` rejectedWith (ConstEvaluationLimitExceeded (spanAt 1 15))
+
+  test "a for loop cannot compute a length" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; { for i in 0..3 {} 3 }]) {}"
+      `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 17))
+
+  test "an unsized type is reported with the lengths inside it evaluated" $
+    signaturesAndBodiesOutcome "fn f(a: [[i32; 1 + 1]]) {}"
+      `shouldBe` rejectedWith (UnsizedValue (slice (array i32 2)) (spanAt 1 9))
 
   test "a returned array's length must equal the declared result's" $
     signaturesAndBodiesOutcome "fn f() -> [i32; 2] { [1, 2, 3] }"
@@ -539,36 +591,38 @@ preludeValueTests = Test.do
       `shouldBe` accepted
 
 -- Length typing precedes value conversion; usize is distinct from every uN.
--- usizeSignatureTests : List TestResult
--- usizeSignatureTests = Test.do
-  -- test "a u8 constant cannot size a signature without a cast" $
-  --   signaturesAndBodiesOutcome "const N: u8 = 3; fn f(a: [i32; N]) {}"
-  --     `shouldBe` rejectedWith (IncorrectArrayLengthType u8 (spanAt 1 32))
+usizeSignatureTests : List TestResult
+usizeSignatureTests = Test.do
+  test "a u8 constant cannot size a signature without a cast" $
+    signaturesAndBodiesOutcome "const N: u8 = 3; fn f(a: [i32; N]) {}"
+      `shouldBe` rejectedWith (IncorrectArrayLengthType u8 (spanAt 1 32))
 
-  -- test "a u32 constant cannot size a signature without a cast" $
-  --   signaturesAndBodiesOutcome "const N: u32 = 3; fn f(a: [i32; N]) {}"
-  --     `shouldBe` rejectedWith (IncorrectArrayLengthType u32 (spanAt 1 33))
+  test "a u32 constant cannot size a signature without a cast" $
+    signaturesAndBodiesOutcome "const N: u32 = 3; fn f(a: [i32; N]) {}"
+      `shouldBe` rejectedWith (IncorrectArrayLengthType u32 (spanAt 1 33))
 
-  -- test "a u64 constant cannot size a signature without a cast" $
-  --   signaturesAndBodiesOutcome "const N: u64 = 3; fn f(a: [i32; N]) {}"
-  --     `shouldBe` rejectedWith (IncorrectArrayLengthType u64 (spanAt 1 33))
+  test "a u64 constant cannot size a signature without a cast" $
+    signaturesAndBodiesOutcome "const N: u64 = 3; fn f(a: [i32; N]) {}"
+      `shouldBe` rejectedWith (IncorrectArrayLengthType u64 (spanAt 1 33))
 
-  -- test "a u128 constant cannot size a signature without a cast" $
-  --   signaturesAndBodiesOutcome "const N: u128 = 3; fn f(a: [i32; N]) {}"
-  --     `shouldBe` rejectedWith (IncorrectArrayLengthType u128 (spanAt 1 34))
+  test "a u128 constant cannot size a signature without a cast" $
+    signaturesAndBodiesOutcome "const N: u128 = 3; fn f(a: [i32; N]) {}"
+      `shouldBe` rejectedWith (IncorrectArrayLengthType u128 (spanAt 1 34))
 
-  -- test "even a zero-valued u64 length has the wrong type" $
-  --   signaturesAndBodiesOutcome "const N: u64 = 0; fn f(a: [i32; N]) {}"
-  --     `shouldBe` rejectedWith (IncorrectArrayLengthType u64 (spanAt 1 33))
+  test "even a zero-valued u64 length has the wrong type" $
+    signaturesAndBodiesOutcome "const N: u64 = 0; fn f(a: [i32; N]) {}"
+      `shouldBe` rejectedWith (IncorrectArrayLengthType u64 (spanAt 1 33))
 
+  -- Waits for step 10 (checked const fns).
   -- test "a usize-returning const function can size a signature directly" $
   --   signaturesAndBodiesOutcome "const fn size() -> usize { 3 } fn f(a: [i32; size()]) -> [i32; 3] { a }"
   --     `shouldBe` accepted
 
-  -- test "a fixed u64 return type is not inferred as usize in a length" $
-  --   signaturesAndBodiesOutcome "const fn size() -> u64 { 3 } fn f(a: [i32; size()]) {}"
-  --     `shouldBe` rejectedWith (IncorrectArrayLengthType u64 (spanAt 1 44))
+  test "a fixed u64 return type is not inferred as usize in a length" $
+    signaturesAndBodiesOutcome "const fn size() -> u64 { 3 } fn f(a: [i32; size()]) {}"
+      `shouldBe` rejectedWith (IncorrectArrayLengthType u64 (spanAt 1 44))
 
+  -- Waits for step 10 (values of constants).
   -- test "a u128 length cast truncates to the 64-bit usize target" $
   --   signaturesAndBodiesOutcome "const N: u128 = 18446744073709551617; fn f(a: [i32; N as usize]) -> [i32; 1] { a }"
   --     `shouldBe` accepted
@@ -580,13 +634,13 @@ runSignatureCheckTests =
     [ functionSignatureTests
     , affineQualifierTests
     , forwardReferenceTests
-    -- , signatureRetryTests     -- waits for step 10 (casts and blocks in constant lengths)
+    , signatureRetryTests
     , signatureLengthTests
     , constantItemTests
     , constantParameterTests
     , constFunctionTests
-    -- , declarationCycleTests
-    -- , lazyDependencyTests     -- waits for step 6 (if and binary operators)
+    -- , declarationCycleTests   -- waits for step 10 (values of constants)
+    -- , lazyDependencyTests     -- waits for step 10 (values of constants)
     -- , preludeValueTests       -- waits for step 11 (gates and qalloc)
-    -- , usizeSignatureTests
+    , usizeSignatureTests
     ]
