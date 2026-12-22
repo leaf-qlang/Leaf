@@ -209,6 +209,8 @@ data Continuation
   | ReadPlace                                                                      -- awaiting a place, whose value is the expression's
   | EvaluateAssignmentTarget SourceSpan AssignmentOperator ResolvedAssignmentTarget LeafType LeafType  -- statement span, operator, target, its place's type and the value's type, awaiting the value
   | AssignToPlace SourceSpan AssignmentOperator LeafType LeafType MachineValue     -- statement span, operator, the place's type, the value's type and the value, awaiting the target's place
+  | EvaluateReferenceForCompoundAssignment SourceSpan AssignmentOperator LeafType LeafType ResolvedExpr  -- statement span, operator, the place's type, the value's type and the value, a reference, awaiting the target's place
+  | ApplyCompoundAssignmentToPlace SourceSpan AssignmentOperator LeafType LeafType MachinePlace  -- statement span, operator, the place's type, the value's type and the target's resolved place, awaiting the reference
   | ChooseIfBranch ResolvedBlock (ClassicalElseNode ResolvedAstPhase)              -- an if's then block and else branch, awaiting the condition
   | RepeatLoopBody ResolvedBlock                                                   -- a loop's body, run again when it finishes or continues; a break ends the loop
   | CheckWhileCondition ResolvedExpr ResolvedBlock                                 -- a while's condition and body, awaiting the condition
@@ -1012,9 +1014,60 @@ assignToPlace statementSpan assignmentOperator placeType valueType assignedValue
     deliverUnitAfterWrite : ConstEvaluationMachine -> ConstEvaluationMachine
     deliverUnitAfterWrite machineAfterWrite = { nextAction := DeliverControlResult (NormalResult MachineUnit) } machineAfterWrite
 
+||| Starts the place of the array, slice or tuple that an index or a tuple index
+||| projects, or whose length `len` gives: the object's own place, or, for an
+||| object behind references, the place they lead to, since all three read
+||| through any number of references, as in Rust. The object is evaluated once, as
+||| a place, and its references are read only when the place is used.
+startPlaceBehindReferences : TypeTables -> (projectedObject : ResolvedExpr) -> ConstEvaluationMachine -> ConstEvaluationMachine
+startPlaceBehindReferences typeTables projectedObject machine =
+  case referenceCountAround (recordedExpressionType typeTables projectedObject.astInfo.nodeId) of
+    Z => { nextAction := EvaluatePlace projectedObject } machine
+    referenceCount => { nextAction := EvaluatePlace projectedObject, continuationStack $= (DereferencePlace referenceCount ::) } machine
+
+||| Starts the place `a[i]` names: the array's or the slice's place first, then
+||| the index, whose type decides what it selects, before the index is
+||| evaluated, since Rust's two kinds of indexing read the references on the
+||| object's path at different times. An element index is built in: its place
+||| is read through those references only when it is used, after the index, so
+||| `r[{ r = &b; 0 }]` reads `b[0]`. A slice's length is read when the index
+||| arrives; an array's comes from its type. A range index is Rust's
+||| overloaded `Index`, which borrows the object first, so its place is resolved
+||| before the range is evaluated. Both are checked against the length when the
+||| index arrives, and an index past the end is IndexOutOfBounds at the whole
+||| `a[i]`, as rustc reports it.
+startArrayElementPlace : TypeTables -> (indexingSpan : SourceSpan) -> (indexedObject : ResolvedExpr) -> (index : ResolvedExpr) -> ConstEvaluationMachine -> ConstEvaluationMachine
+startArrayElementPlace typeTables indexingSpan indexedObject index machine =
+  let (_, arrayLengthOfIndexedType) = indexedElementTypeAndArrayLength typeTables indexedObject
+      indexContinuation = case recordedExpressionType typeTables index.astInfo.nodeId of
+                            LeafRangeType _ _ => EvaluateRangeIndexOfPlace indexingSpan arrayLengthOfIndexedType index
+                            _ => EvaluateElementIndexOfPlace indexingSpan arrayLengthOfIndexedType index
+  in startPlaceBehindReferences typeTables indexedObject ({ continuationStack $= (indexContinuation ::) } machine)
+
+||| Starts the place of a tuple element `t.k`: the tuple's place, then the element.
+startTupleElementPlace : TypeTables -> (tupleObject : ResolvedExpr) -> (tupleIndexRawText : String) -> ConstEvaluationMachine -> ConstEvaluationMachine
+startTupleElementPlace typeTables tupleObject tupleIndexRawText machine =
+  startPlaceBehindReferences typeTables tupleObject
+    ({ continuationStack $= (ProjectTupleElementOfPlace (tupleElementIndex tupleIndexRawText) ::) } machine)
+
+||| Starts the place an assignment target names, as startEvaluatingPlace does for
+||| an expression.
+startAssignmentTargetPlace : TypeTables -> ResolvedAssignmentTarget -> ConstEvaluationMachine -> ConstEvaluationMachine
+startAssignmentTargetPlace typeTables (MkAstNode targetInfo _ targetNode) machine =
+  case targetNode of
+    AssignTargetName (MkAstNode targetNameInfo _ targetName) => { nextAction := DeliverPlace (localPlace targetNameInfo.span targetName machine) } machine
+    AssignTargetIndex indexedObject index => startArrayElementPlace typeTables targetInfo.span indexedObject index machine
+    AssignTargetTupleIndex tupleObject tupleIndexRawText => startTupleElementPlace typeTables tupleObject tupleIndexRawText machine
+    AssignTargetField _ _ => notImplemented __FILE__ {function = "startAssignmentTargetPlace"} {feature = "assignment to struct fields in constant evaluation"}
+    AssignTargetDereference targetReference =>
+      { nextAction := EvaluatePlace targetReference, continuationStack $= (DereferencePlace 1 ::) } machine
+
 ||| Starts a statement of a block whose remaining part is already on the
 ||| continuation stack. That continuation discards the statement's value. An
-||| assignment evaluates its value before its target, as in Rust.
+||| assignment evaluates its value before its target, as in Rust, except a
+||| compound assignment whose value is a reference: Rust's built-in compound
+||| assignments take primitive values, and `a += &b` is a call that borrows its
+||| target first, so its target is evaluated before its value.
 startStatement : TypeTables -> ResolvedStatement -> ConstEvaluationMachine -> ConstEvaluationMachine
 startStatement typeTables (MkAstNode statementInfo _ statementNode) machine =
   case statementNode of
@@ -1028,9 +1081,14 @@ startStatement typeTables (MkAstNode statementInfo _ statementNode) machine =
     StatementAssignment (MkAssignmentNode assignmentTarget (MkAstNode _ _ assignmentOperator) assignmentValue) =>
       let placeType = assignmentTargetPlaceType typeTables assignmentTarget
           valueType = recordedExpressionType typeTables assignmentValue.astInfo.nodeId
-      in { nextAction := EvaluateExpression assignmentValue
-         , continuationStack $= (EvaluateAssignmentTarget statementInfo.span assignmentOperator assignmentTarget placeType valueType ::)
-         } machine
+      in case (compoundAssignmentBinaryOperator assignmentOperator, valueType) of
+           (Just _, LeafReferenceType _ _) =>
+             startAssignmentTargetPlace typeTables assignmentTarget
+               ({ continuationStack $= (EvaluateReferenceForCompoundAssignment statementInfo.span assignmentOperator placeType valueType assignmentValue ::) } machine)
+           _ =>
+             { nextAction := EvaluateExpression assignmentValue
+             , continuationStack $= (EvaluateAssignmentTarget statementInfo.span assignmentOperator assignmentTarget placeType valueType ::)
+             } machine
     StatementSemiExpression statementExpression => { nextAction := EvaluateExpression statementExpression } machine
     StatementExpression statementExpression => { nextAction := EvaluateExpression statementExpression } machine
 
@@ -1064,17 +1122,6 @@ startBlock typeTables (MkAstNode _ _ (MkBlockNode _ blockStatements finalExpress
     ({ scopeStorageLocations := []
      , continuationStack $= (ReleaseBlockStorage machine.localStorageLocations machine.scopeStorageLocations ::)
      } machine)
-
-||| Starts the place of the array, slice or tuple that an index or a tuple index
-||| projects, or whose length `len` gives: the object's own place, or, for an
-||| object behind references, the place they lead to, since all three read
-||| through any number of references, as in Rust. The object is evaluated once, as
-||| a place, and its references are read only when the place is used.
-startPlaceBehindReferences : TypeTables -> (projectedObject : ResolvedExpr) -> ConstEvaluationMachine -> ConstEvaluationMachine
-startPlaceBehindReferences typeTables projectedObject machine =
-  case referenceCountAround (recordedExpressionType typeTables projectedObject.astInfo.nodeId) of
-    Z => { nextAction := EvaluatePlace projectedObject } machine
-    referenceCount => { nextAction := EvaluatePlace projectedObject, continuationStack $= (DereferencePlace referenceCount ::) } machine
 
 ||| Starts a call of a prelude function or a builtin, whose operation is applied
 ||| once its arguments are evaluated, left to right. `len` measures its
@@ -1171,31 +1218,6 @@ startLoopIteration typeTables loopBody machine =
 startWhileCondition : (whileCondition : ResolvedExpr) -> (whileBody : ResolvedBlock) -> ConstEvaluationMachine -> ConstEvaluationMachine
 startWhileCondition whileCondition whileBody machine =
   { nextAction := EvaluateExpression whileCondition, continuationStack $= (CheckWhileCondition whileCondition whileBody ::) } machine
-
-||| Starts the place `a[i]` names: the array's or the slice's place first, then
-||| the index, whose type decides what it selects, before the index is
-||| evaluated, since Rust's two kinds of indexing read the references on the
-||| object's path at different times. An element index is built in: its place
-||| is read through those references only when it is used, after the index, so
-||| `r[{ r = &b; 0 }]` reads `b[0]`. A slice's length is read when the index
-||| arrives; an array's comes from its type. A range index is Rust's
-||| overloaded `Index`, which borrows the object first, so its place is resolved
-||| before the range is evaluated. Both are checked against the length when the
-||| index arrives, and an index past the end is IndexOutOfBounds at the whole
-||| `a[i]`, as rustc reports it.
-startArrayElementPlace : TypeTables -> (indexingSpan : SourceSpan) -> (indexedObject : ResolvedExpr) -> (index : ResolvedExpr) -> ConstEvaluationMachine -> ConstEvaluationMachine
-startArrayElementPlace typeTables indexingSpan indexedObject index machine =
-  let (_, arrayLengthOfIndexedType) = indexedElementTypeAndArrayLength typeTables indexedObject
-      indexContinuation = case recordedExpressionType typeTables index.astInfo.nodeId of
-                            LeafRangeType _ _ => EvaluateRangeIndexOfPlace indexingSpan arrayLengthOfIndexedType index
-                            _ => EvaluateElementIndexOfPlace indexingSpan arrayLengthOfIndexedType index
-  in startPlaceBehindReferences typeTables indexedObject ({ continuationStack $= (indexContinuation ::) } machine)
-
-||| Starts the place of a tuple element `t.k`: the tuple's place, then the element.
-startTupleElementPlace : TypeTables -> (tupleObject : ResolvedExpr) -> (tupleIndexRawText : String) -> ConstEvaluationMachine -> ConstEvaluationMachine
-startTupleElementPlace typeTables tupleObject tupleIndexRawText machine =
-  startPlaceBehindReferences typeTables tupleObject
-    ({ continuationStack $= (ProjectTupleElementOfPlace (tupleElementIndex tupleIndexRawText) ::) } machine)
 
 ||| Starts evaluating an expression as a place. A local is a place of its own;
 ||| an index or a tuple index is its object's place followed by the element, and
@@ -1444,17 +1466,15 @@ resumeContinuationWithValue typeTables continuation producedValue machine =
         _ => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "a value of a range type is a MachineRange"}
     -- The value is evaluated, so the target's place is evaluated next, and the
     -- value is assigned to it.
-    EvaluateAssignmentTarget statementSpan assignmentOperator (MkAstNode targetInfo _ targetNode) placeType valueType =>
-      let machineAwaitingTargetPlace : ConstEvaluationMachine
-          machineAwaitingTargetPlace = { continuationStack $= (AssignToPlace statementSpan assignmentOperator placeType valueType producedValue ::) } machine
-      in case targetNode of
-           AssignTargetName (MkAstNode targetNameInfo _ targetName) =>
-             assignToPlace statementSpan assignmentOperator placeType valueType producedValue (localPlace targetNameInfo.span targetName machine) machine
-           AssignTargetIndex indexedObject index => Right (startArrayElementPlace typeTables targetInfo.span indexedObject index machineAwaitingTargetPlace)
-           AssignTargetTupleIndex tupleObject tupleIndexRawText => Right (startTupleElementPlace typeTables tupleObject tupleIndexRawText machineAwaitingTargetPlace)
-           AssignTargetField _ _ => notImplemented __FILE__ {function = "resumeContinuationWithValue"} {feature = "assignment to struct fields in constant evaluation"}
-           AssignTargetDereference targetReference =>
-             Right ({ nextAction := EvaluatePlace targetReference, continuationStack $= (DereferencePlace 1 ::) } machineAwaitingTargetPlace)
+    EvaluateAssignmentTarget statementSpan assignmentOperator assignmentTarget placeType valueType =>
+      case assignmentTarget.nodeValue of
+        AssignTargetName (MkAstNode targetNameInfo _ targetName) =>
+          assignToPlace statementSpan assignmentOperator placeType valueType producedValue (localPlace targetNameInfo.span targetName machine) machine
+        _ =>
+          Right (startAssignmentTargetPlace typeTables assignmentTarget
+            ({ continuationStack $= (AssignToPlace statementSpan assignmentOperator placeType valueType producedValue ::) } machine))
+    ApplyCompoundAssignmentToPlace statementSpan assignmentOperator placeType valueType resolvedTargetPlace =>
+      assignToPlace statementSpan assignmentOperator placeType valueType producedValue resolvedTargetPlace machine
     BorrowPlace _ _ => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "a continuation that awaits a place never takes a value"}
     ProjectTupleElementOfPlace _ => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "a continuation that awaits a place never takes a value"}
     DereferencePlace _ => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "a continuation that awaits a place never takes a value"}
@@ -1463,6 +1483,7 @@ resumeContinuationWithValue typeTables continuation producedValue machine =
     MeasureLengthOfPlace _ => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "a continuation that awaits a place never takes a value"}
     ReadPlace => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "a continuation that awaits a place never takes a value"}
     AssignToPlace _ _ _ _ _ => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "a continuation that awaits a place never takes a value"}
+    EvaluateReferenceForCompoundAssignment _ _ _ _ _ => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "a continuation that awaits a place never takes a value"}
     ChooseIfBranch ifThenBlock elseBranch =>
       if booleanOfMachineValue producedValue
         then Right (startBlock typeTables ifThenBlock machine)
@@ -1530,6 +1551,18 @@ resumeContinuationWithPlace continuation place machine =
       Right ({ nextAction := DeliverControlResult (NormalResult placeValue) } machine)
     AssignToPlace statementSpan assignmentOperator placeType valueType assignedValue =>
       assignToPlace statementSpan assignmentOperator placeType valueType assignedValue place machine
+    -- The target is borrowed before the reference is evaluated, so its place is
+    -- resolved now: `r[0] += &{ r = &mut b; 7 }` updates the array that `r`
+    -- reached before. A local that holds no value cannot be borrowed.
+    EvaluateReferenceForCompoundAssignment statementSpan assignmentOperator placeType valueType assignmentValue => do
+      resolvedTargetPlace <- resolvePendingSteps place machine
+      case resolvedTargetPlace.placeRoot of
+        LocalPlaceRoot storageLocation localName nameSpan =>
+          when (isNothing (lookup storageLocation machine.valuesByStorageLocation)) $ Left (UninitializedPlace localName nameSpan)
+        _ => Right ()
+      Right ({ nextAction := EvaluateExpression assignmentValue
+             , continuationStack $= (ApplyCompoundAssignmentToPlace statementSpan assignmentOperator placeType valueType resolvedTargetPlace ::)
+             } machine)
     _ => unreachable __FILE__ {function = "resumeContinuationWithPlace"} {reason = "a place is evaluated only for a continuation that awaits it"}
 
 ||| Hands a control result to the innermost continuation: a value resumes it,

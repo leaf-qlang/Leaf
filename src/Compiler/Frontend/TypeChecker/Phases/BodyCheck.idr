@@ -416,7 +416,8 @@ mutual
       -- loop's expected type, so that it may be coerced. When that check fails, the value is
       -- typed again from the state before it, without the expected type: if it then never
       -- finishes, the break is not reached and constrains nothing, as a join leaves out such
-      -- a value, so the failure is dropped. Otherwise the failure is reported.
+      -- a value, so the failure is dropped. Otherwise the failure is reported. When typing it
+      -- again blocks, it is not known yet whether the value finishes, so the whole check waits.
       checkBreakValueAgainstLoopTypeUnlessItNeverFinishes : TcType -> ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) ()
       checkBreakValueAgainstLoopTypeUnlessItNeverFinishes expectedBreakValueType breakValue = do
         checkerStateBeforeValue <- get
@@ -430,7 +431,8 @@ mutual
                     put checkerStateAfterInferredValue
                     checkValueTypeHoldsNoSliceByValue breakValue.astInfo.span inferredBreakValueType
                   else lift (Left checkFailure)
-              Left _ => lift (Left checkFailure)
+              Left (Blocked awaitedSymbol) => blocked awaitedSymbol
+              Left (Failed _) => lift (Left checkFailure)
 
       -- A tuple or array element, a repeated element and a range endpoint are held by value.
       inferSizedNestedExpression : ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) TcType
@@ -898,7 +900,9 @@ mutual
   ||| The value runs before the target, as in Rust, so it is reached from the path before
   ||| the assignment. The target is typed first so that the value can be checked against
   ||| the place's type, and a break in it still counts as reached when the value diverges:
-  ||| both break values join, as every break value does in Rust. Once the target is typed,
+  ||| both break values join, as every break value does in Rust. When the value of a
+  ||| compound assignment is a reference, Rust runs the target first, so a value after a
+  ||| target that diverges is not reached. Once the target is typed,
   ||| checkAssignmentTargetIsPartOfLocalOrParameter reports a target that is, or is part of,
   ||| a constant or a function, and checkWriteThroughReferencesBeforeValue reports a write
   ||| through a known qbit reference, one whose referent holds a qubit, directly or behind
@@ -923,31 +927,54 @@ mutual
       AssignValue => do
         checkValueTypeHoldsNoSliceByValue targetInfo.span placeType
         checkExpression placeType assignmentValue
-      AssignAdd => checkCompoundAssignment typeArithmeticOperation BinaryAdd placeType
-      AssignSubtract => checkCompoundAssignment typeArithmeticOperation BinarySubtract placeType
-      AssignMultiply => checkCompoundAssignment typeArithmeticOperation BinaryMultiply placeType
-      AssignDivide => checkCompoundAssignment typeArithmeticOperation BinaryDivide placeType
-      AssignRemainder => checkCompoundAssignment typeArithmeticOperation BinaryRemainder placeType
-      AssignBitAnd => checkCompoundAssignment typeBitwiseOperation BinaryBitAnd placeType
-      AssignBitOr => checkCompoundAssignment typeBitwiseOperation BinaryBitOr placeType
-      AssignBitXor => checkCompoundAssignment typeBitwiseOperation BinaryBitXor placeType
-      AssignShiftLeft => checkCompoundAssignment typeShiftOperation BinaryShiftLeft placeType
-      AssignShiftRight => checkCompoundAssignment typeShiftOperation BinaryShiftRight placeType
+      AssignAdd => checkCompoundAssignment typeArithmeticOperation BinaryAdd pathDivergedAfterTarget placeType
+      AssignSubtract => checkCompoundAssignment typeArithmeticOperation BinarySubtract pathDivergedAfterTarget placeType
+      AssignMultiply => checkCompoundAssignment typeArithmeticOperation BinaryMultiply pathDivergedAfterTarget placeType
+      AssignDivide => checkCompoundAssignment typeArithmeticOperation BinaryDivide pathDivergedAfterTarget placeType
+      AssignRemainder => checkCompoundAssignment typeArithmeticOperation BinaryRemainder pathDivergedAfterTarget placeType
+      AssignBitAnd => checkCompoundAssignment typeBitwiseOperation BinaryBitAnd pathDivergedAfterTarget placeType
+      AssignBitOr => checkCompoundAssignment typeBitwiseOperation BinaryBitOr pathDivergedAfterTarget placeType
+      AssignBitXor => checkCompoundAssignment typeBitwiseOperation BinaryBitXor pathDivergedAfterTarget placeType
+      AssignShiftLeft => checkCompoundAssignment typeShiftOperation BinaryShiftLeft pathDivergedAfterTarget placeType
+      AssignShiftRight => checkCompoundAssignment typeShiftOperation BinaryShiftRight pathDivergedAfterTarget placeType
     checkerStateAfterValue <- get
     setCurrentPathDiverges (pathDivergedAfterTarget || checkerStateAfterValue.inferenceState.currentPathDiverges)
     unless writeCheckRecordedForWriteback $
       checkWriteThroughReferences targetInfo.span referenceTypesWrittenThrough
     where
+      -- Only typing the value shows whether it is a reference, which runs after the target.
+      -- The order matters only when the target diverges: the value is then typed on the path
+      -- after the target, and if it is not a reference, or that fails, it is typed again
+      -- from the state before it, on the path before the assignment. When typing it blocks,
+      -- it is not known yet whether it is a reference, so the whole check waits.
+      inferCompoundAssignmentValue : (pathDivergedAfterTarget : Bool) -> StateT TypeCheckerState (Either CheckFailure) TcType
+      inferCompoundAssignmentValue False = inferExpression assignmentValue
+      inferCompoundAssignmentValue True = do
+        checkerStateBeforeValue <- get
+        let inferValueOnPathAfterTarget : StateT TypeCheckerState (Either CheckFailure) TcType
+            inferValueOnPathAfterTarget = do
+              setCurrentPathDiverges True
+              valueType <- inferExpression assignmentValue
+              liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences valueType)
+        case runStateT checkerStateBeforeValue inferValueOnPathAfterTarget of
+          Right (checkerStateAfterReference, referenceType@(TcReferenceType _ _)) => do
+            put checkerStateAfterReference
+            pure referenceType
+          Right _ => inferExpression assignmentValue
+          Left (Blocked awaitedSymbol) => blocked awaitedSymbol
+          Left (Failed _) => inferExpression assignmentValue
+
       -- The operand checks come first, so an open variable is reported at its binding, as
       -- the rule would report it. The rule's result is the place's own type unless the
       -- rule reads through the place, so rejecting such a place is enough for it to fit.
       checkCompoundAssignment :
            (operatorRule : String -> BinaryOperator -> SourceSpan -> TcType -> TcType -> StateT TypeCheckerState (Either CheckFailure) TcType)
         -> BinaryOperator
+        -> (pathDivergedAfterTarget : Bool)
         -> (placeType : TcType)
         -> StateT TypeCheckerState (Either CheckFailure) ()
-      checkCompoundAssignment operatorRule binaryOperator placeType = do
-        valueType <- inferExpression assignmentValue
+      checkCompoundAssignment operatorRule binaryOperator pathDivergedAfterTarget placeType = do
+        valueType <- inferCompoundAssignmentValue pathDivergedAfterTarget
         checkOperandTypeCanBeInferred placeType
         checkOperandTypeCanBeInferred valueType
         resolvedPlaceType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences placeType)

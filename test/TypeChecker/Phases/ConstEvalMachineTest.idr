@@ -359,6 +359,13 @@ mutableLocalTests = Test.do
     constantValuesOutcome "const N: u32 = { let mut a: u32; a += 1; a };"
       `shouldBe` Left (show (UninitializedPlace "a" (spanAt 1 34)))
 
+  -- The primitive value gives `a` a value before the target is read; a
+  -- reference is evaluated only after the target is borrowed.
+  test "only a primitive value may initialize the local that its compound assignment updates" $
+    ( constantValuesOutcome "const N: u32 = { let mut a: u32; a += { a = 1; 2 }; a };"
+    , constantValuesOutcome "const N: u32 = { let mut a: u32; a += &{ a = 1; 2 }; a };"
+    ) `shouldBe` (Right (expectedConstantValues [("N", ConstInteger 3)]), Left (show (UninitializedPlace "a" (spanAt 1 34))))
+
   test "a wildcard let evaluates its initializer and binds nothing" $
     constantValuesOutcome "const N: i32 = { let mut a = 1; let _ = { a = 2; 3 }; a };"
       `shouldBe` Right (expectedConstantValues [("N", ConstInteger 2)])
@@ -480,6 +487,19 @@ aggregateTests = Test.do
   test "an assignment evaluates its value before its indexed target, and so does a compound one" $
     constantValuesOutcome "const A: u32 = { let mut a = [0u32, 0]; let mut i = 0; a[i] = { i = 1; 7 }; a[0] * 10 + a[1] }; const B: u32 = { let mut a = [0u32, 0]; let mut i = 0; a[i] += { i = 1; 7 }; a[0] * 10 + a[1] };"
       `shouldBe` Right (expectedConstantValues [("A", ConstInteger 7), ("B", ConstInteger 7)])
+
+  -- As in Rust, `a[i] += &b` borrows its target before it evaluates `&b`.
+  test "a compound assignment of a reference evaluates its indexed, tuple or dereferenced target first" $
+    constantValuesOutcome "const A: u32 = { let mut a = [0u32, 0]; let mut i = 0; a[i] += &{ i = 1; 7 }; a[0] * 10 + a[1] }; const B: u8 = { let mut t = ([1u8, 1], 0); let mut i = 0; t.0[i] <<= &{ i = 1; 3u32 }; t.0[0] * 10 + t.0[1] }; const C: bool = { let mut a = [(true, 0), (true, 0)]; let mut i = 0; a[i].0 &= &{ i = 1; false }; !a[0].0 && a[1].0 }; const D: i32 = { let mut a = [1, 2]; let mut i = 0; *{ i += 1; &mut a[i] } *= &{ i = 5; i as i32 }; a[0] * 100 + a[1] };"
+      `shouldBe` Right (expectedConstantValues [("A", ConstInteger 70), ("B", ConstInteger 81), ("C", ConstBool True), ("D", ConstInteger 110)])
+
+  test "a compound assignment of a reference writes the place its target reached before the value changed the path to it" $
+    constantValuesOutcome "const A: i32 = { let mut a = [1, 1]; let mut b = [5, 5]; let mut r = &mut a; r[0] += &{ r = &mut b; 7 }; a[0] * 100 + b[0] }; const B: i32 = { let mut a = 1; let mut b = 5; let mut r = &mut a; *r += &{ r = &mut b; 7 }; a * 100 + b }; const C: i32 = { let mut a = [1, 1]; let mut b = [5, 5]; let mut r = &mut a; r[0] += { r = &mut b; 7 }; a[0] * 100 + b[0] };"
+      `shouldBe` Right (expectedConstantValues [("A", ConstInteger 805), ("B", ConstInteger 805), ("C", ConstInteger 112)])
+
+  test "a compound assignment of a reference checks its target's index before it evaluates the value" $
+    constantValuesOutcome "const N: i32 = { let mut a = [0, 0]; let i = 2; a[i] += &(1 / 0); a[0] };"
+      `shouldBe` Left (show (IndexOutOfBounds 2 2 (spanAt 1 49)))
 
   test "a copy of an aggregate does not change when the original does" $
     constantValuesOutcome "const N: i32 = { let mut a = [1, 2]; let b = a; a[0] = 9; b[0] * 10 + a[0] }; const M: i32 = { let mut m = [[1, 2], [3, 4]]; let row = m[0]; m[0][0] = 9; row[0] * 10 + m[0][0] };"

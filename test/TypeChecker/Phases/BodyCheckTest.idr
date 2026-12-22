@@ -3522,6 +3522,16 @@ unreachableBreakTests = Test.do
   test "a break whose value never finishes does not determine an expected loop result" $
     signaturesAndBodiesOutcome "fn f() -> i32 { loop { break (break 1, true); } }" `shouldBe` accepted
 
+  -- The value does not fit the expected type, and whether it finishes is not
+  -- known until N has a value.
+  test "a break whose value never finishes may wait for a constant declared later" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let x: (i32, i32) = loop { break (5u8, { let a: [i32; N] = [0; N]; return 1 }); }; 0 } const N: usize = 2;"
+      `shouldBe` accepted
+
+  test "a break value that finishes is a mismatch also when it waits for a constant declared later" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let x: (i32, i32) = loop { break (5u8, { let a: [i32; N] = [0; N]; 1 }); }; 0 } const N: usize = 2;"
+      `shouldBe` rejectedWith (TypeMismatch i32 u8 (spanAt 1 51))
+
   test "a break in a block after continue does not determine the loop result" $
     signaturesAndBodiesOutcome "fn f() -> i32 { let r = loop { continue; { break false; }; }; r }" `shouldBe` accepted
 
@@ -3535,6 +3545,18 @@ unreachableBreakTests = Test.do
   test "a compound assigned value runs before its target, so its break is reached" $
     signaturesAndBodiesOutcome "fn f() -> i32 { let mut a = [0]; loop { a[return 0] += { break true; 0 }; } }"
       `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 64))
+
+  test "a reference compound-assigned runs after its target, so its break after a return is not reached" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let mut a = [0]; loop { a[return 0] += &{ break true; 0 }; } }"
+      `shouldBe` accepted
+
+  test "a break in a reference compound-assigned to a target that finishes is reached" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let mut a = [0]; loop { a[0] += &{ break true; 0 }; } }"
+      `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 58))
+
+  test "a reference compound-assigned after a target that diverges may wait for a constant declared later" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let mut a = [0]; loop { a[return 0] += &{ break true; let b: [i32; N] = [0; N]; 0 }; } } const N: usize = 2;"
+      `shouldBe` accepted
 
 -- Indexing uses a range value, not only the range expression's syntax, and
 -- an exclusive slice endpoint may equal the array length (spec §9).
