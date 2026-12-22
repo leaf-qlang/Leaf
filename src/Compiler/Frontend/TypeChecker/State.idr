@@ -80,7 +80,7 @@ public export
 record TypeCheckerState where
   constructor MkTypeCheckerState
   typeTables                  : TypeTables
-  enclosingFunctionReturnType : Maybe LeafType                    -- declared return type of the function whose body pass B is checking; Nothing for a const initializer
+  enclosingFunctionReturnType : Maybe LeafType                    -- declared return type of the function whose body pass B is checking; Nothing for a const initializer and in an isolated const context
   inferenceState              : InferenceState                    -- pass B's (BodyCheck) scratch space for the one body it is checking right now
   topLevelItems               : SortedMap SymbolId ResolvedItem   -- maps each top-level item's symbol (const and fn for now) to that item's resolved AST node
   checkedBodies               : SortedSet SymbolId                -- set of functions whose bodies pass B (BodyCheck) has already finished

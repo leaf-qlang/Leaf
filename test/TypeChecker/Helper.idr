@@ -16,9 +16,11 @@ import Compiler.Frontend.Resolver.Validate
 import Compiler.Frontend.TypeChecker.ArrayValue
 import Compiler.Frontend.TypeChecker.ConstRules
 import Compiler.Frontend.TypeChecker.Data
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck
 import Compiler.Frontend.TypeChecker.Phases.ConstEval
 import Compiler.Frontend.TypeChecker.Phases.TypedAstTranslation
 import Compiler.Frontend.TypeChecker.State
+import Compiler.Frontend.TypeChecker.TcType
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.TypeChecker.TypeCheck
 import Compiler.Frontend.Validator.PostParseValidation
@@ -32,6 +34,7 @@ import Compiler.Frontend.QuantumAnnotations
 import Compiler.Frontend.Source
 import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.Syntax.Common
+import Compiler.Frontend.Syntax.Doc
 import Compiler.Frontend.Syntax.Name
 import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Token
@@ -279,6 +282,101 @@ localBindingTypes bindingName typeTables =
         (SymbolLocalBinding, ResolvedType leafType) =>
           if symbolInfo.declaredName == bindingName then Just leafType else Nothing
         _ => Nothing
+
+mutual
+  -- The count of every `qalloc(count);` statement, also inside a `loop`, which desugaring
+  -- wraps in a `return` when it ends the function body.
+  qallocCountsInBlock : Block ResolvedAstPhase -> List ResolvedExpr
+  qallocCountsInBlock block@(MkAstNode _ _ (MkBlockNode _ blockStatements finalExpression)) =
+    concatMap (\statement => qallocCountsInStatement (assert_smaller block statement)) blockStatements
+      ++ maybe [] (\tailExpression => qallocCountsInExpression (assert_smaller block tailExpression)) finalExpression
+
+  qallocCountsInStatement : Statement ResolvedAstPhase -> List ResolvedExpr
+  qallocCountsInStatement (MkAstNode _ _ statementNode) =
+    case statementNode of
+      StatementSemiExpression expression => qallocCountsInExpression expression
+      StatementExpression expression => qallocCountsInExpression expression
+      _ => []
+
+  qallocCountsInExpression : ResolvedExpr -> List ResolvedExpr
+  qallocCountsInExpression (MkAstNode _ _ expressionNode) =
+    case expressionNode of
+      ExprCall (MkAstNode _ _ (ExprBuiltin BuiltinQAlloc)) [count] => [count]
+      ExprLoop loopBody => qallocCountsInBlock loopBody
+      ExprReturn (Just returnValue) => qallocCountsInExpression returnValue
+      _ => []
+
+qallocCountsInItem : ResolvedItem -> List ResolvedExpr
+qallocCountsInItem (MkAstNode _ _ itemNode) =
+  case itemNode of
+    ItemFunction declaration => qallocCountsInBlock declaration.functionBody
+    _ => []
+
+||| Pass B in the middle of `fn f() -> i32 { let a = []; loop { return 1; ... } }`: inside a
+||| loop and a function that returns i32, on a diverged path, with an open general variable.
+enterLoopInFunctionBody : StateT TypeCheckerState (Either CheckFailure) ()
+enterLoopInFunctionBody = do
+  modify $ \currentState => { enclosingFunctionReturnType := Just (LeafPrimitiveType TypPrimI32) } currentState
+  ignore (liftInferenceOperationIntoTypeChecker (freshTypeVariable (MkSourceSpan "test-fixture.rs" (MkSourcePos 1 1) (MkSourcePos 1 1)) AnyTypeDomain))
+  pushEnclosingLoop UnitLoop
+  setCurrentPathDiverges True
+
+||| Check the count of the program's only `qalloc(count);` as an array length in an isolated
+||| const context, from the state of enterLoopInFunctionBody. Pass B cannot type a qalloc
+||| call yet, so the function that holds it is left out of passes A and B, which run on the
+||| other items first. Return the count and the state the check leaves.
+checkQallocCountInsideLoopInFunctionBody : String -> Either TypeError (ResolvedExpr, TypeCheckerState)
+checkQallocCountInsideLoopInFunctionBody = checkResolvedFixture checkCountAfterOtherItems "test-fixture.rs"
+  where
+    checkCountAfterOtherItems : ResolvedModule -> Either TypeError (ResolvedExpr, TypeCheckerState)
+    checkCountAfterOtherItems resolvedModule = do
+      let MkAstNode sourceFileInfo sourceFileMetadata (MkSourceFileNode sourceFileDocs resolvedItems) = resolvedModule.ast
+      let itemsWithoutQalloc = filter (null . qallocCountsInItem) resolvedItems
+      typeTables <- typeCheckSignaturesAndBodies
+        ({ ast := MkAstNode sourceFileInfo sourceFileMetadata (MkSourceFileNode sourceFileDocs itemsWithoutQalloc) } resolvedModule)
+      let initialState = MkTypeCheckerState typeTables Nothing emptyInferenceState (fromList (concatMap topLevelItemEntries resolvedItems)) empty empty
+      case concatMap qallocCountsInItem resolvedItems of
+        [count] =>
+          case execStateT initialState (enterLoopInFunctionBody >> checkInIsolatedConstContext (checkArrayLengthExpression count)) of
+            Right finalState => Right (count, finalState)
+            Left (Failed typeError) => Left typeError
+            Left (Blocked _) => unreachable __FILE__ {function = "checkQallocCountInsideLoopInFunctionBody"} {reason = "passes A and B have finished every item the count can name"}
+        counts => assert_total $ idris_crash $ "Invalid array length fixture: it has " ++ show (length counts) ++ " qalloc counts"
+
+||| `Right ()` when the count of the program's `qalloc(count);` checks as an array length,
+||| otherwise the error it reports, shown.
+export
+arrayLengthOutcome : String -> Either String ()
+arrayLengthOutcome inputProgram = bimap show (const ()) (checkQallocCountInsideLoopInFunctionBody inputProgram)
+
+||| The type committed for the count of the program's `qalloc(count);`.
+export
+committedArrayLengthType : String -> Either String (Maybe LeafType)
+committedArrayLengthType inputProgram = do
+  (count, finalState) <- mapFst show (checkQallocCountInsideLoopInFunctionBody inputProgram)
+  Right (lookup count.astInfo.nodeId finalState.typeTables.expressionTypes)
+
+||| The tables after checking the count of the program's `qalloc(count);`.
+export
+arrayLengthTables : String -> Either TypeError TypeTables
+arrayLengthTables inputProgram = map (\(_, finalState) => finalState.typeTables) (checkQallocCountInsideLoopInFunctionBody inputProgram)
+
+||| What the check of the count leaves of the state that enterLoopInFunctionBody set up.
+export
+enclosingBodyStateAfterArrayLengthCheck : String -> Either String (List String)
+enclosingBodyStateAfterArrayLengthCheck inputProgram = do
+  (_, finalState) <- mapFst show (checkQallocCountInsideLoopInFunctionBody inputProgram)
+  let inferenceState = finalState.inferenceState
+  Right
+    [ "return type " ++ maybe "none" show finalState.enclosingFunctionReturnType
+    , "enclosing loops " ++ show (length inferenceState.enclosingLoops)
+    , "path diverges " ++ show inferenceState.currentPathDiverges
+    , "variables " ++ joinBy ", " (map describeVariable (SortedMap.toList inferenceState.inferenceVariables))
+    ]
+  where
+    describeVariable : (Nat, InferenceVariableState) -> String
+    describeVariable (variableId, OpenTypeVariable AnyTypeDomain _) = show variableId ++ " open"
+    describeVariable (variableId, _) = show variableId ++ " changed"
 
 ||| How writeback classified the storage of the local bindings named `bindingName`, in
 ||| declaration order, described in words so that a test can compare it.

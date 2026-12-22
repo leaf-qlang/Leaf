@@ -3604,6 +3604,120 @@ usizeTests = Test.do
     rejected (signaturesAndBodiesOutcome "fn f(a: [i32; 0]) { let s = &a[..=18446744073709551615usize]; }")
       `shouldBe` True
 
+-- The type of an array length, repeat count or qubit count. Each test checks the
+-- count of `qalloc` as pass B checks any length; see checkQallocCountInsideLoopInFunctionBody.
+arrayLengthTypeTests : List TestResult
+arrayLengthTypeTests = Test.do
+  test "an unsuffixed literal length has type usize" $
+    committedArrayLengthType "fn f() -> i32 { loop { qalloc(3); } }" `shouldBe` Right (Just usize)
+
+  test "arithmetic on unsuffixed literals has type usize as a length" $
+    committedArrayLengthType "fn f() -> i32 { loop { qalloc(2 + 2); } }" `shouldBe` Right (Just usize)
+
+  test "a usize constant can be a length" $
+    arrayLengthOutcome "const N: usize = 3; fn f() -> i32 { loop { qalloc(N); } }" `shouldBe` accepted
+
+  test "a cast to usize lets a u64 constant be a length" $
+    arrayLengthOutcome "const N: u64 = 3; fn f() -> i32 { loop { qalloc(N as usize); } }" `shouldBe` accepted
+
+  test "a u64 length is not converted to usize" $
+    arrayLengthOutcome "const N: u64 = 3; fn f() -> i32 { loop { qalloc(N); } }"
+      `shouldBe` rejectedWith (IncorrectArrayLengthType u64 (spanAt 1 49))
+
+  test "a sum of u8 values is not a length" $
+    arrayLengthOutcome "const N: u8 = 3; fn f() -> i32 { loop { qalloc(N + 1); } }"
+      `shouldBe` rejectedWith (IncorrectArrayLengthType u8 (spanAt 1 48))
+
+  test "a suffixed literal length must have the suffix usize" $
+    arrayLengthOutcome "fn f() -> i32 { loop { qalloc(3u8); } }"
+      `shouldBe` rejectedWith (IncorrectArrayLengthType u8 (spanAt 1 31))
+
+  test "a bool is not a length" $
+    arrayLengthOutcome "fn f() -> i32 { loop { qalloc(true); } }"
+      `shouldBe` rejectedWith (IncorrectArrayLengthType bool (spanAt 1 31))
+
+  test "an unsuffixed float literal is not a length" $
+    arrayLengthOutcome "fn f() -> i32 { loop { qalloc(2.0); } }"
+      `shouldBe` rejectedWith (IncorrectArrayLengthType f64 (spanAt 1 31))
+
+  test "the unit value is not a length" $
+    arrayLengthOutcome "fn f() -> i32 { loop { qalloc(()); } }"
+      `shouldBe` rejectedWith (IncorrectArrayLengthType unit (spanAt 1 31))
+
+  test "an array length whose own type is open cannot be inferred" $
+    arrayLengthOutcome "fn f() -> i32 { loop { qalloc([]); } }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 31))
+
+  test "an unsuffixed literal length must fit usize" $
+    arrayLengthOutcome "fn f() -> i32 { loop { qalloc(18446744073709551616); } }"
+      `shouldBe` rejectedWith (IntegerLiteralOutOfRange 18446744073709551616 usize (spanAt 1 31))
+
+  test "a suffixed literal length must first fit its own type" $
+    arrayLengthOutcome "fn f() -> i32 { loop { qalloc(256u8); } }"
+      `shouldBe` rejectedWith (IntegerLiteralOutOfRange 256 u8 (spanAt 1 31))
+
+  test "a negated literal is not a length" $
+    arrayLengthOutcome "fn f() -> i32 { loop { qalloc(-1); } }"
+      `shouldBe` rejectedWith (InvalidUnaryOperand "-" usize (spanAt 1 31))
+
+  test "a mismatch inside a length keeps its own diagnostic" $
+    arrayLengthOutcome "const fn size(x: u32) -> usize { 3 } fn f() -> i32 { loop { qalloc(size(true)); } }"
+      `shouldBe` rejectedWith (TypeMismatch u32 bool (spanAt 1 73))
+
+  test "a block's tail of another type is a mismatch at the tail" $
+    arrayLengthOutcome "const N: u64 = 3; fn f() -> i32 { loop { qalloc({ N }); } }"
+      `shouldBe` rejectedWith (TypeMismatch usize u64 (spanAt 1 51))
+
+  test "an if branch of another type is a mismatch at the branch's value" $
+    arrayLengthOutcome "const N: u8 = 3; fn f() -> i32 { loop { qalloc(if true { 4 } else { N }); } }"
+      `shouldBe` rejectedWith (TypeMismatch usize u8 (spanAt 1 69))
+
+  test "a break value of another type is a mismatch at the value" $
+    arrayLengthOutcome "fn f() -> i32 { loop { qalloc(loop { break 3u8; }); } }"
+      `shouldBe` rejectedWith (TypeMismatch usize u8 (spanAt 1 44))
+
+  test "a length that never produces a value has no wrong type" $
+    arrayLengthOutcome "fn f() -> i32 { loop { qalloc((loop {}, 1).0); } }" `shouldBe` accepted
+
+-- A length is checked apart from the body it is written in. Post-parse validation rejects a
+-- jump out of an array length or a repeat count, so only a `qalloc` count can hold one here.
+isolatedConstContextTests : List TestResult
+isolatedConstContextTests = Test.do
+  test "a loop inside a constant expression keeps its own break and continue" $
+    arrayLengthOutcome "fn f() -> i32 { loop { qalloc({ let mut k = 0; while k < 3 { k += 1; if k == 2 { continue; } } loop { break; } k }); } }" `shouldBe` accepted
+
+  test "break cannot leave a constant expression for the body around it" $
+    arrayLengthOutcome "fn f() -> i32 { loop { qalloc({ break; 3 }); } }"
+      `shouldBe` rejectedWith (InvalidConstantControlFlow "break" (spanAt 1 33))
+
+  test "continue cannot leave a constant expression for the body around it" $
+    arrayLengthOutcome "fn f() -> i32 { loop { qalloc({ continue; 3 }); } }"
+      `shouldBe` rejectedWith (InvalidConstantControlFlow "continue" (spanAt 1 33))
+
+  test "return cannot leave a constant expression for the body around it" $
+    arrayLengthOutcome "fn f() -> i32 { loop { qalloc({ return 1; 3 }); } }"
+      `shouldBe` rejectedWith (InvalidConstantControlFlow "return" (spanAt 1 33))
+
+  test "a break after an inner loop cannot leave a constant expression" $
+    arrayLengthOutcome "fn f() -> i32 { loop { qalloc({ while true { break; } break 3; }); } }"
+      `shouldBe` rejectedWith (InvalidConstantControlFlow "break" (spanAt 1 55))
+
+  test "a return inside an inner loop cannot leave a constant expression" $
+    arrayLengthOutcome "fn f() -> i32 { loop { qalloc({ loop { return 1; } }); } }"
+      `shouldBe` rejectedWith (InvalidConstantControlFlow "return" (spanAt 1 40))
+
+  test "a constant expression defaults its own open variables" $
+    bimap show (localBindingTypes "x") (arrayLengthTables "fn f() -> i32 { loop { qalloc({ let x = 7; 3 }); } }")
+      `shouldBe` Right [i32]
+
+  test "a constant expression must infer its own types" $
+    arrayLengthOutcome "fn f() -> i32 { loop { qalloc({ let x = []; 3 }); } }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 37))
+
+  test "the body around a constant expression keeps its inference state and return type" $
+    enclosingBodyStateAfterArrayLengthCheck "fn f() -> i32 { loop { qalloc({ let x = 7; 3 }); } }"
+      `shouldBe` Right ["return type i32", "enclosing loops 1", "path diverges True", "variables 0 open"]
+
 export
 runBodyCheckTests : IO Bool
 runBodyCheckTests =
@@ -3642,6 +3756,8 @@ runBodyCheckTests =
     , effectOrderTests
     , callableComponentTests
     , memberTests
+    , arrayLengthTypeTests
+    , isolatedConstContextTests
     -- The groups below wait for steps 9 to 11; restore them as those steps land.
     -- , qubitAllocationTests
     -- , gateTests

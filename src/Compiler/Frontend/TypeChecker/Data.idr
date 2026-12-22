@@ -215,7 +215,7 @@ data TypeError
   | DivisionByZeroInConstant SourceSpan
   | TurnsDenominatorOutOfRange Integer SourceSpan              -- constant denominator of turns(n, d) outside 1..2^62
   | ConstEvaluationLimitExceeded SourceSpan                    -- constant evaluation ran out of steps
-  | InvalidConstantControlFlow String SourceSpan               -- jump keyword leaving a constant expression, ex: [0; { break; 3 }]
+  | InvalidConstantControlFlow String SourceSpan               -- jump keyword leaving a constant expression, ex: qalloc({ break; 3 })
   -- Expressions, patterns and places
   | UnknownMember String SourceSpan                            -- member name; no supported type has named fields or methods
   | InvalidBuiltinContext String SourceSpan                    -- builtin used outside a call or a valid position, ex: let m = measr;

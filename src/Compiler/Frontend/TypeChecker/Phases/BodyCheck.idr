@@ -178,6 +178,29 @@ isPreludeFunction (MkAstNode calleeInfo calleeMetadata (ExprName (MkAstNode name
 isPreludeFunction _ = pure False
 
 --------------------------------------------------------------------------------
+-- Pass B: isolated const contexts
+--------------------------------------------------------------------------------
+
+||| Checks a constant expression written in the middle of a body, such as the length in
+||| `let c: [i32; N];`, apart from that body. The check starts from an empty inference state,
+||| outside any loop and function, and ends with its own writeback, which commits its types
+||| and defaults its open variables on the spot. This is sound because the resolver rejects a
+||| constant expression that names a local declared outside it, so no variable is shared with
+||| the body. The body's inference state and return type are then put back.
+export
+checkInIsolatedConstContext : StateT TypeCheckerState (Either CheckFailure) a -> StateT TypeCheckerState (Either CheckFailure) a
+checkInIsolatedConstContext checkConstantExpression = do
+  checkerStateOfEnclosingBody <- get
+  modify $ \currentState => { enclosingFunctionReturnType := Nothing, inferenceState := emptyInferenceState } currentState
+  checkResult <- checkConstantExpression
+  writeBackInferenceResults
+  modify $ \currentState =>
+    { enclosingFunctionReturnType := checkerStateOfEnclosingBody.enclosingFunctionReturnType
+    , inferenceState := checkerStateOfEnclosingBody.inferenceState
+    } currentState
+  pure checkResult
+
+--------------------------------------------------------------------------------
 -- Pass B: expressions and statements
 --------------------------------------------------------------------------------
 
@@ -418,6 +441,8 @@ mutual
       -- value. In a `loop` checked against an expected type, a break whose path has not
       -- diverged has its value checked against that type instead, and a bare one has `()`
       -- checked against it at the `break`, as in Rust; an unreachable one is only typed.
+      -- Post-parse validation lets a qalloc count jump to a loop or function around it. The
+      -- count is a constant expression, checked outside both, so no jump may leave it.
       ExprBreak breakValue => do
         checkerStateBeforeBreak <- get
         let breakValueSpan = maybe expressionInfo.span (\value => value.astInfo.span) breakValue
@@ -425,7 +450,10 @@ mutual
               checkerStateBeforeBreak.inferenceState.currentPathDiverges
                 || checkerStateBeforeBreak.inferenceState.enclosingBlockStartedOnDivergedPath
         case checkerStateBeforeBreak.inferenceState.enclosingLoops of
-          [] => unreachable __FILE__ {function = "inferExpression"} {reason = "post-parse validation rejects a break outside a loop"}
+          [] =>
+            case checkerStateBeforeBreak.enclosingFunctionReturnType of
+              Nothing => liftTypeError (InvalidConstantControlFlow "break" expressionInfo.span)
+              Just _ => unreachable __FILE__ {function = "inferExpression"} {reason = "post-parse validation rejects a break outside a loop"}
           UnitLoop :: _ =>
             case breakValue of
               Nothing => pure TcNeverType
@@ -459,11 +487,16 @@ mutual
                   pushEnclosingLoop (ValueLoop (Just newJoinedBreakValueType))
                 _ => unreachable __FILE__ {function = "inferExpression"} {reason = "checking a break value changed the innermost enclosing loop"}
             pure TcNeverType
-      ExprContinue => pure TcNeverType
+      ExprContinue => do
+        checkerState <- get
+        case (checkerState.inferenceState.enclosingLoops, checkerState.enclosingFunctionReturnType) of
+          ([], Nothing) => liftTypeError (InvalidConstantControlFlow "continue" expressionInfo.span)
+          ([], Just _) => unreachable __FILE__ {function = "inferExpression"} {reason = "post-parse validation rejects a continue outside a loop"}
+          _ => pure TcNeverType
       ExprReturn returnValue => do
         checkerState <- get
         case checkerState.enclosingFunctionReturnType of
-          Nothing => unreachable __FILE__ {function = "inferExpression"} {reason = "post-parse validation rejects a return outside a function body"}
+          Nothing => liftTypeError (InvalidConstantControlFlow "return" expressionInfo.span)
           -- Desugaring appends `return ();` to a body without a final expression, even when
           -- the body has already returned on every path. When it is unreachable, its `()` is
           -- recorded but not compared with the function's result type.
@@ -834,6 +867,21 @@ mutual
             referenceTypesReborrowedThrough <- referenceTypesWrittenThroughToReachPlace resolvedExpression
             checkMutableBorrowThroughReferences expressionInfo.span referenceTypesReborrowedThrough
           _ => pure ()
+
+  ||| Checks an array length, a repeat count or a qubit count against `usize`. A length of
+  ||| another type is IncorrectArrayLengthType instead of TypeMismatch. A block, an `if` and a
+  ||| `loop` pass `usize` on to each value they may produce, as in Rust, so a value of another
+  ||| type is a TypeMismatch where it is written: at `N` in `[0; { N }]`.
+  export
+  checkArrayLengthExpression : (lengthExpression : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) ()
+  checkArrayLengthExpression lengthExpression@(MkAstNode lengthInfo _ lengthNode) =
+    case lengthNode of
+      ExprBlock _ => checkExpression (TcPrimitiveType TypPrimUsize) lengthExpression
+      ExprIf _ => checkExpression (TcPrimitiveType TypPrimUsize) lengthExpression
+      ExprLoop _ => checkExpression (TcPrimitiveType TypPrimUsize) lengthExpression
+      _ => do
+        lengthType <- inferExpression lengthExpression
+        checkArrayLengthType lengthInfo.span lengthType
 
   ||| The qualifiers and the initializer marker are checked before the initializer. With an
   ||| annotation, the initializer is checked against it; without one, the initializer's type

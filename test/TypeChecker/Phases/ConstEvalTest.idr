@@ -112,18 +112,6 @@ constantControlFlowTests = Test.do
     typeCheckOutcome "fn f() { let a: [i32; 3] = [0; { let mut k = 0; loop { k += 1; if k == 3 { break; } } k }]; }"
       `shouldBe` accepted
 
-  test "break cannot leave a length expression" $
-    typeCheckOutcome "fn f() { loop { let a = [0; { break; 3 }]; } }"
-      `shouldBe` rejectedWith (InvalidConstantControlFlow "break" (spanAt 1 31))
-
-  test "continue cannot leave a length expression" $
-    typeCheckOutcome "fn f() { loop { let a = [0; { continue; 3 }]; } }"
-      `shouldBe` rejectedWith (InvalidConstantControlFlow "continue" (spanAt 1 31))
-
-  test "return cannot leave a length expression" $
-    typeCheckOutcome "fn f() -> i32 { let a = [0; { return 1; 3 }]; 0 }"
-      `shouldBe` rejectedWith (InvalidConstantControlFlow "return" (spanAt 1 31))
-
 -- Interpreter storage, frames and exported constants (spec §9 slices, §34
 -- tuple projection, §46 const functions and §51 references).
 constantStorageTests : List TestResult

@@ -139,6 +139,31 @@ typeTupleIndexing tupleIndexingSpan tupleType componentIndex = do
     _ => reportNotIndexable tupleIndexingSpan resolvedTupleType
 
 --------------------------------------------------------------------------------
+-- Pass B: array lengths
+--------------------------------------------------------------------------------
+
+reportIncorrectArrayLengthType : (lengthSpan : SourceSpan) -> (resolvedLengthType : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
+reportIncorrectArrayLengthType lengthSpan resolvedLengthType = do
+  checkerState <- get
+  case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables resolvedLengthType of
+    Just lengthLeafType => liftTypeError (IncorrectArrayLengthType lengthLeafType lengthSpan)
+    Nothing => liftTypeError (CannotInferType lengthSpan)
+
+||| An array length, a repeat count and a qubit count have type `usize`. As in Rust, a type
+||| that is still open becomes `usize`, so an unsuffixed literal needs no suffix, but no other
+||| type is converted: even a `u64` needs `as usize`. A length of type `!` never produces a
+||| value, so it fits, as it does wherever a type is expected.
+export
+checkArrayLengthType : (lengthSpan : SourceSpan) -> (lengthType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+checkArrayLengthType lengthSpan lengthType = do
+  resolvedLengthType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences lengthType)
+  case resolvedLengthType of
+    TcNeverType => pure ()
+    _ => do
+      lengthTypeIsUsize <- unifyAndReturnWhetherTypesMatch lengthSpan False (TcPrimitiveType TypPrimUsize) resolvedLengthType
+      unless lengthTypeIsUsize $ reportIncorrectArrayLengthType lengthSpan resolvedLengthType
+
+--------------------------------------------------------------------------------
 -- Pass B: repeat expressions
 --------------------------------------------------------------------------------
 
