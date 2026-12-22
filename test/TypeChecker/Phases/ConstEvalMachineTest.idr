@@ -464,12 +464,13 @@ aggregateTests = Test.do
 
   -- In S and U the shift is at the element's type, u8, not at the amount's.
   test "an assignment writes an element or a tuple field, and a compound assignment updates one at its type" $
-    constantValuesOutcome "const A: [i32; 3] = { let mut a = [1, 2, 3]; a[1] = 20; a[2] *= 3; a }; const T: (i32, [i32; 2]) = { let mut t = (1, [2, 3]); t.1[0] = 7; t.0 += 5; t }; const S: [u8; 1] = { let mut a: [u8; 1] = [200]; a[0] <<= 1u32; a }; const U: (u8, bool) = { let mut t: (u8, bool) = (200, true); t.0 <<= 1u32; t };"
+    constantValuesOutcome "const A: [i32; 3] = { let mut a = [1, 2, 3]; a[1] = 20; a[2] *= 3; a }; const T: (i32, [i32; 2]) = { let mut t = (1, [2, 3]); t.1[0] = 7; t.0 += 5; t }; const S: [u8; 1] = { let mut a: [u8; 1] = [200]; a[0] <<= 1u32; a }; const U: (u8, bool) = { let mut t: (u8, bool) = (200, true); t.0 <<= 1u32; t }; const V: (i32, i32, i32) = { let mut v = (1, 2, 3); v.2 = 9; v };"
       `shouldBe` Right (expectedConstantValues
                    [ ("A", ConstArray (arrayValueOfElements [ConstInteger 1, ConstInteger 20, ConstInteger 9]))
                    , ("T", ConstTuple (ConstInteger 6 ::: [ConstArray (arrayValueOfElements [ConstInteger 7, ConstInteger 3])]))
                    , ("S", ConstArray (arrayValueOfElements [ConstInteger 144]))
                    , ("U", ConstTuple (ConstInteger 144 ::: [ConstBool True]))
+                   , ("V", ConstTuple (ConstInteger 1 ::: [ConstInteger 2, ConstInteger 9]))
                    ])
 
   test "an assignment evaluates its value before its indexed target, and so does a compound one" $
@@ -492,9 +493,9 @@ aggregateTests = Test.do
     constantValuesOutcome "const N: i32 = { let (a, (b, _), [c, d]) = (1, (2, 3), [4, 5]); a * 1000 + b * 100 + c * 10 + d };"
       `shouldBe` Right (expectedConstantValues [("N", ConstInteger 1245)])
 
-  test "a tuple pattern without an initializer binds names that hold no value until assigned" $
-    constantValuesOutcome "const N: i32 = { let (a, b); a = 1; b = 2; a * 10 + b };"
-      `shouldBe` Right (expectedConstantValues [("N", ConstInteger 12)])
+  test "a tuple or an array pattern without an initializer binds names that hold no value until assigned" $
+    constantValuesOutcome "const N: i32 = { let (a, b); a = 1; b = 2; a * 10 + b }; const M: i32 = { let [a, b]: [i32; 2]; a = 3; b = 4; a * 10 + b };"
+      `shouldBe` Right (expectedConstantValues [("N", ConstInteger 12), ("M", ConstInteger 34)])
 
 constantDependencyTests : List TestResult
 constantDependencyTests = Test.do
@@ -517,6 +518,10 @@ constantDependencyTests = Test.do
   test "a cycle through a checked function waits on the constants involved" $
     constantValuesOutcome "const A: i32 = get(); const B: i32 = A; const fn get() -> i32 { B }"
       `shouldBe` Left (show (CyclicDeclaration ["B", "A"] (spanAt 1 7)))
+
+  test "a float or a unit constant is read as its value" $
+    constantValuesOutcome "const F: f64 = 1.5; const G: f64 = F + 1.0; const U: () = (); const V: () = U;"
+      `shouldBe` Right (expectedConstantValues [("F", ConstFloat 1.5), ("G", ConstFloat 2.5), ("U", ConstUnit), ("V", ConstUnit)])
 
   test "a projected constant retains its sparse updates and is independent of a local copy" $
     let array = arrayValueWithElementUpdated 9999999 (const (ConstInteger 9)) (repeatedArrayValue 10000000 (ConstInteger 1))
@@ -612,9 +617,22 @@ referenceTests = Test.do
     constantValuesOutcome "const A: [u32; 3] = [4, 5, 6]; const fn second(xs: &[u32]) -> u32 { xs[1] } const B: u32 = second(&A); const C: u32 = { let r = &A[2]; *r };"
       `shouldBe` Right (expectedConstantValues [("A", ConstArray (arrayValueOfElements [ConstInteger 4, ConstInteger 5, ConstInteger 6])), ("B", ConstInteger 5), ("C", ConstInteger 6)])
 
-  test "reading through a returned reference to a callee's local is EscapingReference at the borrow" $
-    constantValuesOutcome "const fn r() -> &u32 { let x = 5; &x } const N: u32 = *r();"
-      `shouldBe` Left (show (EscapingReference (spanAt 1 35)))
+  test "reading through a returned reference to a callee's local or parameter is EscapingReference at the borrow" $
+    ( constantValuesOutcome "const fn r() -> &u32 { let x = 5; &x } const N: u32 = *r();"
+    , constantValuesOutcome "const fn r(x: u32) -> &u32 { &x } const N: u32 = *r(5);"
+    ) `shouldBe` (Left (show (EscapingReference (spanAt 1 35))), Left (show (EscapingReference (spanAt 1 30))))
+
+  -- The return leaves an inner block first, and then the function, whose local
+  -- it must still release.
+  test "a break or a return releases the storage of every block it leaves" $
+    ( constantValuesOutcome "const N: i32 = { let r = loop { let x = 5; break &x; }; *r };"
+    , constantValuesOutcome "const fn f() -> &i32 { let x = 5; { return &x; } } const N: i32 = *f();"
+    ) `shouldBe` (Left (show (EscapingReference (spanAt 1 50))), Left (show (EscapingReference (spanAt 1 44))))
+
+  test "a block still releases its own local when an inner block or a call ended before it" $
+    ( constantValuesOutcome "const N: i32 = { let r = { let x = 5; { let y = 1; } &x }; *r };"
+    , constantValuesOutcome "const fn f() {} const N: i32 = { let r = { let x = 5; f(); &x }; *r };"
+    ) `shouldBe` (Left (show (EscapingReference (spanAt 1 54))), Left (show (EscapingReference (spanAt 1 60))))
 
   test "writing through a reference to a finished block's local is EscapingReference at the borrow" $
     constantValuesOutcome "const N: i32 = { let s = { let mut y = 2; &mut y }; *s = 3; 0 };"
@@ -658,11 +676,14 @@ sliceAndRangeTests = Test.do
     constantValuesOutcome "const N: i32 = { let a = [1, 2, 3, 4, 5]; let s = &a[1..3]; s[2] };"
       `shouldBe` Left (show (IndexOutOfBounds 2 2 (spanAt 1 61)))
 
-  -- As in Rust and in pass B's check of literal endpoints, a backwards range is
-  -- reported before an end past the length.
   test "a range that runs backwards at run time is BackwardsRange at the range" $
+    constantValuesOutcome "const N: i32 = { let a = [1, 2, 3]; let i = 2usize; let j = 1usize; let s = &a[i..j]; 0 };"
+      `shouldBe` Left (show (BackwardsRange 2 RangeExclusive 1 (spanAt 1 80)))
+
+  -- As in Rust and in pass B's check of literal endpoints.
+  test "a range start past the length is reported before an end past it and before a backwards range" $
     constantValuesOutcome "const N: i32 = { let a = [1, 2, 3]; let i = 5usize; let j = 4usize; let s = &a[i..j]; 0 };"
-      `shouldBe` Left (show (BackwardsRange 5 RangeExclusive 4 (spanAt 1 80)))
+      `shouldBe` Left (show (IndexOutOfBounds 5 3 (spanAt 1 78)))
 
   test "a range end past the length is IndexOutOfBounds at the indexing" $
     constantValuesOutcome "const N: i32 = { let a = [1, 2, 3]; let j = 4usize; let s = &a[..j]; 0 };"
@@ -671,6 +692,11 @@ sliceAndRangeTests = Test.do
   test "a range start past the length is IndexOutOfBounds at the indexing" $
     constantValuesOutcome "const N: i32 = { let a = [1, 2, 3]; let i = 4usize; let s = &a[i..]; 0 };"
       `shouldBe` Left (show (IndexOutOfBounds 4 3 (spanAt 1 62)))
+
+  test "an inclusive range past the array's end, or running backwards, is reported with its end as written" $
+    ( constantValuesOutcome "const N: i32 = { let a = [1, 2, 3]; let j = 3usize; let s = &a[..=j]; 0 };"
+    , constantValuesOutcome "const N: i32 = { let a = [1, 2, 3]; let i = 2usize; let j = 0usize; let s = &a[i..=j]; 0 };"
+    ) `shouldBe` (Left (show (IndexOutOfBounds 3 3 (spanAt 1 62))), Left (show (BackwardsRange 2 RangeInclusive 0 (spanAt 1 80))))
 
   test "a mutable array reference passed as a shared slice reference reaches the array's elements" $
     constantValuesOutcome "const N: i32 = { let mut a = [1, 2]; let r: &mut [i32; 2] = &mut a; let s: &[i32] = r; s[1] };"
@@ -736,14 +762,19 @@ publishedReferenceTests = Test.do
     constantValuesOutcome "const A: &i32 = { let r = &mut 5; *r += 1; &*r };"
       `shouldBe` Right (expectedConstantValues [("A", ConstReference (ConstInteger 6))])
 
+  test "a mutable reference coerced to a shared one is published as a shared one" $
+    constantValuesOutcome "const A: &i32 = { let r = &mut 5; *r += 1; r };"
+      `shouldBe` Right (expectedConstantValues [("A", ConstReference (ConstInteger 6))])
+
   test "a slice reference is published with the elements it covers" $
-    constantValuesOutcome "const A: [i32; 4] = [1, 2, 3, 4]; const S: &[i32] = &A[1..3]; const T: &[i32] = &[5, 6, 7][1..]; const U: &[i32] = &[8, 9]; const E: &[i32] = &A[4..];"
+    constantValuesOutcome "const A: [i32; 4] = [1, 2, 3, 4]; const S: &[i32] = &A[1..3]; const T: &[i32] = &[5, 6, 7][1..]; const U: &[i32] = &[8, 9]; const E: &[i32] = &A[4..]; const F: &[i32] = &(1, [5, 6, 7]).1[1..];"
       `shouldBe` Right (expectedConstantValues
                    [ ("A", ConstArray (arrayValueOfElements [ConstInteger 1, ConstInteger 2, ConstInteger 3, ConstInteger 4]))
                    , ("S", publishedArrayReference [2, 3])
                    , ("T", publishedArrayReference [6, 7])
                    , ("U", publishedArrayReference [8, 9])
                    , ("E", publishedArrayReference [])
+                   , ("F", publishedArrayReference [6, 7])
                    ])
 
   test "a slice of an array of the largest usize length is published without visiting every index" $
@@ -783,9 +814,10 @@ publishedReferenceTests = Test.do
     constantValuesOutcome "const S: &[i32] = &[1, 2, 3][1..]; const N: &[i32] = &S[..3];"
       `shouldBe` Left (show (IndexOutOfBounds 3 2 (spanAt 1 55)))
 
-  test "a mutable reference in a constant's value is NotAConstantExpression at its borrow" $
-    constantValuesOutcome "const R: &mut [i32; 1] = &mut [5];"
-      `shouldBe` Left (show (NotAConstantExpression (spanAt 1 26)))
+  test "a mutable reference to an array or a slice in a constant's value is NotAConstantExpression at its borrow" $
+    ( constantValuesOutcome "const R: &mut [i32; 1] = &mut [5];"
+    , constantValuesOutcome "const S: &mut [i32] = &mut [1, 2];"
+    ) `shouldBe` (Left (show (NotAConstantExpression (spanAt 1 26))), Left (show (NotAConstantExpression (spanAt 1 23))))
 
   test "a mutable reference nested in a constant's value is NotAConstantExpression at its borrow" $
     constantValuesOutcome "const R: (i32, & &mut i32) = (1, & &mut 5);"
@@ -909,6 +941,20 @@ stepBudgetTests = Test.do
   test "a write into a copy of a constant takes a step for each element the copy's array holds, once per copy" $
     constantValuesOutcome "const A: [u8; 30000] = { let mut a = [0u8; 30000]; let mut i = 0; while i < 30000 { a[i] = 1; i += 1; } a }; const C: u8 = { let mut c = A; let mut j = 0; while j < 40 { c[j] = 2; j += 1; } c[0] }; const B: u8 =\n{ let mut j = 0; while j < 40 { let mut b = A; b[0] = 2; j += 1; } 0 };"
       `shouldBe` Left (show (ConstEvaluationLimitExceeded (spanAt 2 1)))
+
+  -- A's 30000 elements lie two levels down, so each of B's 40 writes into a
+  -- fresh copy converts them after the tuple and the outer array.
+  test "a write into a nested part of a copy of a constant takes a step for each element of every level on its way" $
+    constantValuesOutcome "const A: (u8, [[u8; 30000]; 1]) = { let mut a = [0u8; 30000]; let mut i = 0; while i < 30000 { a[i] = 1; i += 1; } (0, [a]) }; const B: u8 =\n{ let mut j = 0; while j < 40 { let mut b = A; b.1[0][5] = 2; j += 1; } 0 };"
+      `shouldBe` Left (show (ConstEvaluationLimitExceeded (spanAt 2 1)))
+
+  -- 10000 writes convert the 200 elements 10000 times, 2000000 steps; the loop
+  -- alone fits the budget.
+  test "a write into a copy of a constant tuple takes a step for each of its elements" $
+    let tupleType = "(" ++ concat (replicate 199 "u8, ") ++ "u8)"
+        tupleValue = "(" ++ concat (replicate 199 "0, ") ++ "0)"
+    in constantValuesOutcome "const T: \{tupleType} = \{tupleValue}; const N: u8 =\n{ let mut i = 0; while i < 10000 { let mut t = T; t.0 = 1; i += 1; } 0 };"
+         `shouldBe` Left (show (ConstEvaluationLimitExceeded (spanAt 2 1)))
 
   test "unbounded recursion exhausts the budget at the top-level call" $
     constantValuesOutcome "const fn recurse(n: u32) -> u32 { recurse(n) } const A: u32 =\nrecurse(1);"

@@ -577,10 +577,10 @@ arrayElementPlace elementIndex arrayPlace =
     _ :: _ => { placePendingSteps $= (++ [PendingArrayElement elementIndex]) } arrayPlace
 
 ||| The extent a range selects from an array or a slice of a given length, with
-||| Rust's checks in Rust's order, as pass B checks literal endpoints: a range
-||| whose start is past its end is BackwardsRange at the range, and then an end
-||| or a start past the length is IndexOutOfBounds at the whole indexing. An
-||| inclusive end e stops the slice where the exclusive end e + 1 would. The
+||| Rust's checks in Rust's order, as pass B checks literal endpoints: a start
+||| and then an end past the length is IndexOutOfBounds at the whole indexing,
+||| and then a range whose start is past its end is BackwardsRange at the range.
+||| An inclusive end e stops the slice where the exclusive end e + 1 would. The
 ||| endpoints are `usize` values, so neither is negative.
 sliceExtentOfRange : (indexingSpan : SourceSpan) -> (rangeSpan : SourceSpan) -> (indexedLength : Nat) -> (rangeStart : Maybe Integer) -> RangeOperator -> (rangeEnd : Maybe Integer) -> Either TypeError MachineSliceExtent
 sliceExtentOfRange indexingSpan rangeSpan indexedLength rangeStart rangeOperator rangeEnd = do
@@ -588,16 +588,16 @@ sliceExtentOfRange indexingSpan rangeSpan indexedLength rangeStart rangeOperator
       sliceEndIndex = case rangeEnd of
                         Just endValue => if rangeOperator == RangeInclusive then endValue + 1 else endValue
                         Nothing => natToInteger indexedLength
+  case rangeStart of
+    Just startValue => when (startValue > natToInteger indexedLength) $ Left (IndexOutOfBounds startValue indexedLength indexingSpan)
+    Nothing => Right ()
+  case rangeEnd of
+    Just endValue => when (sliceEndIndex > natToInteger indexedLength) $ Left (IndexOutOfBounds endValue indexedLength indexingSpan)
+    Nothing => Right ()
   case (rangeStart, rangeEnd) of
     (Just startValue, Just endValue) =>
       when (startValue > sliceEndIndex) $ Left (BackwardsRange startValue rangeOperator endValue rangeSpan)
     _ => Right ()
-  case rangeEnd of
-    Just endValue => when (sliceEndIndex > natToInteger indexedLength) $ Left (IndexOutOfBounds endValue indexedLength indexingSpan)
-    Nothing => Right ()
-  case rangeStart of
-    Just startValue => when (startValue > natToInteger indexedLength) $ Left (IndexOutOfBounds startValue indexedLength indexingSpan)
-    Nothing => Right ()
   Right (MkMachineSliceExtent (integerToNat sliceStartIndex) (integerToNat (sliceEndIndex - sliceStartIndex)))
 
 ||| The slice place a range selects from an array or a slice place. A slice of

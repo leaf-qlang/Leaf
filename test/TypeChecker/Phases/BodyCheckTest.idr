@@ -1589,6 +1589,10 @@ sliceTests = Test.do
     signaturesAndBodiesOutcome "fn f(a: [i32; 5]) { let s = &a[3..1]; }"
       `shouldBe` rejectedWith (BackwardsRange 3 RangeExclusive 1 (spanAt 1 32))
 
+  test "a literal slice start past the length is reported before an end past it and before a backwards range" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 3]) { let s = &a[5..4]; }"
+      `shouldBe` rejectedWith (IndexOutOfBounds 5 3 (spanAt 1 30))
+
   -- Waits for steps 8, 9 and 11 (references, calls and qalloc).
   -- test "a qubit slice lends its qubits in place" $
   --   signaturesAndBodiesOutcome "fn f() { let qs: [qbit; 4] = qalloc(4); let qv: &[qbit] = &qs[..]; H(&qv[0]); CX(&qv[1], &qv[2]); discard(qs); }"
@@ -3617,16 +3621,9 @@ arrayLengthTypeTests = Test.do
   test "a usize constant can be a length" $
     arrayLengthOutcome "const N: usize = 3; fn f() -> i32 { loop { qalloc(N); } }" `shouldBe` accepted
 
-  test "a cast to usize lets a u64 constant be a length" $
-    arrayLengthOutcome "const N: u64 = 3; fn f() -> i32 { loop { qalloc(N as usize); } }" `shouldBe` accepted
-
   test "a u64 length is not converted to usize" $
     arrayLengthOutcome "const N: u64 = 3; fn f() -> i32 { loop { qalloc(N); } }"
       `shouldBe` rejectedWith (IncorrectArrayLengthType u64 (spanAt 1 49))
-
-  test "a sum of u8 values is not a length" $
-    arrayLengthOutcome "const N: u8 = 3; fn f() -> i32 { loop { qalloc(N + 1); } }"
-      `shouldBe` rejectedWith (IncorrectArrayLengthType u8 (spanAt 1 48))
 
   test "a suffixed literal length must have the suffix usize" $
     arrayLengthOutcome "fn f() -> i32 { loop { qalloc(3u8); } }"

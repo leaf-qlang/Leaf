@@ -38,10 +38,11 @@ integerLiteralIndexValue _ = Nothing
 
 ||| A slice range's literal endpoints must lie within a known array length. The start and
 ||| an exclusive end may equal the length, which gives an empty slice at the end; an
-||| inclusive end may not. As in Rust, a range that runs backwards is reported before an
-||| end past the length. An endpoint past the length is IndexOutOfBounds at the whole
-||| indexing expression, as rustc reports a failed element index. A range stored in a
-||| local first is checked at run time.
+||| inclusive end may not. An endpoint past the length is IndexOutOfBounds at the whole
+||| indexing expression, as rustc reports a failed element index, and a range that runs
+||| backwards is BackwardsRange at the range. As in Rust, a start past the length is
+||| reported first, then an end past the length, and then a backwards range. A range stored
+||| in a local first is checked at run time.
 checkLiteralSliceRangeBounds : (indexingSpan : SourceSpan) -> (arrayLength : Nat) -> (rangeIndex : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkLiteralSliceRangeBounds indexingSpan arrayLength (MkAstNode rangeInfo _ (ExprRange maybeStart (MkAstNode _ _ rangeOperator) maybeEnd)) = do
   let literalStartValue = maybeStart >>= integerLiteralIndexValue
@@ -49,21 +50,21 @@ checkLiteralSliceRangeBounds indexingSpan arrayLength (MkAstNode rangeInfo _ (Ex
       -- An inclusive end e stops the slice where the exclusive end e + 1 would.
       sliceEndOf : Nat -> Nat
       sliceEndOf endValue = if rangeOperator == RangeInclusive then S endValue else endValue
-  case (literalStartValue, literalEndValue) of
-    (Just startValue, Just endValue) =>
-      when (startValue > sliceEndOf endValue) $
-        liftTypeError (BackwardsRange (cast startValue) rangeOperator (cast endValue) rangeInfo.span)
-    _ => pure ()
-  case literalEndValue of
-    Just endValue =>
-      when (sliceEndOf endValue > arrayLength) $
-        liftTypeError (IndexOutOfBounds (cast endValue) arrayLength indexingSpan)
-    Nothing => pure ()
   case literalStartValue of
     Just startValue =>
       when (startValue > arrayLength) $
         liftTypeError (IndexOutOfBounds (cast startValue) arrayLength indexingSpan)
     Nothing => pure ()
+  case literalEndValue of
+    Just endValue =>
+      when (sliceEndOf endValue > arrayLength) $
+        liftTypeError (IndexOutOfBounds (cast endValue) arrayLength indexingSpan)
+    Nothing => pure ()
+  case (literalStartValue, literalEndValue) of
+    (Just startValue, Just endValue) =>
+      when (startValue > sliceEndOf endValue) $
+        liftTypeError (BackwardsRange (cast startValue) rangeOperator (cast endValue) rangeInfo.span)
+    _ => pure ()
 checkLiteralSliceRangeBounds _ _ _ = pure ()
 
 ||| `a[i]` indexes an array or a slice, behind any number of references. The index is

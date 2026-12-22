@@ -43,11 +43,11 @@ runArrayValueTests = runTests $ Test.do
     in (arrayValueLength updatedArray, arrayValueElementAt lastIndex updatedArray, arrayValueElementAt 0 updatedArray, arrayValueElementAt usizeMaximumLength updatedArray)
          `shouldBe` (usizeMaximumLength, Just 'y', Just 'x', Nothing)
 
-  test "a traversal visits the repeated element once, whatever the length, and each updated element once" $
-    let updatedArray = arrayValueWithElementUpdated 3 (const 2) (repeatedArrayValue usizeMaximumLength (the Integer 1))
-        (visitCount, tripledArray) = runState (the Nat 0) (traverseArrayValueStoredElements (\element => do modify S; pure (element * 3)) updatedArray)
-    in (visitCount, arrayValueLength tripledArray, arrayValueElementAt 3 tripledArray, arrayValueElementAt 0 tripledArray)
-         `shouldBe` (2, usizeMaximumLength, Just 6, Just 3)
+  test "a traversal visits the repeated element once, whatever the length, and then each updated element once, in index order" $
+    let updatedArray = arrayValueWithElementUpdated 3 (const 2) (arrayValueWithElementUpdated 5 (const 4) (repeatedArrayValue usizeMaximumLength (the Integer 1)))
+        (visitedElementsLastFirst, tripledArray) = runState (the (List Integer) []) (traverseArrayValueStoredElements (\element => do modify (element ::); pure (element * 3)) updatedArray)
+    in (reverse visitedElementsLastFirst, arrayValueLength tripledArray, map (\elementIndex => arrayValueElementAt elementIndex tripledArray) [0, 3, 5])
+         `shouldBe` ([1, 2, 4], usizeMaximumLength, [Just 3, Just 6, Just 12])
 
   test "an empty repeated array holds no element for a traversal to visit" $
     fst (runState (the Nat 0) (traverseArrayValueStoredElements (\element => do modify S; pure element) (repeatedArrayValue 0 'x')))
@@ -59,9 +59,10 @@ runArrayValueTests = runTests $ Test.do
     in (visitCount, arrayValueElementsInOrder overwrittenArray)
          `shouldBe` (2, ['y', 'z'])
 
-  test "setting one index twice keeps the repeated element at the indexes not set" $
-    arrayValueElementsInOrder (arrayValueWithElementUpdated 0 (const 'z') (arrayValueWithElementUpdated 0 (const 'y') (repeatedArrayValue 2 'x')))
-      `shouldBe` ['z', 'x']
+  test "setting one index twice, and then another, keeps the repeated element at the index not set" $
+    let setTwiceArray = arrayValueWithElementUpdated 0 (const 'z') (arrayValueWithElementUpdated 0 (const 'y') (repeatedArrayValue 3 'x'))
+    in arrayValueElementsInOrder (arrayValueWithElementUpdated 1 (const 'w') setTwiceArray)
+         `shouldBe` ['z', 'w', 'x']
 
   test "arrays with the same elements are equal however they hold them" $
     ( arrayValueOfElements [the Integer 7, 7, 7] == repeatedArrayValue 3 7
