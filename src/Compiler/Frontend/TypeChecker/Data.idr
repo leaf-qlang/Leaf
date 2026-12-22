@@ -54,8 +54,7 @@ data ConstValue
 
 public export
 data Coercion
-  = FloatToAngle TypPrimName               -- an f32/f64 gate angle argument becomes this angle32/angle64
-  | ArrayToSlice Nat                       -- &[T; N] passed as &[T]; N kept so lowering can specialize
+  = ArrayToSlice Nat                       -- &[T; N] passed as &[T]; N kept so lowering can specialize
   | MutableToSharedReference               -- &mut T passed as &T
   | BitToBool                              -- a bit condition: `if b` means `if b == 1`
 
@@ -208,7 +207,8 @@ data TypeError
   | InvalidQuantumPattern String SourceSpan                    -- explanation of the invalid pattern: mixing integer and basis-string patterns in one qmatch, using _ in smatch.
   | CyclicDeclaration (List String) SourceSpan                 -- symbols involved in a declaration dependency cycle
   -- Constant evaluation
-  | NotAConstantExpression SourceSpan                          -- non-const or indirect call, for loop or quantum operation in a const context, or a mutable reference in a constant's value
+  | NotAConstantExpression SourceSpan                          -- non-const or indirect call, for loop or quantum operation in a const context, a mutable reference in a constant's value,
+                                                               -- or an angle from NaN, an infinity or a literal of 10^309 or more
   | IncorrectArrayLengthType LeafType SourceSpan               -- type of a length, repeat count or qalloc count that is not usize
   | ArrayLengthTooLarge Integer SourceSpan                     -- count outside 0..usize::MAX; defensive, since a typed usize value and an in-range literal cannot cause it
   | ArithmeticOverflow LeafType SourceSpan                     -- type of the overflowing operation, ex: 255u8 + 1 or 1u8 << 8

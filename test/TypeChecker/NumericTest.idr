@@ -516,3 +516,66 @@ runNumericTests = runTests $ Test.do
        , floatRemainder 1.5 (negate infinity)
        , 1.0 / floatRemainder negativeZero 3.0 ) `shouldBe`
          ([True, True, True, True, True, True], 1.5, negate infinity)
+
+  test "an angle is reduced modulo 4 pi into [-2 pi, 2 pi) and to lowest terms" $
+    map (uncurry (angleFromFractionOfPi TypPrimAngle64)) [(2, 7), (6, 21), (2, 1), (-2, 1), (4, 1), (7, 2), (-7, 2), (0, 5)] `shouldBe`
+      [(2, 7), (2, 7), (-2, 1), (-2, 1), (0, 1), (-1, 2), (1, 2), (0, 1)]
+
+  -- The third fraction is 1/3 + 1/2^62, whose denominator is 3 * 2^62.
+  test "an angle is exact for a denominator up to 2^62 in lowest terms, and then rounded to a step of its type" $
+    let fractionsOfPi = [(1, 1 `shiftL` 62), (1 `shiftL` 62, 3 * (1 `shiftL` 62)), ((1 `shiftL` 62) + 3, 3 * (1 `shiftL` 62)), (2 * ((1 `shiftL` 62) + 1) - 1, (1 `shiftL` 62) + 1)]
+    in (map (uncurry (angleFromFractionOfPi TypPrimAngle32)) fractionsOfPi, map (uncurry (angleFromFractionOfPi TypPrimAngle64)) fractionsOfPi) `shouldBe`
+         ( [(1, 4611686018427387904), (1, 3), (715827883, 2147483648), (-2, 1)]
+         , [(1, 4611686018427387904), (1, 3), (768614336404564651, 2305843009213693952), (9223372036854775807, 4611686018427387904)] )
+
+  test "an angle64 literal is rounded once from its exact decimal value, unlike a rounding through f64" $
+    ( floatLiteralExactValue "1.07" >>= uncurry (roundDecimalToAngle TypPrimAngle64)
+    , floatLiteralValue "1.07" >>= roundDoubleToAngle TypPrimAngle64 ) `shouldBe`
+      (Just (24542209675872979, 72057594037927936), Just (1570701419255870747, 4611686018427387904))
+
+  -- f64::MAX is about 2^1084 steps of pi / 2^62, so rounding it takes at least
+  -- 1085 bits of pi. The second number's step count is the nearest of any f64 to
+  -- the middle between two steps, about 2^-62.5 of a step away.
+  test "an f64 of any magnitude is reduced modulo 4 pi and rounded to the nearest step" $
+    ( map (roundDoubleToAngle TypPrimAngle64) [1.7976931348623157e308, -1.1534550763151215e237, 5.0e-324]
+    , map (roundDoubleToAngle TypPrimAngle32) [1.7976931348623157e308, -1.1534550763151215e237, 5.0e-324] ) `shouldBe`
+      ( [Just (143887565955188409, 144115188075855872), Just (-1530963283397269211, 4611686018427387904), Just (0, 1)]
+      , [Just (1072045907, 1073741824), Just (-712910333, 2147483648), Just (0, 1)] )
+
+  test "NaN and the infinities have no angle" $
+    map (roundDoubleToAngle TypPrimAngle64) [0.0 / 0.0, 1.0 / 0.0, negate (1.0 / 0.0)] `shouldBe` [Nothing, Nothing, Nothing]
+
+  -- Half a step of pi / 2^62 is about 3.406e-19.
+  test "an angle literal below half a step is zero, however small" $
+    map (\spelling => floatLiteralExactValue spelling >>= uncurry (roundDecimalToAngle TypPrimAngle64))
+        ["3.4e-19", "3.5e-19", "9.9e-20", "1e-99999999999999999999", "0.0e99999999999999999999"] `shouldBe`
+      [Just (0, 1), Just (1, 4611686018427387904), Just (0, 1), Just (0, 1), Just (0, 1)]
+
+  test "an angle literal of 10^309 or more has no angle" $
+    map (\spelling => floatLiteralExactValue spelling >>= uncurry (roundDecimalToAngle TypPrimAngle64))
+        ["9.99e308", "1e309", "1e99999999999999999999"] `shouldBe`
+      [Just (1145904474818601245, 1152921504606846976), Nothing, Nothing]
+
+  -- Each literal and the same one with its last digit one greater lie on the two
+  -- sides of the middle between the last step below 2 pi and 2 pi itself, which is
+  -- -2 pi. The angle32 literal takes more than 1280 bits of pi to round, and the
+  -- angle64 literal more than 2560.
+  test "an angle literal next to the middle between two steps is rounded to the nearer one, however many digits that takes" $
+    let angle32LiteralWithoutLastDigit =
+               "6.28318530644812743729170692603333686623944265022382961490147977549892493245080498130303525565166371"
+            ++ "2093455814482854741349849068893761708232687702959354530676053028818354191785957671318613071083180557"
+            ++ "0128116698369554385936825601386056638191523914148974035507724958962057591090921082304134258309106430"
+            ++ "7494383057002833480712164317581003270671585322220225583981063823552599090516919726990049"
+        angle64LiteralWithoutLastDigit =
+               "6.28318530717958647658467460855035030946081917916105417027149155378607810524050546102538026293759719"
+            ++ "6248436495444125411157031359195982580826468605585859495731396634861904192621308052531061461214847183"
+            ++ "6314209604377882014299081416916670851586712400559299822593921598899974877181859658929804266252854996"
+            ++ "7945704508199138471627692882521178353878020450467344867711027945771847682370700169929119760104412231"
+            ++ "6090992791436836664403257363809992849084366285835252451980178794827172659621050883480764207684869697"
+            ++ "3333819460745142269388906674825531385957731476887494427375556247209281870819955473001766049047532949"
+            ++ "2992996880508319764663957814948393053635396127037432901008382500225357911487723979472159457176845404"
+            ++ "47786365173327169396691640300805233778560808326810758112551988748305565964321181060453539795143638987"
+    in ( map (\lastDigit => floatLiteralExactValue (angle32LiteralWithoutLastDigit ++ lastDigit) >>= uncurry (roundDecimalToAngle TypPrimAngle32)) ["8", "9"]
+       , map (\lastDigit => floatLiteralExactValue (angle64LiteralWithoutLastDigit ++ lastDigit) >>= uncurry (roundDecimalToAngle TypPrimAngle64)) ["4", "5"] ) `shouldBe`
+         ( [Just (4294967295, 2147483648), Just (-2, 1)]
+         , [Just (9223372036854775807, 4611686018427387904), Just (-2, 1)] )

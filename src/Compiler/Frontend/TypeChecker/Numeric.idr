@@ -302,6 +302,15 @@ roundFractionToFloat32 numerator denominator =
           else cast roundedSignificand / cast (the Integer (1 `shiftL` cast (negate lastBitExponent)))
   in if numerator < 0 then (-1.0) * magnitude else magnitude
 
+-- 10^exponent by squaring, so a long literal's power of ten takes a few large
+-- multiplications instead of one per digit. The recursion ends because halving
+-- a positive exponent reaches zero, which Idris cannot see on an Integer.
+powerOfTen : (exponent : Integer) -> Integer
+powerOfTen exponent =
+  if exponent <= 0 then 1
+  else let halfPower = assert_total (powerOfTen (exponent `div` 2))
+       in if exponent `mod` 2 == 0 then halfPower * halfPower else 10 * halfPower * halfPower
+
 ||| The f32 nearest to significand * 10^decimalExponent, ties to even, as
 ||| `floatLiteralExactValue` gives an f32 literal's value. The exponent is
 ||| bounded before 10^decimalExponent is computed, since a literal such as
@@ -318,27 +327,13 @@ roundDecimalToFloat32 significand decimalExponent =
      else if significandDigitCount + decimalExponent <= -46 then roundFractionToFloat32 significandSign (powerOfTen 46)
      else if decimalExponent >= 0 then roundFractionToFloat32 (significand * powerOfTen decimalExponent) 1
      else roundFractionToFloat32 significand (powerOfTen (negate decimalExponent))
-  where
-    -- 10^exponent by squaring, so a long literal's power of ten takes a few
-    -- large multiplications instead of one per digit.
-    powerOfTen : (exponent : Integer) -> Integer
-    powerOfTen exponent =
-      if exponent <= 0 then 1
-      else let halfPower = assert_total (powerOfTen (exponent `div` 2))
-           in if exponent `mod` 2 == 0 then halfPower * halfPower else 10 * halfPower * halfPower
 
-||| The f32 nearest to a Double, ties to even: an f64 cast to f32, or an f32
-||| operation computed on Double. NaN, infinities and zeros pass through
-||| unchanged, so -0.0 stays -0.0. A finite Double is doubled until it is
-||| integral, at most 1074 times, which gives its exact value as a fraction.
-export
-roundDoubleToFloat32 : Double -> Double
-roundDoubleToFloat32 doubleValue =
-  let infinity = 1.0 / 0.0
-  in if doubleValue /= doubleValue || doubleValue == 0.0 || doubleValue == infinity || doubleValue == negate infinity
-       then doubleValue
-       else let (integralValue, doublingCount) = doubleUntilIntegral 1074 doubleValue 0
-            in roundFractionToFloat32 (cast integralValue) (1 `shiftL` doublingCount)
+-- The exact value of a finite Double as a fraction, numerator and denominator:
+-- the Double is doubled until it is integral, at most 1074 times.
+exactFractionOfFiniteDouble : Double -> (Integer, Integer)
+exactFractionOfFiniteDouble doubleValue =
+  let (integralValue, doublingCount) = doubleUntilIntegral 1074 doubleValue 0
+  in (cast integralValue, 1 `shiftL` doublingCount)
   where
     doubleUntilIntegral : (remainingDoublings : Nat) -> Double -> (doublingCount : Nat) -> (Double, Nat)
     doubleUntilIntegral Z value doublingCount = (value, doublingCount)
@@ -346,6 +341,18 @@ roundDoubleToFloat32 doubleValue =
       if floor value == value
         then (value, doublingCount)
         else doubleUntilIntegral remainingDoublings (value * 2.0) (S doublingCount)
+
+||| The f32 nearest to a Double, ties to even: an f64 cast to f32, or an f32
+||| operation computed on Double. NaN, infinities and zeros pass through
+||| unchanged, so -0.0 stays -0.0.
+export
+roundDoubleToFloat32 : Double -> Double
+roundDoubleToFloat32 doubleValue =
+  let infinity = 1.0 / 0.0
+  in if doubleValue /= doubleValue || doubleValue == 0.0 || doubleValue == infinity || doubleValue == negate infinity
+       then doubleValue
+       else let (numerator, denominator) = exactFractionOfFiniteDouble doubleValue
+            in roundFractionToFloat32 numerator denominator
 
 --------------------------------------------------------------------------------
 -- Float remainder
@@ -390,6 +397,154 @@ floatRemainder dividend divisor =
       in case remainingHalvings of
            Z => reducedRemainder
            S halvingsLeft => subtractScaledDivisors halvingsLeft reducedRemainder (scaledDivisor / 2.0)
+
+--------------------------------------------------------------------------------
+-- Angles
+--------------------------------------------------------------------------------
+-- An angle is a multiple of pi, numerator * pi / denominator, given as the pair
+-- (numerator, denominator) that ConstAngle holds: modulo 4 pi in [-2 pi, 2 pi),
+-- in lowest terms, with a denominator of at most 2^62. Each angle therefore has
+-- one pair. An angle that no such pair gives exactly is rounded to the nearest
+-- step of its type, pi / 2^31 for angle32 and pi / 2^62 for angle64.
+--------------------------------------------------------------------------------
+
+largestAngleDenominator : Integer
+largestAngleDenominator = 4611686018427387904
+
+-- The denominator of an angle type's step: 2^31 for angle32, 2^62 for angle64.
+angleStepDenominator : (angleType : TypPrimName) -> Integer
+angleStepDenominator angleType =
+  case angleType of
+    TypPrimAngle32 => 2147483648
+    TypPrimAngle64 => 4611686018427387904
+    _ => unreachable __FILE__ {function = "angleStepDenominator"} {reason = "only angle32 and angle64 are angle types"}
+
+-- pi * 2^1280, rounded down: pi's integer part, 3, and then the first 1280 bits
+-- of its fraction, 64 in each number.
+--
+-- This is enough to round any f64 or integer. An f64 is less than 2^1085 steps
+-- of pi / 2^62, so the error in pi moves its step count by less than 2^-190,
+-- while the step count of an f64 is never within 2^-63 of the middle between two
+-- steps, nor that of an integer below 2^128 within 2^-130. Only a decimal
+-- literal with hundreds of digits can come closer to the middle.
+piTimesTwoToThe1280 : Integer
+piTimesTwoToThe1280 =
+  foldl (\higherBits, nextBits => higherBits * 0x10000000000000000 + nextBits) 3
+    [ 0x243f6a8885a308d3, 0x13198a2e03707344, 0xa4093822299f31d0, 0x082efa98ec4e6c89
+    , 0x452821e638d01377, 0xbe5466cf34e90c6c, 0xc0ac29b7c97c50dd, 0x3f84d5b5b5470917
+    , 0x9216d5d98979fb1b, 0xd1310ba698dfb5ac, 0x2ffd72dbd01adfb7, 0xb8e1afed6a267e96
+    , 0xba7c9045f12c7f99, 0x24a19947b3916cf7, 0x0801f2e2858efc16, 0x636920d871574e69
+    , 0xa458fea3f4933d7e, 0x0d95748f728eb658, 0x718bcd5882154aee, 0x7b54a41dc25a59b5
+    ]
+
+-- The integer nearest to numerator / denominator, for a positive denominator. A
+-- value halfway between two integers goes to the greater one.
+nearestInteger : (numerator : Integer) -> (denominator : Integer) -> Integer
+nearestInteger numerator denominator = (2 * numerator + denominator) `div` (2 * denominator)
+
+-- pi * 2^bitCount, less than 1 away from its exact value, by Machin's formula:
+-- pi = 16 arctan(1/5) - 4 arctan(1/239). The sum has 64 more bits than the
+-- result, so that the rounding errors of its terms do not reach the result.
+piTimesPowerOfTwo : (bitCount : Nat) -> Integer
+piTimesPowerOfTwo bitCount =
+  let scale = the Integer (1 `shiftL` (bitCount + 64))
+  in nearestInteger (16 * scaledArctangentOfReciprocal 5 scale - 4 * scaledArctangentOfReciprocal 239 scale) (1 `shiftL` 64)
+  where
+    -- Adds the terms scaledPower / oddNumber, with alternating signs, where
+    -- scaledPower is scale / argument^oddNumber. The recursion ends because
+    -- dividing scaledPower by argument^2 reaches zero, which Idris cannot see on
+    -- an Integer.
+    addArctangentTerms : (argument : Integer) -> (scaledPower : Integer) -> (oddNumber : Integer) -> (termSign : Integer) -> (partialSum : Integer) -> Integer
+    addArctangentTerms argument scaledPower oddNumber termSign partialSum =
+      if scaledPower == 0
+        then partialSum
+        else assert_total (addArctangentTerms argument (scaledPower `div` (argument * argument)) (oddNumber + 2) (negate termSign) (partialSum + termSign * (scaledPower `div` oddNumber)))
+
+    -- scale * arctan(1 / argument), from arctan(x) = x - x^3 / 3 + x^5 / 5 - ...
+    scaledArctangentOfReciprocal : (argument : Integer) -> (scale : Integer) -> Integer
+    scaledArctangentOfReciprocal argument scale = addArctangentTerms argument (scale `div` argument) 1 1 0
+
+-- Euclid's algorithm. It ends because the remainder is smaller than the divisor
+-- and never negative, which Idris cannot see on an Integer.
+greatestCommonDivisor : Integer -> Integer -> Integer
+greatestCommonDivisor dividend divisor =
+  if divisor == 0 then abs dividend else assert_total (greatestCommonDivisor divisor (dividend `mod` divisor))
+
+||| The angle numerator * pi / denominator, for a positive denominator. It is
+||| exact when the denominator is at most 2^62 in lowest terms, and otherwise
+||| the nearest step of the angle type. A sum or difference of two angles is
+||| never halfway between two steps: each denominator has at most 62 factors of
+||| two, so theirs has too, while halfway takes a denominator of 2^63, or of
+||| 2^32 for angle32, which is not rounded.
+export
+angleFromFractionOfPi : (angleType : TypPrimName) -> (numerator : Integer) -> (denominator : Integer) -> (Integer, Integer)
+angleFromFractionOfPi angleType numerator denominator =
+  if denominator `div` greatestCommonDivisor numerator denominator > largestAngleDenominator
+    then let stepDenominator = angleStepDenominator angleType
+         in inRangeAndLowestTerms (nearestInteger (numerator * stepDenominator) denominator) stepDenominator
+    else inRangeAndLowestTerms numerator denominator
+  where
+    inRangeAndLowestTerms : (unreducedNumerator : Integer) -> (unreducedDenominator : Integer) -> (Integer, Integer)
+    inRangeAndLowestTerms unreducedNumerator unreducedDenominator =
+      let numeratorInRange = (unreducedNumerator + 2 * unreducedDenominator) `mod` (4 * unreducedDenominator) - 2 * unreducedDenominator
+          commonDivisor = greatestCommonDivisor numeratorInRange unreducedDenominator
+      in (numeratorInRange `div` commonDivisor, unreducedDenominator `div` commonDivisor)
+
+||| The angle of numerator / denominator radians, for a positive denominator,
+||| rounded once to the nearest step of the angle type. No number of radians but
+||| 0 is a rational multiple of pi, so none is halfway between two steps. An
+||| integer cast to an angle is this with a denominator of 1.
+|||
+||| The step count is computed with a number just below pi and with one just
+||| above it. If the two counts differ, the value is too close to the middle
+||| between two steps for that many bits of pi, and it is computed again with
+||| twice as many.
+export
+roundRadiansToAngle : (angleType : TypPrimName) -> (numerator : Integer) -> (denominator : Integer) -> (Integer, Integer)
+roundRadiansToAngle angleType numerator denominator =
+  let stepDenominator = angleStepDenominator angleType
+  in angleFromFractionOfPi angleType (nearestStepCount stepDenominator 1280 piTimesTwoToThe1280) stepDenominator
+  where
+    -- approximatePi is less than 1 away from pi * 2^bitCount. The recursion ends
+    -- because pi is irrational: 0 radians are 0 steps with any pi, and any other
+    -- value is some distance away from the middle between two steps, so the two
+    -- counts agree once pi has enough bits. Idris cannot see this.
+    nearestStepCount : (stepDenominator : Integer) -> (bitCount : Nat) -> (approximatePi : Integer) -> Integer
+    nearestStepCount stepDenominator bitCount approximatePi =
+      let scaledNumerator = (numerator * stepDenominator) `shiftL` bitCount
+          stepCountForLowerBoundOfPi = nearestInteger scaledNumerator (denominator * (approximatePi - 1))
+          stepCountForUpperBoundOfPi = nearestInteger scaledNumerator (denominator * (approximatePi + 1))
+      in if stepCountForLowerBoundOfPi == stepCountForUpperBoundOfPi
+           then stepCountForLowerBoundOfPi
+           else assert_total (nearestStepCount stepDenominator (2 * bitCount) (piTimesPowerOfTwo (2 * bitCount)))
+
+||| The angle of an f64 or f32 value in radians, rounded once from its exact
+||| value. NaN and the infinities have no angle.
+export
+roundDoubleToAngle : (angleType : TypPrimName) -> Double -> Maybe (Integer, Integer)
+roundDoubleToAngle angleType doubleValue =
+  let infinity = 1.0 / 0.0
+  in if doubleValue /= doubleValue || abs doubleValue == infinity
+       then Nothing
+       else let (numerator, denominator) = exactFractionOfFiniteDouble doubleValue
+            in Just (roundRadiansToAngle angleType numerator denominator)
+
+||| The angle of significand * 10^decimalExponent radians, as
+||| `floatLiteralExactValue` gives an angle literal's value, rounded once from
+||| that value: near 1.0, two neighbouring f64 values are about 300 angle64 steps
+||| apart. The exponent is bounded before 10^decimalExponent is computed: with a
+||| nonzero significand of k digits, k + decimalExponent <= -19 is below 10^-19,
+||| less than half a step of either type, so the angle is 0, and
+||| k + decimalExponent >= 310 is at least 10^309, beyond every f64, and has no
+||| angle.
+export
+roundDecimalToAngle : (angleType : TypPrimName) -> (significand : Integer) -> (decimalExponent : Integer) -> Maybe (Integer, Integer)
+roundDecimalToAngle angleType significand decimalExponent =
+  let significandDigitCount = the Integer (cast (length (show (abs significand))))
+  in if significand == 0 || significandDigitCount + decimalExponent <= -19 then Just (0, 1)
+     else if significandDigitCount + decimalExponent >= 310 then Nothing
+     else if decimalExponent >= 0 then Just (roundRadiansToAngle angleType (significand * powerOfTen decimalExponent) 1)
+     else Just (roundRadiansToAngle angleType significand (powerOfTen (negate decimalExponent)))
 
 public export
 maxObjectSize : Nat

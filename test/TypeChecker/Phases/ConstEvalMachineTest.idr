@@ -245,6 +245,85 @@ floatTests = Test.do
     constantValuesOutcome "const A: f32 = 0.1 as f32; const B: f64 = 0.1f32 as f64;"
       `shouldBe` Right (expectedConstantValues [("A", ConstFloat 0.10000000149011612), ("B", ConstFloat 0.10000000149011612)])
 
+-- An angle constant is a multiple of pi, numerator and denominator, in lowest
+-- terms and in [-2 pi, 2 pi). One radian is 1467945251641000613 steps of
+-- pi / 2^62, and 170891319 / 2^29 of pi for angle32.
+angleTests : List TestResult
+angleTests = Test.do
+  -- C's literal is an f64, 1.0700000000000000621, before its cast.
+  test "an angle literal is rounded once from its exact decimal value, and a cast rounds the f64 it is given" $
+    constantValuesOutcome "const A: angle32 = 1.07; const B: angle64 = 1.07; const C: angle64 = 1.07 as angle64;"
+      `shouldBe` Right (expectedConstantValues [("A", ConstAngle 731414845 2147483648), ("B", ConstAngle 24542209675872979 72057594037927936), ("C", ConstAngle 1570701419255870747 4611686018427387904)])
+
+  -- The nearest angle32 step to C is 2 pi, which is -2 pi modulo 4 pi; the
+  -- nearest angle64 step to D is below 2 pi.
+  test "an angle literal is reduced modulo 4 pi into [-2 pi, 2 pi)" $
+    constantValuesOutcome "const A: angle64 = 7.0; const B: angle64 = -7.0; const C: angle32 = 6.283185307179586; const D: angle64 = 6.283185307179586;"
+      `shouldBe` Right (expectedConstantValues [("A", ConstAngle (-8171127312222547323) 4611686018427387904), ("B", ConstAngle 8171127312222547323 4611686018427387904), ("C", ConstAngle (-2) 1), ("D", ConstAngle 2305843009213693777 1152921504606846976)])
+
+  test "floats and integers cast to angles as radians modulo 4 pi" $
+    constantValuesOutcome "const A: angle32 = 7.0 as angle32; const B: angle64 = 0.1f32 as angle64; const C: angle64 = 10 as angle64; const D: angle32 = -1 as angle32;"
+      `shouldBe` Right (expectedConstantValues [("A", ConstAngle (-3804977663) 2147483648), ("B", ConstAngle 146794527351508943 4611686018427387904), ("C", ConstAngle (-941822889324886371) 1152921504606846976), ("D", ConstAngle (-170891319) 536870912)])
+
+  -- Through f64, the integer would become 2^128, a different angle.
+  test "a u128 cast to an angle is rounded once, from the integer itself" $
+    constantValuesOutcome "const A: angle64 = 340282366920938463463374607431768211455u128 as angle64;"
+      `shouldBe` Right (expectedConstantValues [("A", ConstAngle 508100014283681635 4611686018427387904)])
+
+  test "an angle cast to its own type keeps its value" $
+    constantValuesOutcome "const A: angle64 = 1.07; const B: angle64 = A as angle64;"
+      `shouldBe` Right (expectedConstantValues [("A", ConstAngle 24542209675872979 72057594037927936), ("B", ConstAngle 24542209675872979 72057594037927936)])
+
+  test "NaN and the infinities do not cast to an angle" $
+    ( constantValuesOutcome "const A: angle64 = (0.0 / 0.0) as angle64;"
+    , constantValuesOutcome "const A: angle32 = (1.0 / 0.0) as angle32;"
+    , constantValuesOutcome "const A: angle64 = 1.0 + (-1.0f32 / 0.0) as angle64;"
+    ) `shouldBe`
+      ( Left (show (NotAConstantExpression (spanAt 1 20)))
+      , Left (show (NotAConstantExpression (spanAt 1 20)))
+      , Left (show (NotAConstantExpression (spanAt 1 26))) )
+
+  test "an angle literal of 10^309 or more is not a constant" $
+    ( constantValuesOutcome "const A: angle64 = 1.0 + 1e309;"
+    , constantValuesOutcome "const A: angle32 = 1e99999999999999999999;"
+    ) `shouldBe`
+      ( Left (show (NotAConstantExpression (spanAt 1 26)))
+      , Left (show (NotAConstantExpression (spanAt 1 20))) )
+
+  test "+ and - on angles add and subtract their multiples of pi modulo 4 pi" $
+    constantValuesOutcome "const A: angle64 = 6.0 + 6.5; const B: angle32 = 1.0 - 3.0; const C: angle64 = -6.0 - 6.5; const D: angle32 = 1.0 - 1.0;"
+      `shouldBe` Right (expectedConstantValues [("A", ConstAngle (-97428428197043951) 4611686018427387904), ("B", ConstAngle (-1367130551) 2147483648), ("C", ConstAngle 97428428197043951 4611686018427387904), ("D", ConstAngle 0 1)])
+
+  test "negating -2 pi gives -2 pi again, since 2 pi is the same angle" $
+    constantValuesOutcome "const A: angle32 = 6.283185307179586; const B: angle32 = -A; const C: bool = A == B; const D: angle32 = A + A;"
+      `shouldBe` Right (expectedConstantValues [("A", ConstAngle (-2) 1), ("B", ConstAngle (-2) 1), ("C", ConstBool True), ("D", ConstAngle 0 1)])
+
+  test "each comparison of two angles tells less, equal and greater apart" $
+    constantValuesOutcome "const A: angle64 = 1.0; const B: angle64 = 1.5; const L: (bool, bool, bool) = (A < B, A < A, B < A); const M: (bool, bool, bool) = (A <= B, A <= A, B <= A); const G: (bool, bool, bool) = (A > B, A > A, B > A); const H: (bool, bool, bool) = (A >= B, A >= A, B >= A); const E: (bool, bool) = (A == B, A == A); const N: (bool, bool) = (A != B, A != A);"
+      `shouldBe` Right (expectedConstantValues
+        [ ("A", ConstAngle 1467945251641000613 4611686018427387904), ("B", ConstAngle 275239734682687615 576460752303423488)
+        , ("L", ConstTuple (ConstBool True ::: [ConstBool False, ConstBool False])), ("M", ConstTuple (ConstBool True ::: [ConstBool True, ConstBool False]))
+        , ("G", ConstTuple (ConstBool False ::: [ConstBool False, ConstBool True])), ("H", ConstTuple (ConstBool False ::: [ConstBool True, ConstBool True]))
+        , ("E", ConstTuple (ConstBool False ::: [ConstBool True])), ("N", ConstTuple (ConstBool True ::: [ConstBool False])) ])
+
+  -- 7.0 is held as 7.0 - 4 pi, about -5.57.
+  test "a comparison orders angles as they are held, in [-2 pi, 2 pi)" $
+    constantValuesOutcome "const A: bool = 7.0 as angle64 < 1.0; const B: bool = 7.0 as angle32 > -5.0;"
+      `shouldBe` Right (expectedConstantValues [("A", ConstBool True), ("B", ConstBool False)])
+
+  test "+= and -= update a mutable angle" $
+    constantValuesOutcome "const A: angle32 = { let mut a = 1.0; a += 2.5; a -= 0.5; a };"
+      `shouldBe` Right (expectedConstantValues [("A", ConstAngle 2050695827 2147483648)])
+
+  test "an angle passes through calls, tuples, arrays, references and other constants unchanged" $
+    constantValuesOutcome "const fn twice(a: angle64) -> angle64 { a + a } const A: angle64 = twice(1.0); const B: ([angle64; 2], angle32) = ([A; 2], 1.0); const C: angle64 = B.0[1]; const R: &angle64 = &A; const D: angle64 = R - 2.0;"
+      `shouldBe` Right (expectedConstantValues
+        [ ("A", ConstAngle 1467945251641000613 2305843009213693952)
+        , ("B", ConstTuple (ConstArray (repeatedArrayValue 2 (ConstAngle 1467945251641000613 2305843009213693952)) ::: [ConstAngle 170891319 536870912]))
+        , ("C", ConstAngle 1467945251641000613 2305843009213693952)
+        , ("R", ConstReference (ConstAngle 1467945251641000613 2305843009213693952))
+        , ("D", ConstAngle 0 1) ])
+
 -- An assignment writes a local's storage location, so every later read sees it.
 mutableLocalTests : List TestResult
 mutableLocalTests = Test.do
@@ -855,6 +934,7 @@ runConstEvalMachineTests =
     , boolAndBitOperatorTests
     , castTests
     , floatTests
+    , angleTests
     , mutableLocalTests
     , controlFlowTests
     , aggregateTests
