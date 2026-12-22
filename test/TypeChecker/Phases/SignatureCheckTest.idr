@@ -69,9 +69,8 @@ functionSignatureTests = Test.do
     signaturesAndBodiesOutcome "classical fn inc(y: i32) -> i32 { y + 1 } fn run(g: classical fn(x: i32) -> i32) -> i32 { g(1) } fn main() -> i32 { run(inc) }"
       `shouldBe` accepted
 
-  -- Waits for step 10 (values of constants).
-  -- test "pub items type-check like private ones" $
-  --   signaturesAndBodiesOutcome "pub const N: u32 = 2; pub fn f(a: [i32; N as usize]) -> [i32; N as usize] { a }" `shouldBe` accepted
+  test "pub items type-check like private ones" $
+    signaturesAndBodiesOutcome "pub const N: u32 = 2; pub fn f(a: [i32; N as usize]) -> [i32; N as usize] { a }" `shouldBe` accepted
 
   test "an owned slice parameter is unsized" $
     signaturesAndBodiesOutcome "fn f(xs: [i32]) {}"
@@ -252,50 +251,59 @@ forwardReferenceTests = Test.do
   test "a function may read a constant declared later" $
     signaturesAndBodiesOutcome "fn f() -> i32 { FIVE } const FIVE: i32 = 5;" `shouldBe` accepted
 
-  -- The tests below wait for step 10 (values of constants and checked const fns).
-  -- test "a signature length may use a constant declared later" $
-  --   signaturesAndBodiesOutcome "fn f(a: [i32; N as usize]) -> i32 { a[0] } const N: u32 = 4;" `shouldBe` accepted
+  test "a signature length may use a constant declared later" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; N as usize]) -> i32 { a[0] } const N: u32 = 4;" `shouldBe` accepted
 
-  -- test "a signature length may call a const fn declared later" $
-  --   signaturesAndBodiesOutcome "fn f(a: [i32; square(2) as usize]) {} const fn square(x: u32) -> u32 { x * x }"
-  --     `shouldBe` accepted
+  test "a signature length may call a const fn declared later" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; square(2) as usize]) {} const fn square(x: u32) -> u32 { x * x }"
+      `shouldBe` accepted
 
-  -- test "a signature length that needs several rounds is evaluated" $
-  --   signaturesAndBodiesOutcome "fn f(a: [i32; LEN as usize]) {} const LEN: u32 = double(HALF); const HALF: u32 = 2; const fn double(x: u32) -> u32 { x * 2 } fn g() { let a: [i32; 4] = [0; 4]; f(a); }"
-  --     `shouldBe` accepted
+  test "a signature length that needs several rounds is evaluated" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; LEN as usize]) {} const LEN: u32 = double(HALF); const HALF: u32 = 2; const fn double(x: u32) -> u32 { x * 2 } fn g() { let a: [i32; 4] = [0; 4]; f(a); }"
+      `shouldBe` accepted
 
-  -- test "a recursive const fn may size a signature" $
-  --   signaturesAndBodiesOutcome "const fn fact(n: u32) -> u32 { if n == 0 { 1 } else { n * fact(n - 1) } } fn f(a: [i32; fact(3) as usize]) {} fn g() { let a: [i32; 6] = [0; 6]; f(a); }"
-  --     `shouldBe` accepted
+  test "a constant's own type may use the value of a constant declared later" $
+    signaturesAndBodiesOutcome "const A: [i32; N] = [1, 2]; const N: usize = 1 + 1; fn f() -> [i32; 2] { A }" `shouldBe` accepted
+
+  test "elements of tuple and array constants may size a signature" $
+    signaturesAndBodiesOutcome "fn f(a: [[i32; T.0]; A[1]]) -> [[i32; 2]; 5] { a } const T: (usize, bool) = (2, true); const A: [usize; 2] = [3, 5];"
+      `shouldBe` accepted
+
+  test "a recursive const fn may size a signature" $
+    signaturesAndBodiesOutcome "const fn fact(n: u32) -> u32 { if n == 0 { 1 } else { n * fact(n - 1) } } fn f(a: [i32; fact(3) as usize]) {} fn g() { let a: [i32; 6] = [0; 6]; f(a); }"
+      `shouldBe` accepted
 
 -- Retry boundaries and independently checked lengths.
 -- Each fixture makes a demand whose producer occurs later in source order.
 signatureRetryTests : List TestResult
 signatureRetryTests = Test.do
-  -- The commented tests of this group wait for step 10 (values of constants and checked const fns).
-  -- test "mutually recursive const functions can produce a finite signature length" $
-  --   signaturesAndBodiesOutcome "fn f(a: [i32; even(4) as usize]) {} const fn even(n: u32) -> u32 { if n == 0 { 1 } else { odd(n - 1) } } const fn odd(n: u32) -> u32 { if n == 0 { 0 } else { even(n - 1) } } fn g() { f([0; 1]); }"
-  --     `shouldBe` accepted
+  test "mutually recursive const functions can produce a finite signature length" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; even(4) as usize]) {} const fn even(n: u32) -> u32 { if n == 0 { 1 } else { odd(n - 1) } } const fn odd(n: u32) -> u32 { if n == 0 { 0 } else { even(n - 1) } } fn g() { f([0; 1]); }"
+      `shouldBe` accepted
 
-  -- test "nested function types evaluate both parameter and return array lengths" $
-  --   signaturesAndBodiesOutcome "fn run(g: fn(a: [i32; N as usize]) -> [i32; N as usize], a: [i32; N as usize]) -> [i32; N as usize] { g(a) } const N: u32 = 2; fn identity(a: [i32; 2]) -> [i32; 2] { a } fn f() { let a: [i32; 2] = run(identity, [1, 2]); }"
-  --     `shouldBe` accepted
+  test "nested function types evaluate both parameter and return array lengths" $
+    signaturesAndBodiesOutcome "fn run(g: fn(a: [i32; N as usize]) -> [i32; N as usize], a: [i32; N as usize]) -> [i32; N as usize] { g(a) } const N: u32 = 2; fn identity(a: [i32; 2]) -> [i32; 2] { a } fn f() { let a: [i32; 2] = run(identity, [1, 2]); }"
+      `shouldBe` accepted
 
-  -- test "the same dependent length can occur in several parameter and result types" $
-  --   signaturesAndBodiesOutcome "fn f(a: [i32; size() as usize], b: [bool; size() as usize]) -> ([i32; size() as usize], [bool; size() as usize]) { (a, b) } const fn size() -> u32 { COUNT } const COUNT: u32 = 2; fn g() { let pair: ([i32; 2], [bool; 2]) = f([1, 2], [true, false]); }"
-  --     `shouldBe` accepted
+  test "the same dependent length can occur in several parameter and result types" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; size() as usize], b: [bool; size() as usize]) -> ([i32; size() as usize], [bool; size() as usize]) { (a, b) } const fn size() -> u32 { COUNT } const COUNT: u32 = 2; fn g() { let pair: ([i32; 2], [bool; 2]) = f([1, 2], [true, false]); }"
+      `shouldBe` accepted
 
-  -- test "a blocked body retries with its return context and earlier local inference intact" $
-  --   signaturesAndBodiesOutcome "fn f() -> i16 { let result = 7; let a: [i32; N as usize] = [0; N as usize]; result } const N: u32 = size(); const fn size() -> u32 { 2 }"
-  --     `shouldBe` accepted
+  test "a blocked body retries with its return context and earlier local inference intact" $
+    signaturesAndBodiesOutcome "fn f() -> i16 { let result = 7; let a: [i32; N as usize] = [0; N as usize]; result } const N: u32 = size(); const fn size() -> u32 { 2 }"
+      `shouldBe` accepted
+
+  test "a constant waits for a const fn whose own body waits for another constant" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; M]) -> [i32; 7] { a } const M: usize = g(); const fn g() -> usize { let a = [7; N]; a[2] } const N: usize = 3;"
+      `shouldBe` accepted
 
   test "an isolated length does not default unrelated local inference variables" $
     signaturesAndBodiesOutcome "fn f() -> i8 { let result = 7; let a: [u32; { let result = 2; result }] = [0; 2]; result }"
       `shouldBe` accepted
 
-  -- test "several blocked constants and signatures settle without a false cycle" $
-  --   signaturesAndBodiesOutcome "fn f(a: [i32; FIRST as usize]) -> [i32; SECOND as usize] { a } const FIRST: u32 = next(); const SECOND: u32 = LAST; const fn next() -> u32 { SECOND } const LAST: u32 = 3; fn g() { let a: [i32; 3] = f([0; 3]); }"
-  --     `shouldBe` accepted
+  test "several blocked constants and signatures settle without a false cycle" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; FIRST as usize]) -> [i32; SECOND as usize] { a } const FIRST: u32 = next(); const SECOND: u32 = LAST; const fn next() -> u32 { SECOND } const LAST: u32 = 3; fn g() { let a: [i32; 3] = f([0; 3]); }"
+      `shouldBe` accepted
 
 -- Array lengths in signatures
 signatureLengthTests : List TestResult
@@ -306,10 +314,9 @@ signatureLengthTests = Test.do
   test "a constant-expression length is evaluated" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 2 + 2]) {} fn g() { let a: [i32; 4] = [0; 4]; f(a); }" `shouldBe` accepted
 
-  -- Waits for step 10 (values of constants).
-  -- test "an explicit usize cast lets a u64 constant size an array" $
-  --   signaturesAndBodiesOutcome "const N: u64 = 4; fn f(a: [i32; N as usize]) {} fn g() { let a: [i32; 4] = [0; 4]; f(a); }"
-  --     `shouldBe` accepted
+  test "an explicit usize cast lets a u64 constant size an array" $
+    signaturesAndBodiesOutcome "const N: u64 = 4; fn f(a: [i32; N as usize]) {} fn g() { let a: [i32; 4] = [0; 4]; f(a); }"
+      `shouldBe` accepted
 
   test "a signed constant cannot size an array" $
     signaturesAndBodiesOutcome "const N: i32 = 4; fn f(a: [i32; N]) {}"
@@ -490,37 +497,45 @@ constFunctionTests = Test.do
     signaturesAndBodiesOutcome "const classical fn square(x: i32) -> i32 { x * x } const fn cube(x: i32) -> i32 { x * x * x }"
       `shouldBe` accepted
 
-  -- test "a const fn that is never called cannot call a non-const function" $
-  --   signaturesAndBodiesOutcome "fn g() -> u32 { 3 } const fn f() -> u32 { g() }"
-  --     `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 43))
+  test "a const fn that is never called cannot call a non-const function" $
+    signaturesAndBodiesOutcome "fn g() -> u32 { 3 } const fn f() -> u32 { g() }"
+      `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 43))
 
 -- Declaration cycles: the error names the symbols on the cycle and
 -- points at the name of the first item that is still waiting
--- declarationCycleTests : List TestResult
--- declarationCycleTests = Test.do
-  -- test "a constant defined by itself is a cycle" $
-  --   signaturesAndBodiesOutcome "const A: i32 = A;"
-  --     `shouldBe` rejectedWith (CyclicDeclaration ["A"] (spanAt 1 7))
+declarationCycleTests : List TestResult
+declarationCycleTests = Test.do
+  test "a constant defined by itself is a cycle" $
+    signaturesAndBodiesOutcome "const A: i32 = A;"
+      `shouldBe` rejectedWith (CyclicDeclaration ["A"] (spanAt 1 7))
 
-  -- test "two constants defined by each other are a cycle" $
-  --   signaturesAndBodiesOutcome "const A: i32 = B; const B: i32 = A;"
-  --     `shouldBe` rejectedWith (CyclicDeclaration ["B", "A"] (spanAt 1 7))
+  test "two constants defined by each other are a cycle" $
+    signaturesAndBodiesOutcome "const A: i32 = B; const B: i32 = A;"
+      `shouldBe` rejectedWith (CyclicDeclaration ["B", "A"] (spanAt 1 7))
 
-  -- test "a signature length and a const fn call that need each other are a cycle" $
-  --   signaturesAndBodiesOutcome "const fn f(a: [i32; N as usize]) -> u32 { 3 } const N: u32 = f([0; 3]);"
-  --     `shouldBe` rejectedWith (CyclicDeclaration ["N", "f"] (spanAt 1 10))
+  test "a signature length and a const fn call that need each other are a cycle" $
+    signaturesAndBodiesOutcome "const fn f(a: [i32; N as usize]) -> u32 { 3 } const N: u32 = f([0; 3]);"
+      `shouldBe` rejectedWith (CyclicDeclaration ["N", "f"] (spanAt 1 10))
 
-  -- test "an item waiting on a cycle is not listed in it" $
-  --   signaturesAndBodiesOutcome "const N: u32 = M; const M: u32 = N; fn f(a: [i32; N as usize]) {}"
-  --     `shouldBe` rejectedWith (CyclicDeclaration ["N", "M"] (spanAt 1 40))
+  test "a constant and a length in the const fn it calls that need each other are a cycle" $
+    signaturesAndBodiesOutcome "const N: usize = f(); const fn f() -> usize { let a = [0; N]; 3 }"
+      `shouldBe` rejectedWith (CyclicDeclaration ["f", "N"] (spanAt 1 7))
 
-  -- test "a three-constant dependency cycle reports every cycle member once" $
-  --   signaturesAndBodiesOutcome "const A: u32 = B; const B: u32 = C; const C: u32 = A;"
-  --     `shouldBe` rejectedWith (CyclicDeclaration ["B", "C", "A"] (spanAt 1 7))
+  test "a constant that sizes its own type is a cycle" $
+    signaturesAndBodiesOutcome "const N: [usize; N[0]] = [1];"
+      `shouldBe` rejectedWith (CyclicDeclaration ["N"] (spanAt 1 7))
 
-  -- test "a constant evaluated through a const fn that reads it is a cycle" $
-  --   signaturesAndBodiesOutcome "const fn f() -> u32 { N } const N: u32 = f();"
-  --     `shouldBe` rejectedWith (CyclicDeclaration ["N"] (spanAt 1 33))
+  test "an item waiting on a cycle is not listed in it" $
+    signaturesAndBodiesOutcome "const N: u32 = M; const M: u32 = N; fn f(a: [i32; N as usize]) {}"
+      `shouldBe` rejectedWith (CyclicDeclaration ["N", "M"] (spanAt 1 40))
+
+  test "a three-constant dependency cycle reports every cycle member once" $
+    signaturesAndBodiesOutcome "const A: u32 = B; const B: u32 = C; const C: u32 = A;"
+      `shouldBe` rejectedWith (CyclicDeclaration ["B", "C", "A"] (spanAt 1 7))
+
+  test "a constant evaluated through a const fn that reads it is a cycle" $
+    signaturesAndBodiesOutcome "const fn f() -> u32 { N } const N: u32 = f();"
+      `shouldBe` rejectedWith (CyclicDeclaration ["N"] (spanAt 1 33))
 
 -- Only evaluated constant reads create value dependencies.
 -- The references still have to be resolved and type-checked in every branch.
@@ -546,9 +561,9 @@ lazyDependencyTests = Test.do
     signaturesAndBodiesOutcome "const fn size() -> u32 { if true { 2 } else { N } } const N: u32 = size(); fn f() { let a: [i32; N as usize] = [0; 2]; }"
       `shouldBe` accepted
 
-  -- test "a constant reference in the selected branch is a cycle" $
-  --   signaturesAndBodiesOutcome "const A: u32 = if false { 1 } else { B }; const B: u32 = A;"
-  --     `shouldBe` rejectedWith (CyclicDeclaration ["B", "A"] (spanAt 1 7))
+  test "a constant reference in the selected branch is a cycle" $
+    signaturesAndBodiesOutcome "const A: u32 = if false { 1 } else { B }; const B: u32 = A;"
+      `shouldBe` rejectedWith (CyclicDeclaration ["B", "A"] (spanAt 1 7))
 
 -- Prelude functions used as values
 preludeValueTests : List TestResult
@@ -613,19 +628,17 @@ usizeSignatureTests = Test.do
     signaturesAndBodiesOutcome "const N: u64 = 0; fn f(a: [i32; N]) {}"
       `shouldBe` rejectedWith (IncorrectArrayLengthType u64 (spanAt 1 33))
 
-  -- Waits for step 10 (checked const fns).
-  -- test "a usize-returning const function can size a signature directly" $
-  --   signaturesAndBodiesOutcome "const fn size() -> usize { 3 } fn f(a: [i32; size()]) -> [i32; 3] { a }"
-  --     `shouldBe` accepted
+  test "a usize-returning const function can size a signature directly" $
+    signaturesAndBodiesOutcome "const fn size() -> usize { 3 } fn f(a: [i32; size()]) -> [i32; 3] { a }"
+      `shouldBe` accepted
 
   test "a fixed u64 return type is not inferred as usize in a length" $
     signaturesAndBodiesOutcome "const fn size() -> u64 { 3 } fn f(a: [i32; size()]) {}"
       `shouldBe` rejectedWith (IncorrectArrayLengthType u64 (spanAt 1 44))
 
-  -- Waits for step 10 (values of constants).
-  -- test "a u128 length cast truncates to the 64-bit usize target" $
-  --   signaturesAndBodiesOutcome "const N: u128 = 18446744073709551617; fn f(a: [i32; N as usize]) -> [i32; 1] { a }"
-  --     `shouldBe` accepted
+  test "a u128 length cast truncates to the 64-bit usize target" $
+    signaturesAndBodiesOutcome "const N: u128 = 18446744073709551617; fn f(a: [i32; N as usize]) -> [i32; 1] { a }"
+      `shouldBe` accepted
 
 export
 runSignatureCheckTests : IO Bool
@@ -639,8 +652,8 @@ runSignatureCheckTests =
     , constantItemTests
     , constantParameterTests
     , constFunctionTests
-    -- , declarationCycleTests   -- waits for step 10 (values of constants)
-    -- , lazyDependencyTests     -- waits for step 10 (values of constants)
+    , declarationCycleTests
+    , lazyDependencyTests
     -- , preludeValueTests       -- waits for step 11 (gates and qalloc)
     , usizeSignatureTests
     ]

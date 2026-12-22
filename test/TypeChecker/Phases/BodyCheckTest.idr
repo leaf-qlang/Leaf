@@ -1380,17 +1380,15 @@ arrayTests = Test.do
     signaturesAndBodiesOutcome "fn f(i: usize) { let e = []; let a = [&e[i]; 3]; let b: [qbit; 0] = e; }"
       `shouldBe` rejectedWith (RepeatedElementNotCopyable qbitRef (spanAt 1 39))
 
-  -- Waits for step 10 (values of constants).
-  -- test "a constant may be a repeat count" $
-  --   signaturesAndBodiesOutcome "const N: u32 = 3; fn f() { let a: [i32; 3] = [0; N as usize]; }" `shouldBe` accepted
+  test "a constant may be a repeat count" $
+    signaturesAndBodiesOutcome "const N: u32 = 3; fn f() { let a: [i32; 3] = [0; N as usize]; }" `shouldBe` accepted
 
   test "a repeat count must have type usize" $
     signaturesAndBodiesOutcome "const N: i32 = 3; fn f() { let a = [0; N]; }"
       `shouldBe` rejectedWith (IncorrectArrayLengthType i32 (spanAt 1 40))
 
-  -- Waits for step 10 (values of constants).
-  -- test "a constant may size a local array annotation" $
-  --   signaturesAndBodiesOutcome "const N: u64 = 4; fn f() { let c: [i32; N as usize] = [0; 4]; }" `shouldBe` accepted
+  test "a constant may size a local array annotation" $
+    signaturesAndBodiesOutcome "const N: u64 = 4; fn f() { let c: [i32; N as usize] = [0; 4]; }" `shouldBe` accepted
 
   test "an empty array takes its element type from the annotation" $
     signaturesAndBodiesOutcome "fn f() { let a: [i32; 0] = []; }" `shouldBe` accepted
@@ -3771,6 +3769,10 @@ isolatedConstContextTests = Test.do
   test "a constant expression must infer its own types" $
     arrayLengthOutcome "fn f() -> i32 { loop { qalloc({ let x = []; 3 }); } }"
       `shouldBe` rejectedWith (CannotInferType (spanAt 1 37))
+
+  test "a const fn checked before the body may compute a length in it" $
+    arrayLengthAndMemoizedLengths Nothing "const fn size() -> usize { 3 } fn f() -> i32 { loop { qalloc(size()); } }"
+      `shouldBe` Right (3, [3])
 
   test "a length and the lengths inside it are memoized" $
     arrayLengthAndMemoizedLengths Nothing "fn f() -> i32 { loop { qalloc({ let x = [0; 2]; 2 + 3 }); } }"

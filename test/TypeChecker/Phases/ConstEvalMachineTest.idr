@@ -24,9 +24,9 @@ import TypeChecker.Helper
 --------------------------------------------------------------------------------
 -- The constant evaluation machine
 --------------------------------------------------------------------------------
--- Each program runs passes A and B, then the eligibility walk and the
--- interpreter, retrying blocked initializers. Tests compare the published
--- values in source order.
+-- Each program runs passes A and B. Pass B evaluates every constant
+-- initializer and retries a blocked one. Tests compare the published values
+-- in source order.
 --------------------------------------------------------------------------------
 
 -- A diagnostic may omit values that still matter to the comparison.

@@ -106,7 +106,6 @@ seedTypeCheckerState resolvedModule resolvedCodeItems =
 -- the waits from the first blocked item must revisit a symbol; the symbols from
 -- that first visit onwards are the cycle. `const A: i32 = B; const B: i32 = A;`
 -- gives [B, A].
-export
 resolutionCycleTypeError : TypeTables -> List (ResolvedItem, SymbolId) -> TypeError
 resolutionCycleTypeError typeTables blockedItems =
   case blockedItems of
@@ -159,7 +158,6 @@ runCheckRollingBackIfBlocked itemCheck = do
     Left (Failed typeError)      => liftTypeError typeError
 
 -- The items whose check blocked, each with the symbol it is waiting for.
-export
 runChecksAndCollectBlockedItems : (ResolvedItem -> StateT TypeCheckerState (Either CheckFailure) ())
     -> List ResolvedItem 
     -> StateT TypeCheckerState (Either CheckFailure) (List (ResolvedItem, SymbolId))

@@ -981,9 +981,9 @@ checkBlock (MkAstNode blockAstInfo (MkProvenanceMetadata provenance) (MkBlockNod
 --------------------------------------------------------------------------------
 
 ||| Checks a function's body from an empty inference state, with `return` checked against
-||| the return type pass A recorded, then runs writeback. A function that is not a
-||| `const fn` is then added to checkedBodies; for a `const fn`, membership will also
-||| certify its const eligibility, which is not checked yet.
+||| the return type pass A recorded, then runs writeback. The body of a `const fn` must also
+||| be const-eligible, whether or not it is ever called. The function is then added to
+||| checkedBodies, so constant evaluation may run every `const fn` in that set.
 checkFunctionBody : FunctionDeclarationNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) ()
 checkFunctionBody
     (MkFunctionDeclarationNode
@@ -1007,8 +1007,12 @@ checkFunctionBody
       traverse_ checkConstantNamedParameter (zip functionParameters parameterTypes)
       checkBlock functionBody
       writeBackInferenceResults
-      when (isNothing functionConstness) $
-        modify $ \currentState => { checkedBodies := insert functionSymbolId currentState.checkedBodies } currentState
+      checkerStateAfterWriteback <- get
+      when (isJust functionConstness) $
+        case checkConstEligibilityOfBlock checkerStateAfterWriteback.typeTables checkerStateAfterWriteback.topLevelItems functionBody of
+          Left typeError => liftTypeError typeError
+          Right () => pure ()
+      modify $ \currentState => { checkedBodies := insert functionSymbolId currentState.checkedBodies } currentState
     Just TypeNotYetResolved => blocked functionSymbolId
     _ => unreachable __FILE__ {function = "checkFunctionBody"} {reason = "pass A records a function type for every function"}
   where
@@ -1026,7 +1030,10 @@ checkFunctionBody
         ReceiverParameter _ _ => notImplemented __FILE__ {function = "checkFunctionBody"} {feature = "receiver parameters"}
 
 ||| Checks a const item's initializer against its declared type from an empty inference
-||| state, outside any function, then runs writeback. It records no value yet.
+||| state, outside any function, then runs writeback. The initializer must be const-eligible
+||| and is then evaluated, and its value recorded, whether or not the constant is ever used.
+||| Evaluation blocks on a constant without a recorded value and on a `const fn` that is not
+||| in checkedBodies, but only when it reaches them.
 checkConstInitializer : ConstDeclarationNode ResolvedAstPhase ->  StateT TypeCheckerState (Either CheckFailure) ()
 checkConstInitializer (MkConstDeclarationNode constDocs constVisibility constName constType constValue) = do
   let constSymbolId = constName.nodeValue.nameNodeSymbolId
@@ -1036,6 +1043,12 @@ checkConstInitializer (MkConstDeclarationNode constDocs constVisibility constNam
       modify $ \currentState => { enclosingFunctionReturnType := Nothing, inferenceState := emptyInferenceState } currentState
       checkExpression (leafTypeToTcType constLeafType) constValue
       writeBackInferenceResults
+      checkerStateAfterWriteback <- get
+      case checkConstEligibilityOfExpression checkerStateAfterWriteback.typeTables checkerStateAfterWriteback.topLevelItems constValue of
+        Left typeError => liftTypeError typeError
+        Right () => pure ()
+      evaluatedConstValue <- lift (evaluateConstantExpression checkerStateAfterWriteback constValue)
+      recordConstValue constSymbolId evaluatedConstValue
     Just TypeNotYetResolved => blocked constSymbolId
     _ => unreachable __FILE__ {function = "checkConstInitializer"} {reason = "pass A records a type for every constant"}
 

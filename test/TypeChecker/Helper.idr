@@ -14,10 +14,8 @@ import Compiler.Frontend.Resolver.Data
 import Compiler.Frontend.Resolver.ResolveScopesAndNames
 import Compiler.Frontend.Resolver.Validate
 import Compiler.Frontend.TypeChecker.ArrayValue
-import Compiler.Frontend.TypeChecker.ConstRules
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck
-import Compiler.Frontend.TypeChecker.Phases.ConstEval
 import Compiler.Frontend.TypeChecker.Phases.TypedAstTranslation
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.TcType
@@ -89,31 +87,6 @@ topLevelItemEntries resolvedItem@(MkAstNode _ _ itemNode) =
     ItemFunction declaration => [(declaration.functionName.nodeValue.nameNodeSymbolId, resolvedItem)]
     ItemConst declaration => [(declaration.constName.nodeValue.nameNodeSymbolId, resolvedItem)]
     _ => []
-
-checkItemConstEligibility : TypeTables -> SortedMap SymbolId ResolvedItem -> ResolvedItem -> Either TypeError ()
-checkItemConstEligibility typeTables topLevelItems (MkAstNode _ _ itemNode) =
-  case itemNode of
-    ItemConst declaration => checkConstEligibilityOfExpression typeTables topLevelItems declaration.constValue
-    ItemFunction declaration =>
-      if isJust declaration.functionConstness
-        then checkConstEligibilityOfBlock typeTables topLevelItems declaration.functionBody
-        else Right ()
-    _ => Right ()
-
-||| Run passes A and B, then the const-eligibility walk over every constant
-||| initializer and every `const fn` body, in source order. `Right ()` when all
-||| are eligible, otherwise the first error, shown.
-export
-constEligibilityOutcome : String -> Either String ()
-constEligibilityOutcome inputProgram =
-  bimap show (const ()) (checkResolvedFixture checkEligibilityAfterBodies "test-fixture.rs" inputProgram)
-  where
-    checkEligibilityAfterBodies : ResolvedModule -> Either TypeError ()
-    checkEligibilityAfterBodies resolvedModule = do
-      typeTables <- typeCheckSignaturesAndBodies resolvedModule
-      let MkAstNode _ _ (MkSourceFileNode _ resolvedItems) = resolvedModule.ast
-      let topLevelItems = fromList (concatMap topLevelItemEntries resolvedItems)
-      traverse_ (checkItemConstEligibility typeTables topLevelItems) resolvedItems
 
 ||| A published value compared by the test framework. Two NaNs match, but
 ||| the signs of zeros must agree, since a later division can observe them.
@@ -193,57 +166,26 @@ export
 expectedConstantValues : List (String, ConstValue) -> List (String, TestConstValue)
 expectedConstantValues = map (mapSnd MkTestConstValue)
 
--- Until pass B itself evaluates initializers, use its retry and cycle logic
--- here. A const function becomes callable only after its eligibility check.
-evaluateConstItem : ResolvedItem -> StateT TypeCheckerState (Either CheckFailure) ()
-evaluateConstItem item = do
-  checkerState <- get
-  lift (mapFst Failed (checkItemConstEligibility checkerState.typeTables checkerState.topLevelItems item))
-  case item.nodeValue of
-    ItemConst declaration => do
-      value <- lift (evaluateConstantExpression checkerState declaration.constValue)
-      recordConstValue declaration.constName.nodeValue.nameNodeSymbolId value
-    ItemFunction declaration =>
-      when (isJust declaration.functionConstness) $
-        modify $ \currentState => { checkedBodies $= insert declaration.functionName.nodeValue.nameNodeSymbolId } currentState
-    _ => pure ()
-
--- A successful round removes at least one item. Only blocked items run again.
-evaluateConstItems : Nat -> List ResolvedItem -> TypeCheckerState -> Either TypeError TypeTables
-evaluateConstItems _ [] checkerState = Right checkerState.typeTables
-evaluateConstItems Z _ _ = unreachable __FILE__ {function = "evaluateConstItems"} {reason = "each productive round finishes at least one item"}
-evaluateConstItems (S rounds) pending checkerState =
-  case runStateT checkerState (runChecksAndCollectBlockedItems evaluateConstItem pending) of
-    Left (Failed typeError) => Left typeError
-    Left (Blocked _) => unreachable __FILE__ {function = "evaluateConstItems"} {reason = "the round collects all blocked checks"}
-    Right (nextState, waiting) =>
-      if length waiting == length pending
-        then Left (resolutionCycleTypeError nextState.typeTables waiting)
-        else evaluateConstItems rounds (map fst waiting) nextState
-
-||| Run passes A and B, check eligibility and evaluate constants. Return the
-||| published values in source order, regardless of which items had to wait.
+||| The value pass B recorded for every constant, in source order, or the error passes A
+||| and B report instead, shown.
 export
 constantValuesOutcome : String -> Either String (List (String, TestConstValue))
 constantValuesOutcome inputProgram =
-  mapFst show (checkResolvedFixture evaluateConstantsAfterBodies "test-fixture.rs" inputProgram)
+  mapFst show (checkResolvedFixture constantValuesAfterBodies "test-fixture.rs" inputProgram)
   where
-    publishedConstant : TypeTables -> ResolvedItem -> Maybe (String, TestConstValue)
-    publishedConstant tables (MkAstNode _ _ (ItemConst declaration)) =
-      let name = declaration.constName.nodeValue
-      in case lookup name.nameNodeSymbolId tables.constValues of
-           Just value => Just (name.nameNodeText, MkTestConstValue value)
-           Nothing => unreachable __FILE__ {function = "publishedConstant"} {reason = "evaluation published every constant"}
-    publishedConstant _ _ = Nothing
+    recordedConstantValue : TypeTables -> ResolvedItem -> Maybe (String, TestConstValue)
+    recordedConstantValue typeTables (MkAstNode _ _ (ItemConst declaration)) =
+      let constName = declaration.constName.nodeValue
+      in case lookup constName.nameNodeSymbolId typeTables.constValues of
+           Just constValue => Just (constName.nameNodeText, MkTestConstValue constValue)
+           Nothing => unreachable __FILE__ {function = "constantValuesOutcome"} {reason = "pass B records the value of every constant"}
+    recordedConstantValue _ _ = Nothing
 
-    evaluateConstantsAfterBodies : ResolvedModule -> Either TypeError (List (String, TestConstValue))
-    evaluateConstantsAfterBodies resolvedModule = do
+    constantValuesAfterBodies : ResolvedModule -> Either TypeError (List (String, TestConstValue))
+    constantValuesAfterBodies resolvedModule = do
       typeTables <- typeCheckSignaturesAndBodies resolvedModule
       let MkAstNode _ _ (MkSourceFileNode _ resolvedItems) = resolvedModule.ast
-      let topLevelItems = fromList (concatMap topLevelItemEntries resolvedItems)
-      let initialState = MkTypeCheckerState typeTables Nothing emptyInferenceState topLevelItems empty empty
-      tables <- evaluateConstItems (length resolvedItems) resolvedItems initialState
-      pure (mapMaybe (publishedConstant tables) resolvedItems)
+      pure (mapMaybe (recordedConstantValue typeTables) resolvedItems)
 
 ||| Run passes A, B and T only: signatures and bodies, then the typed AST. Effects
 ||| and ownership are not checked.
@@ -323,8 +265,9 @@ enterLoopInFunctionBody = do
 
 ||| Run `checkCount` on the count of the program's only `qalloc(count);`, from the state of
 ||| enterLoopInFunctionBody. Pass B cannot type a qalloc call yet, so the function that holds
-||| it is left out of passes A and B, which run on the other items first. Return the count,
-||| the state that `checkCount` leaves and its result.
+||| it is left out of passes A and B, which run on the other items first; the functions among
+||| them are the checked bodies. Return the count, the state that `checkCount` leaves and its
+||| result.
 runOnQallocCountInsideLoopInFunctionBody :
      (checkCount : ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) result)
   -> String
@@ -336,13 +279,19 @@ runOnQallocCountInsideLoopInFunctionBody checkCount = checkResolvedFixture check
       enterLoopInFunctionBody
       checkCount count
 
+    declaredFunctionSymbols : ResolvedItem -> List SymbolId
+    declaredFunctionSymbols (MkAstNode _ _ (ItemFunction declaration)) = [declaration.functionName.nodeValue.nameNodeSymbolId]
+    declaredFunctionSymbols _ = []
+
     checkCountAfterOtherItems : ResolvedModule -> Either TypeError (ResolvedExpr, TypeCheckerState, result)
     checkCountAfterOtherItems resolvedModule = do
       let MkAstNode sourceFileInfo sourceFileMetadata (MkSourceFileNode sourceFileDocs resolvedItems) = resolvedModule.ast
       let itemsWithoutQalloc = filter (null . qallocCountsInItem) resolvedItems
       typeTables <- typeCheckSignaturesAndBodies
         ({ ast := MkAstNode sourceFileInfo sourceFileMetadata (MkSourceFileNode sourceFileDocs itemsWithoutQalloc) } resolvedModule)
-      let initialState = MkTypeCheckerState typeTables Nothing emptyInferenceState (fromList (concatMap topLevelItemEntries resolvedItems)) empty empty
+      let topLevelItems = fromList (concatMap topLevelItemEntries resolvedItems)
+      let checkedBodies = fromList (concatMap declaredFunctionSymbols itemsWithoutQalloc)
+      let initialState = MkTypeCheckerState typeTables Nothing emptyInferenceState topLevelItems checkedBodies empty
       case concatMap qallocCountsInItem resolvedItems of
         [count] =>
           case runStateT initialState (checkCountInsideLoop count) of
