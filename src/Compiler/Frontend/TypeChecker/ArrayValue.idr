@@ -80,6 +80,45 @@ arrayValueWithElementUpdated elementIndex updateElement arrayValue =
                   (insert elementIndex (updateElement currentFillElement) arrayValue.setElements)
            (Nothing, Nothing) => arrayValue                                        -- cannot happen: an array without a fill value has every index set
 
+||| The `sliceLength` elements from `sliceStart` on, as an array of their own,
+||| or Nothing when they run past the array's end. The time grows with the
+||| elements set within the slice, not with those set elsewhere or with either
+||| length, and the slice keeps the fill only when one of its own indexes holds
+||| it. A slice of the whole array is the array itself.
+export
+arrayValueSlice : (sliceStart : Nat) -> (sliceLength : Nat) -> ArrayValue element -> Maybe (ArrayValue element)
+arrayValueSlice sliceStart sliceLength arrayValue =
+  if sliceStart + sliceLength > arrayValue.arrayLength
+    then Nothing
+    else if sliceStart == 0 && sliceLength == arrayValue.arrayLength
+      then Just arrayValue
+      else let setElementCount = minus arrayValue.arrayLength arrayValue.unsetIndexCount
+               setElementsOfSlice = setElementsOfSliceFrom setElementCount sliceStart
+               unsetIndexCountOfSlice = minus sliceLength (length setElementsOfSlice)
+           in Just (MkArrayValue sliceLength
+                      (if unsetIndexCountOfSlice == 0 then Nothing else arrayValue.fillElement)
+                      unsetIndexCountOfSlice
+                      (fromList setElementsOfSlice))
+  where
+    firstSetElementFrom : (elementIndex : Nat) -> Maybe (Nat, element)
+    firstSetElementFrom elementIndex =
+      case lookup elementIndex arrayValue.setElements of
+        Just setElement => Just (elementIndex, setElement)
+        Nothing => snd (lookupBetween elementIndex arrayValue.setElements)
+
+    -- The set elements of the slice from an index of the array on, by their
+    -- index in the slice. Each call finds one more, so the count of elements
+    -- set in the array bounds the calls.
+    setElementsOfSliceFrom : (remainingSetElementCount : Nat) -> (elementIndex : Nat) -> List (Nat, element)
+    setElementsOfSliceFrom Z _ = []
+    setElementsOfSliceFrom (S remainingSetElementCount) elementIndex =
+      case firstSetElementFrom elementIndex of
+        Just (setIndex, setElement) =>
+          if setIndex < sliceStart + sliceLength
+            then (minus setIndex sliceStart, setElement) :: setElementsOfSliceFrom remainingSetElementCount (S setIndex)
+            else []
+        Nothing => []
+
 ||| Every element, in order. This takes time and memory proportional to the
 ||| array's length, so it suits only an array whose length is bounded by the
 ||| source, such as one an array pattern matches.

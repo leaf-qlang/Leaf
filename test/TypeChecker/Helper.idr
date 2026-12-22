@@ -131,6 +131,8 @@ sameConstValue leftValue rightValue =
     (ConstArray left, ConstArray right) => left == right
     (ConstAngle leftNumerator leftDenominator, ConstAngle rightNumerator rightDenominator) =>
       leftNumerator == rightNumerator && leftDenominator == rightDenominator
+    (ConstReference leftReferent, ConstReference rightReferent) => sameElement leftReferent rightReferent
+    (ConstFunction leftFunction, ConstFunction rightFunction) => leftFunction == rightFunction
     _ => False
   where
     -- Give List1 and ArrayValue the same comparison for their elements.
@@ -167,6 +169,10 @@ renderConstValue (S remaining) constValue =
           (stepsLeft, rendered) = renderElements remaining preview
       in (stepsLeft, "ConstArray of length " ++ show elementCount ++ " [" ++ joinBy ", " rendered ++ "]")
     ConstAngle numerator denominator => (remaining, "ConstAngle " ++ show numerator ++ " " ++ show denominator)
+    ConstReference referent =>
+      let (stepsLeft, renderedReferent) = renderConstValue remaining (assert_smaller constValue referent)
+      in (stepsLeft, "ConstReference (" ++ renderedReferent ++ ")")
+    ConstFunction (MkSymbolId symbolNumber) => (remaining, "ConstFunction " ++ show symbolNumber)
   where
     renderElements : Nat -> List ConstValue -> (Nat, List String)
     renderElements steps [] = (steps, [])

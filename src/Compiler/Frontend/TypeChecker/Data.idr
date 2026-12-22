@@ -49,6 +49,8 @@ data ConstValue
   | ConstAngle Integer Integer            -- an angle32 or angle64 constant: numerator and denominator of a multiple of pi, kept
                                           -- exact as in DSL.Angle, in lowest terms with 0 < denominator <= 2^62 and
                                           -- -2 * denominator <= numerator < 2 * denominator; turns(1, 7) is ConstAngle 2 7
+  | ConstReference ConstValue             -- a shared reference, holding its referent; a slice reference holds its elements as a ConstArray
+  | ConstFunction SymbolId                -- the function a function value names
 
 public export
 data Coercion
@@ -206,7 +208,7 @@ data TypeError
   | InvalidQuantumPattern String SourceSpan                    -- explanation of the invalid pattern: mixing integer and basis-string patterns in one qmatch, using _ in smatch.
   | CyclicDeclaration (List String) SourceSpan                 -- symbols involved in a declaration dependency cycle
   -- Constant evaluation
-  | NotAConstantExpression SourceSpan                          -- non-const or indirect call, for loop or quantum operation in a const context
+  | NotAConstantExpression SourceSpan                          -- non-const or indirect call, for loop or quantum operation in a const context, or a mutable reference in a constant's value
   | IncorrectArrayLengthType LeafType SourceSpan               -- type of a length, repeat count or qalloc count that is not usize
   | ArrayLengthTooLarge Integer SourceSpan                     -- count outside 0..usize::MAX; defensive, since a typed usize value and an in-range literal cannot cause it
   | ArithmeticOverflow LeafType SourceSpan                     -- type of the overflowing operation, ex: 255u8 + 1 or 1u8 << 8

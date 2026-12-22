@@ -1,6 +1,8 @@
 module TypeChecker.ArrayValueTest
 
 import Control.Monad.State
+import Data.List
+import Data.Maybe
 import TestFramework
 
 import Compiler.Frontend.TypeChecker.ArrayValue
@@ -78,3 +80,29 @@ runArrayValueTests = runTests $ Test.do
         updatedAtLast = arrayValueWithElementUpdated (minus usizeMaximumLength 1) (const 'y') (repeatedArrayValue usizeMaximumLength 'x')
     in (updatedAtFirst == updatedAtFirst, updatedAtFirst == updatedAtLast)
          `shouldBe` (True, False)
+
+  test "every slice of an array holds the elements from its start on, up to its length" $
+    let everyIndexSet = arrayValueOfElements [the Integer 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        someIndexesSet = foldl (\arrayValue, elementIndex => arrayValueWithElementUpdated elementIndex (const (cast elementIndex)) arrayValue)
+                           (repeatedArrayValue 12 (the Integer 100)) [1, 2, 5, 9, 11]
+        sliceBounds = [(sliceStart, sliceLength) | sliceStart <- [0 .. 12], sliceLength <- [0 .. minus 12 sliceStart]]
+        slicesDifferingFromLists = \arrayValue =>
+          filter (\(sliceStart, sliceLength) =>
+                    map arrayValueElementsInOrder (arrayValueSlice sliceStart sliceLength arrayValue)
+                      /= Just (take sliceLength (drop sliceStart (arrayValueElementsInOrder arrayValue))))
+                 sliceBounds
+    in (slicesDifferingFromLists everyIndexSet, slicesDifferingFromLists someIndexesSet)
+         `shouldBe` ([], [])
+
+  test "a slice that runs past the array's end is Nothing, however the array holds its elements" $
+    let boundsPastTheEnd = [(3, 1), (2, 2), (0, 4), (4, 0)]
+        slicesPastTheEnd = \arrayValue => map (\(sliceStart, sliceLength) => arrayValueSlice sliceStart sliceLength arrayValue) boundsPastTheEnd
+    in (all isNothing (slicesPastTheEnd (arrayValueOfElements [the Integer 1, 2, 3])), all isNothing (slicesPastTheEnd (repeatedArrayValue 3 (the Integer 7))))
+         `shouldBe` (True, True)
+
+  test "a slice holds the repeated element only when one of its own indexes does" $
+    let updatedArray = arrayValueWithElementUpdated 2 (const 'z') (arrayValueWithElementUpdated 1 (const 'y') (repeatedArrayValue usizeMaximumLength 'x'))
+        visitCountOfSlice = \sliceStart, sliceLength =>
+          map (\slice => fst (runState (the Nat 0) (traverseArrayValueStoredElements (\element => do modify S; pure element) slice))) (arrayValueSlice sliceStart sliceLength updatedArray)
+    in (visitCountOfSlice 1 2, visitCountOfSlice 2 (minus usizeMaximumLength 2), visitCountOfSlice 3 5)
+         `shouldBe` (Just 2, Just 2, Just 1)

@@ -632,6 +632,105 @@ referenceReadOrderTests = Test.do
       `shouldBe` Left (show (IndexOutOfBounds 2 1 (spanAt 1 109)))
 
 --------------------------------------------------------------------------------
+-- Publishing references and functions
+--------------------------------------------------------------------------------
+-- A published reference holds its referent, and a published slice reference
+-- the elements the slice covers, so neither names the machine's storage.
+--------------------------------------------------------------------------------
+
+publishedArrayReference : List Integer -> ConstValue
+publishedArrayReference elements = ConstReference (ConstArray (arrayValueOfElements (map ConstInteger elements)))
+
+publishedReferenceTests : List TestResult
+publishedReferenceTests = Test.do
+  test "a reference is published with its referent, wherever its storage came from" $
+    constantValuesOutcome "const A: &i32 = &5; const B: &i32 = { let r = &6; r }; const fn same(x: &i32) -> &i32 { x } const C: &i32 = same(&7); const D: (&i32, bool) = (&8, true); const E: &i32 = &(1, [2, 3]).1[1];"
+      `shouldBe` Right (expectedConstantValues
+                   [ ("A", ConstReference (ConstInteger 5))
+                   , ("B", ConstReference (ConstInteger 6))
+                   , ("C", ConstReference (ConstInteger 7))
+                   , ("D", ConstTuple (ConstReference (ConstInteger 8) ::: [ConstBool True]))
+                   , ("E", ConstReference (ConstInteger 3))
+                   ])
+
+  test "a reference is published with its referent's value at the end of the evaluation" $
+    constantValuesOutcome "const A: &i32 = { let r = &mut 5; *r += 1; &*r };"
+      `shouldBe` Right (expectedConstantValues [("A", ConstReference (ConstInteger 6))])
+
+  test "a slice reference is published with the elements it covers" $
+    constantValuesOutcome "const A: [i32; 4] = [1, 2, 3, 4]; const S: &[i32] = &A[1..3]; const T: &[i32] = &[5, 6, 7][1..]; const U: &[i32] = &[8, 9]; const E: &[i32] = &A[4..];"
+      `shouldBe` Right (expectedConstantValues
+                   [ ("A", ConstArray (arrayValueOfElements [ConstInteger 1, ConstInteger 2, ConstInteger 3, ConstInteger 4]))
+                   , ("S", publishedArrayReference [2, 3])
+                   , ("T", publishedArrayReference [6, 7])
+                   , ("U", publishedArrayReference [8, 9])
+                   , ("E", publishedArrayReference [])
+                   ])
+
+  test "a slice of an array of the largest usize length is published without visiting every index" $
+    constantValuesOutcome "const S: &[u8] = &[7; 18446744073709551615][1..];"
+      `shouldBe` Right (expectedConstantValues [("S", ConstReference (ConstArray (repeatedArrayValue 18446744073709551614 (ConstInteger 7))))])
+
+  test "a constant's reference is read, compared and borrowed through like any other" $
+    constantValuesOutcome "const R: &i32 = &5; const RR: & &i32 = &R; const A: i32 = **RR * 10 + R; const T: (&i32, i32) = (&1, 2); const B: i32 = { let mut t = T; t.1 = 6; t.0 = &4; *t.0 * 100 + t.1 * 10 + *T.0 }; const C: &i32 = &*R;"
+      `shouldBe` Right (expectedConstantValues
+                   [ ("R", ConstReference (ConstInteger 5))
+                   , ("RR", ConstReference (ConstReference (ConstInteger 5)))
+                   , ("A", ConstInteger 55)
+                   , ("T", ConstTuple (ConstReference (ConstInteger 1) ::: [ConstInteger 2]))
+                   , ("B", ConstInteger 461)
+                   , ("C", ConstReference (ConstInteger 5))
+                   ])
+
+  test "a constant's slice reference is indexed, sliced and passed to a callee" $
+    constantValuesOutcome "const S: &[i32] = &[1, 2, 3, 4][1..]; const A: i32 = S[0] * 10 + S[1..][1]; const T: &[i32] = &S[1..]; const fn last(xs: &[i32]) -> i32 { xs[2] } const B: i32 = last(S);"
+      `shouldBe` Right (expectedConstantValues
+                   [ ("S", publishedArrayReference [2, 3, 4])
+                   , ("A", ConstInteger 24)
+                   , ("T", publishedArrayReference [3, 4])
+                   , ("B", ConstInteger 4)
+                   ])
+
+  test "a constant's array reference is copied through, and coerced to a slice reference" $
+    constantValuesOutcome "const P: &[i32; 3] = &[1, 2, 3]; const A: i32 = { let mut a = *P; a[0] = 9; a[0] * 10 + P[0] }; const S: &[i32] = P; const B: i32 = S[2];"
+      `shouldBe` Right (expectedConstantValues
+                   [("P", publishedArrayReference [1, 2, 3]), ("A", ConstInteger 91), ("S", publishedArrayReference [1, 2, 3]), ("B", ConstInteger 3)])
+
+  test "an element index past a constant slice's end is IndexOutOfBounds for the slice's length" $
+    constantValuesOutcome "const S: &[i32] = &[1, 2, 3][1..]; const N: i32 = S[2];"
+      `shouldBe` Left (show (IndexOutOfBounds 2 2 (spanAt 1 51)))
+
+  test "a range end past a constant slice's end is IndexOutOfBounds for the slice's length" $
+    constantValuesOutcome "const S: &[i32] = &[1, 2, 3][1..]; const N: &[i32] = &S[..3];"
+      `shouldBe` Left (show (IndexOutOfBounds 3 2 (spanAt 1 55)))
+
+  test "a mutable reference in a constant's value is NotAConstantExpression at its borrow" $
+    constantValuesOutcome "const R: &mut [i32; 1] = &mut [5];"
+      `shouldBe` Left (show (NotAConstantExpression (spanAt 1 26)))
+
+  test "a mutable reference nested in a constant's value is NotAConstantExpression at its borrow" $
+    constantValuesOutcome "const R: (i32, & &mut i32) = (1, & &mut 5);"
+      `shouldBe` Left (show (NotAConstantExpression (spanAt 1 36)))
+
+  test "a mutable reference made through another one is NotAConstantExpression at its own borrow" $
+    ( constantValuesOutcome "const R: &mut i32 = { let r = &mut 1; &mut *r };"
+    , constantValuesOutcome "const R: &mut i32 = { let r = &mut (1, 2); &mut r.1 };"
+    ) `shouldBe` (Left (show (NotAConstantExpression (spanAt 1 39))), Left (show (NotAConstantExpression (spanAt 1 44))))
+
+  test "a constant holding a reference to a finished block's local is EscapingReference at the borrow" $
+    constantValuesOutcome "const T: (i32, &i32) = { let x = 5; (1, &x) };"
+      `shouldBe` Left (show (EscapingReference (spanAt 1 41)))
+
+  -- A function's symbol number depends on how many symbols come before it, so
+  -- the constants are compared with each other.
+  test "a function value is published as the function it names" $
+    let functionsNamed = constantValuesOutcome "classical fn inc(x: u32) -> u32 { x + 1 } classical fn dec(x: u32) -> u32 { x - 1 } const INC: classical fn(x: u32) -> u32 = inc; const DEC: classical fn(x: u32) -> u32 = dec; const LOCAL: classical fn(x: u32) -> u32 = { let mut f = INC; f = dec; f }; const REFERRED: classical fn(x: u32) -> u32 = *&inc;"
+    in case functionsNamed of
+         Right [("INC", inc), ("DEC", dec), ("LOCAL", local), ("REFERRED", referred)] => (inc == dec, local == dec, referred == inc)
+         _ => (True, False, False)
+      `shouldBe` (False, True, True)
+
+--------------------------------------------------------------------------------
 -- The step budget
 --------------------------------------------------------------------------------
 -- Without loops or calls only a very long block exhausts the budget, and a
@@ -718,6 +817,13 @@ stepBudgetTests = Test.do
     constantValuesOutcome "const A: \{doubledArrayType 17} = { let x0 = [1u8, 2u8];\{doublingLets 17} x17 }; const B: [\{doubledArrayType 17}; 2] =\n[A, A];"
       `shouldBe` Left (show (ConstEvaluationLimitExceeded (spanAt 2 1)))
 
+  -- The same constant, held twice through references: by B, which borrows it
+  -- twice, and by D, which copies a published tuple that refers to it.
+  test "publishing a reference takes the steps of its referent, even when the referent is already published" $
+    ( constantValuesOutcome "const A: \{doubledArrayType 17} = { let x0 = [1u8, 2u8];\{doublingLets 17} x17 }; const B: [&\{doubledArrayType 17}; 2] =\n[&A, &A];"
+    , constantValuesOutcome "const C: (&\{doubledArrayType 17}, u8) = (&{ let x0 = [1u8, 2u8];\{doublingLets 17} x17 }, 0); const D: [(&\{doubledArrayType 17}, u8); 2] =\n[C, C];"
+    ) `shouldBe` (Left (show (ConstEvaluationLimitExceeded (spanAt 2 1))), Left (show (ConstEvaluationLimitExceeded (spanAt 2 1))))
+
   -- A holds 30000 elements set one by one. C writes 40 times into one copy of
   -- A, which converts A's elements once; B writes once into each of 40 fresh
   -- copies, which converts them 40 times, 1200000 steps.
@@ -757,5 +863,6 @@ runConstEvalMachineTests =
     , referenceTests
     , sliceAndRangeTests
     , referenceReadOrderTests
+    , publishedReferenceTests
     , stepBudgetTests
     ]

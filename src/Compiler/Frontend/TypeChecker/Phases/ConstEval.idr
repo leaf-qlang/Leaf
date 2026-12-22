@@ -64,17 +64,30 @@ record MachineSliceExtent where
   sliceStart  : Nat                                                                -- the index of the slice's first element in the array
   sliceLength : Nat
 
-||| What a reference holds: the storage location it borrows, the projections
-||| that reach its referent from the value held there, and, for a slice, the
-||| elements of the array reached that the slice covers. A copy of a reference
-||| reaches the same storage, so a write through one is seen through the other.
+||| What a reference reaches: storage of the running machine, or the value that
+||| a published constant's reference holds, which has no storage location and is
+||| never written or released.
+data MachineReferencedStorage
+  = BorrowedStorageLocation Nat SourceSpan                                         -- storage location and the borrow of it, where a read or a write through the reference after the storage is released is EscapingReference
+  | PublishedReferent ConstValue
+
+||| Whether a reference is shared or mutable. A mutable one keeps the borrow
+||| that created it, a reborrow included, which is where it is reported when a
+||| constant's value holds it.
+data MachineReferenceKind
+  = SharedReference
+  | MutableReference SourceSpan
+
+||| What a reference holds: the storage it reaches, the projections that reach
+||| its referent from the value held there, and, for a slice, the elements of
+||| the array reached that the slice covers. A copy of a reference reaches the
+||| same storage, so a write through one is seen through the other.
 record MachineReferenceValue where
   constructor MkMachineReferenceValue
-  referencedStorageLocation : Nat
-  referencedProjections     : List MachinePlaceProjection                          -- applied in order, starting from the value at the storage location
-  referencedSliceExtent     : Maybe MachineSliceExtent                             -- Nothing for a reference to a whole value
-  referenceBorrowKind       : BorrowKind
-  referenceBorrowSpan       : SourceSpan                                           -- the borrow of the storage location, where a read or a write through the reference after the storage is released is EscapingReference
+  referencedStorage     : MachineReferencedStorage
+  referencedProjections : List MachinePlaceProjection                              -- applied in order, starting from the value in the storage
+  referencedSliceExtent : Maybe MachineSliceExtent                                 -- Nothing for a reference to a whole value, such as the array of all its elements that a published slice reference holds
+  referenceKind         : MachineReferenceKind
 
 ||| A value the machine computes. An integer of any integer type, or a `bit`, is
 ||| held as its mathematical value; the checked type of the node that uses it
@@ -97,13 +110,14 @@ data MachineValue
   | MachinePublishedAggregate ConstValue                                           -- a ConstTuple or a ConstArray of a published constant, or a part of one
   | MachineRange (Maybe MachineValue) RangeOperator (Maybe MachineValue)           -- start, operator, end
   | MachineReference MachineReferenceValue
+  | MachineFunction SymbolId                                                       -- the function a function value names
 
-||| Where a place's value is held: a local's storage location, a storage
-||| location reached through a reference, or a temporary holding the value of an
+||| Where a place's value is held: a local's storage location, the storage a
+||| reference reaches, or a temporary holding the value of an
 ||| expression that is not a place, such as the array in `[1, 2][i]`.
 data MachinePlaceRoot
   = LocalPlaceRoot Nat String SourceSpan                                           -- storage location, the local's name and the span naming it, for UninitializedPlace
-  | ReferencedPlaceRoot Nat SourceSpan                                             -- storage location and the borrow of it, for EscapingReference once it is released
+  | ReferencedPlaceRoot MachineReferencedStorage
   | TemporaryPlaceRoot MachineValue
 
 ||| A step of a place that waits until the place is used, because a reference
@@ -123,7 +137,7 @@ record MachinePlace where
   constructor MkMachinePlace
   placeRoot         : MachinePlaceRoot
   placeProjections  : List MachinePlaceProjection                                  -- applied in order, starting from the root's value
-  placeSliceExtent  : Maybe MachineSliceExtent                                     -- Nothing for a place that is not a slice
+  placeSliceExtent  : Maybe MachineSliceExtent                                     -- Nothing for a place that is not a slice, or a slice that covers the whole published array reached
   placePendingSteps : List MachinePendingPlaceStep                                 -- applied in order when the place is used
 
 ||| What evaluating an expression produced: a value, or a jump that passes every
@@ -197,8 +211,9 @@ data MachineStep
 --------------------------------------------------------------------------------
 
 ||| A published value, or an element of one, as the machine holds it: a scalar
-||| becomes the machine's own value, and a tuple or an array stays as it was
-||| published, so this takes the same time for a value of any size.
+||| becomes the machine's own value, a tuple or an array stays as it was
+||| published, and a reference reaches its published referent, so this takes the
+||| same time for a value of any size.
 machineValueOfConstant : ConstValue -> MachineValue
 machineValueOfConstant constant =
   case constant of
@@ -209,6 +224,8 @@ machineValueOfConstant constant =
     ConstTuple _ => MachinePublishedAggregate constant
     ConstArray _ => MachinePublishedAggregate constant
     ConstAngle _ _ => notImplemented __FILE__ {function = "machineValueOfConstant"} {feature = "angles in constant evaluation"}
+    ConstReference referent => MachineReference (MkMachineReferenceValue (PublishedReferent referent) [] Nothing SharedReference)
+    ConstFunction functionSymbolId => MachineFunction functionSymbolId
 
 ||| A value with a published tuple or array converted one level deep, so that
 ||| one of its elements can be replaced, and the number of elements converted.
@@ -375,8 +392,7 @@ localPlace nameSpan localName machine =
 ||| The place a reference names, `*r` for a reference `r`.
 placeOfReference : MachineReferenceValue -> MachinePlace
 placeOfReference reference =
-  MkMachinePlace (ReferencedPlaceRoot reference.referencedStorageLocation reference.referenceBorrowSpan)
-    reference.referencedProjections reference.referencedSliceExtent []
+  MkMachinePlace (ReferencedPlaceRoot reference.referencedStorage) reference.referencedProjections reference.referencedSliceExtent []
 
 ||| The value at a resolved place. A local that holds no value yet is
 ||| UninitializedPlace at the name that reaches it, and storage released before
@@ -393,10 +409,24 @@ readResolvedPlace (MkMachinePlace placeRoot placeProjections placeSliceExtent pl
           case lookup storageLocation machine.valuesByStorageLocation of
             Just storedValue => Right (projectedValue storedValue placeProjections)
             Nothing => Left (UninitializedPlace localName nameSpan)
-        ReferencedPlaceRoot storageLocation borrowSpan =>
+        ReferencedPlaceRoot (BorrowedStorageLocation storageLocation borrowSpan) =>
           case lookup storageLocation machine.valuesByStorageLocation of
             Just storedValue => Right (projectedValue storedValue placeProjections)
             Nothing => Left (EscapingReference borrowSpan)
+        ReferencedPlaceRoot (PublishedReferent referent) => Right (projectedValue (machineValueOfConstant referent) placeProjections)
+
+||| The length of the slice at a resolved place of a slice type. A place without
+||| an extent is reached through a slice reference read from a published
+||| constant, which holds an array of exactly the slice's elements.
+sliceLengthOfResolvedPlace : MachinePlace -> ConstEvaluationMachine -> Either TypeError Nat
+sliceLengthOfResolvedPlace slicePlace machine =
+  case slicePlace.placeSliceExtent of
+    Just sliceExtent => Right sliceExtent.sliceLength
+    Nothing => do
+      publishedArray <- readResolvedPlace slicePlace machine
+      case publishedArray of
+        MachinePublishedAggregate (ConstArray elementValues) => Right (arrayValueLength elementValues)
+        _ => unreachable __FILE__ {function = "sliceLengthOfResolvedPlace"} {reason = "a slice reference read from a published constant holds its elements as an array, and any other gives its place an extent"}
 
 ||| The place of an array's or a slice's element, at an index already checked
 ||| against its length, in a resolved place. An element of a slice is the
@@ -452,10 +482,11 @@ writePlace place newValue machine = do
             ([], _) => Right ({ valuesByStorageLocation $= insert storageLocation newValue } machine)
             (_, Just storedValue) => Right (machineWithStoredValueUpdated placeProjections storageLocation storedValue)
             (_, Nothing) => Left (UninitializedPlace localName nameSpan)
-        ReferencedPlaceRoot storageLocation borrowSpan =>
+        ReferencedPlaceRoot (BorrowedStorageLocation storageLocation borrowSpan) =>
           case lookup storageLocation machine.valuesByStorageLocation of
             Just storedValue => Right (machineWithStoredValueUpdated placeProjections storageLocation storedValue)
             Nothing => Left (EscapingReference borrowSpan)
+        ReferencedPlaceRoot (PublishedReferent _) => unreachable __FILE__ {function = "writePlace"} {reason = "a published reference is shared, and pass B rejects a write through a shared reference"}
   where
     machineWithStoredValueUpdated : List MachinePlaceProjection -> (storageLocation : Nat) -> (storedValue : MachineValue) -> ConstEvaluationMachine
     machineWithStoredValueUpdated placeProjections storageLocation storedValue =
@@ -464,9 +495,10 @@ writePlace place newValue machine = do
 
 ||| A reference to a place, once its pending steps are applied, delivered as the
 ||| borrow's value. A place in a local's storage, or reached through a
-||| reference, keeps its storage location, so writes through the new reference
-||| reach it. A reference made through another reference keeps that reference's
-||| borrow span, since it borrows the same storage. A temporary gets a storage
+||| reference, keeps its storage, so writes through the new reference
+||| reach it. A reference made through another reference keeps the span of the
+||| storage's first borrow, for EscapingReference, while a mutable one also
+||| holds the span of its own borrow. A temporary gets a storage
 ||| location of its own that no scope releases, as `&5` and `&mut [5]` need:
 ||| whether a reference to it may outlive the expression is pass C's check, as
 ||| for every borrow. Borrowing a local that holds no value is
@@ -479,16 +511,19 @@ writePlace place newValue machine = do
 borrowPlace : BorrowKind -> (borrowSpan : SourceSpan) -> MachinePlace -> ConstEvaluationMachine -> Either TypeError ConstEvaluationMachine
 borrowPlace borrowKind borrowSpan place machine = do
   MkMachinePlace placeRoot placeProjections placeSliceExtent _ <- resolvePendingSteps place machine
-  let deliverReference : (storageLocation : Nat) -> (storageBorrowSpan : SourceSpan) -> ConstEvaluationMachine -> ConstEvaluationMachine
-      deliverReference storageLocation storageBorrowSpan machineBeforeReference =
-        let reference = MkMachineReferenceValue storageLocation placeProjections placeSliceExtent borrowKind storageBorrowSpan
+  let deliverReference : MachineReferencedStorage -> ConstEvaluationMachine -> ConstEvaluationMachine
+      deliverReference borrowedStorage machineBeforeReference =
+        let referenceKind = case borrowKind of
+                              SharedBorrow => SharedReference
+                              MutableBorrow => MutableReference borrowSpan
+            reference = MkMachineReferenceValue borrowedStorage placeProjections placeSliceExtent referenceKind
         in { nextAction := DeliverControlResult (NormalResult (MachineReference reference)) } machineBeforeReference
   case placeRoot of
     LocalPlaceRoot storageLocation localName nameSpan =>
       if isJust (lookup storageLocation machine.valuesByStorageLocation)
-        then Right (deliverReference storageLocation borrowSpan machine)
+        then Right (deliverReference (BorrowedStorageLocation storageLocation borrowSpan) machine)
         else Left (UninitializedPlace localName nameSpan)
-    ReferencedPlaceRoot storageLocation originalBorrowSpan => Right (deliverReference storageLocation originalBorrowSpan machine)
+    ReferencedPlaceRoot referencedStorage => Right (deliverReference referencedStorage machine)
     TemporaryPlaceRoot temporaryValue =>
       let temporaryLocation = machine.nextFreeStorageLocation
           machineWithTemporaryStored : ConstEvaluationMachine
@@ -496,7 +531,7 @@ borrowPlace borrowKind borrowSpan place machine = do
             { valuesByStorageLocation $= insert temporaryLocation temporaryValue
             , nextFreeStorageLocation := S temporaryLocation
             } machine
-      in Right (deliverReference temporaryLocation borrowSpan machineWithTemporaryStored)
+      in Right (deliverReference (BorrowedStorageLocation temporaryLocation borrowSpan) machineWithTemporaryStored)
 
 ||| The place of a tuple's element: applied now to a resolved place, and
 ||| otherwise pending, after the place's pending dereference.
@@ -727,7 +762,7 @@ applyCoercion coercedValue coercion =
         _ => unreachable __FILE__ {function = "applyCoercion"} {reason = "pass B records ArrayToSlice only on a reference to an array"}
     MutableToSharedReference =>
       case coercedValue of
-        MachineReference reference => MachineReference ({ referenceBorrowKind := SharedBorrow } reference)
+        MachineReference reference => MachineReference ({ referenceKind := SharedReference } reference)
         _ => unreachable __FILE__ {function = "applyCoercion"} {reason = "pass B records MutableToSharedReference only on a mutable reference"}
 
 --------------------------------------------------------------------------------
@@ -1011,6 +1046,7 @@ startEvaluatingPlace typeTables placeExpression@(MkAstNode expressionInfo _ expr
     ExprName (MkAstNode _ _ name) =>
       case map (.symbolKind) (lookup name.nameNodeSymbolId typeTables.symbols) of
         Just SymbolConstant => { nextAction := ReadConstant name.nameNodeSymbolId, continuationStack $= (MakeTemporaryPlace ::) } machine
+        Just SymbolFunction => { nextAction := EvaluateExpression placeExpression, continuationStack $= (MakeTemporaryPlace ::) } machine
         _ => { nextAction := DeliverPlace (localPlace expressionInfo.span name machine) } machine
     ExprIndex indexedObject index => startArrayElementPlace typeTables expressionInfo.span indexedObject index machine
     ExprTupleIndex tupleObject tupleIndexRawText => startTupleElementPlace typeTables tupleObject tupleIndexRawText machine
@@ -1061,7 +1097,7 @@ startEvaluatingExpression typeTables expression@(MkAstNode expressionInfo _ expr
     ExprName (MkAstNode _ _ name) =>
       case map (.symbolKind) (lookup name.nameNodeSymbolId typeTables.symbols) of
         Just SymbolConstant => Right ({ nextAction := ReadConstant name.nameNodeSymbolId } machine)
-        Just SymbolFunction => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "function values in constant evaluation"}
+        Just SymbolFunction => deliverValue (MachineFunction name.nameNodeSymbolId)
         _ => readPlace (localPlace expressionInfo.span name machine) machine >>= deliverValue
     ExprPath _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "paths in constant evaluation"}
     ExprBuiltin _ => unreachable __FILE__ {function = "startEvaluatingExpression"} {reason = "pass B accepts a builtin only as a callee"}
@@ -1214,12 +1250,10 @@ resumeContinuationWithValue typeTables continuation producedValue machine =
                else Right ({ nextAction := DeliverPlace (arrayElementPlace (integerToNat indexValue) indexedPlace) } machine)
            Nothing => do
              resolvedSlicePlace <- resolvePendingSteps indexedPlace machine
-             case resolvedSlicePlace.placeSliceExtent of
-               Just sliceExtent =>
-                 if indexValue >= natToInteger sliceExtent.sliceLength
-                   then Left (IndexOutOfBounds indexValue sliceExtent.sliceLength indexingSpan)
-                   else Right ({ nextAction := DeliverPlace (elementPlaceOfIndexedPlace (integerToNat indexValue) resolvedSlicePlace) } machine)
-               Nothing => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "a resolved place of a slice type is reached through a slice reference or a range index, which give it an extent"}
+             sliceLength <- sliceLengthOfResolvedPlace resolvedSlicePlace machine
+             if indexValue >= natToInteger sliceLength
+               then Left (IndexOutOfBounds indexValue sliceLength indexingSpan)
+               else Right ({ nextAction := DeliverPlace (elementPlaceOfIndexedPlace (integerToNat indexValue) resolvedSlicePlace) } machine)
     -- A range selects a slice of the place resolved before the range was evaluated.
     ApplyRangeIndexToPlace indexingSpan rangeSpan indexedLength resolvedIndexedPlace =>
       case producedValue of
@@ -1299,13 +1333,10 @@ resumeContinuationWithPlace continuation place machine =
       Right ({ nextAction := EvaluateExpression index
              , continuationStack $= (ApplyElementIndexToPlace indexingSpan arrayLengthOfIndexedType place ::)
              } machine)
-    -- A slice's extent gives its length, and an array's type gives its own.
+    -- An array's type gives its length, and a slice's place gives its own.
     EvaluateRangeIndexOfPlace indexingSpan arrayLengthOfIndexedType range => do
       resolvedIndexedPlace <- resolvePendingSteps place machine
-      let indexedLength = case (resolvedIndexedPlace.placeSliceExtent, arrayLengthOfIndexedType) of
-                            (Just sliceExtent, _) => sliceExtent.sliceLength
-                            (Nothing, Just arrayLength) => arrayLength
-                            (Nothing, Nothing) => unreachable __FILE__ {function = "resumeContinuationWithPlace"} {reason = "a resolved place of a slice type is reached through a slice reference or a range index, which give it an extent"}
+      indexedLength <- maybe (sliceLengthOfResolvedPlace resolvedIndexedPlace machine) Right arrayLengthOfIndexedType
       Right ({ nextAction := EvaluateExpression range
              , continuationStack $= (ApplyRangeIndexToPlace indexingSpan range.astInfo.span indexedLength resolvedIndexedPlace ::)
              } machine)
@@ -1369,8 +1400,9 @@ constEvaluationStepBudget = 1000000
 ||| fails, or the fuel runs out, which is ConstEvaluationLimitExceeded at the
 ||| evaluated expression. The steps a transition recorded in `stepsToCharge`,
 ||| for work beyond its own step, take fuel one by one before the next
-||| transition. A finished machine gives its value and the fuel left.
-runConstEvaluationMachine : TypeCheckerState -> (evaluatedExpressionSpan : SourceSpan) -> (fuel : Nat) -> ConstEvaluationMachine -> Either CheckFailure (MachineValue, Nat)
+||| transition. A finished machine gives its value, the machine itself, whose
+||| storage the value's references reach, and the fuel left.
+runConstEvaluationMachine : TypeCheckerState -> (evaluatedExpressionSpan : SourceSpan) -> (fuel : Nat) -> ConstEvaluationMachine -> Either CheckFailure (MachineValue, ConstEvaluationMachine, Nat)
 runConstEvaluationMachine checkerState evaluatedExpressionSpan Z _ = Left (Failed (ConstEvaluationLimitExceeded evaluatedExpressionSpan))
 runConstEvaluationMachine checkerState evaluatedExpressionSpan (S fuel) machine =
   case machine.stepsToCharge of
@@ -1379,18 +1411,19 @@ runConstEvaluationMachine checkerState evaluatedExpressionSpan (S fuel) machine 
       case stepConstEvaluationMachine checkerState machine of
         Left typeError => Left (Failed typeError)
         Right (MachineBlocked symbolId) => evalStateT checkerState (blocked symbolId)
-        Right (MachineFinished finalValue) => Right (finalValue, fuel)
+        Right (MachineFinished finalValue) => Right (finalValue, machine, fuel)
         Right (MachineContinues nextMachine) => runConstEvaluationMachine checkerState evaluatedExpressionSpan fuel nextMachine
 
-||| Takes one step from the fuel for each value inside a published tuple or
-||| array, at any depth, an array's fill once, as converting them would take;
-||| the step of the tuple or array itself is already taken. Running out is
+||| Takes one step from the fuel for each value inside a published tuple, array
+||| or reference, at any depth, an array's fill once, as converting them would
+||| take; the step of the outermost value itself is already taken. Running out is
 ||| ConstEvaluationLimitExceeded at the evaluated expression.
 chargeStepsForPublishedElements : (evaluatedExpressionSpan : SourceSpan) -> ConstValue -> StateT Nat (Either TypeError) ()
 chargeStepsForPublishedElements evaluatedExpressionSpan publishedValue =
   case publishedValue of
     ConstTuple elementValues => traverse_ chargeStepsForElement elementValues
     ConstArray elementValues => ignore (traverseArrayValueStoredElements chargeStepsForElement elementValues)
+    ConstReference referent => chargeStepsForElement referent
     _ => pure ()
   where
     chargeStepsForElement : ConstValue -> StateT Nat (Either TypeError) ()
@@ -1401,6 +1434,27 @@ chargeStepsForPublishedElements evaluatedExpressionSpan publishedValue =
         S remainingFuel => put remainingFuel
       chargeStepsForPublishedElements evaluatedExpressionSpan (assert_smaller publishedValue elementValue)
 
+||| The value a reference reaches: its referent, or, for a slice reference, an
+||| array of the slice's elements alone. Storage released before the reference
+||| is followed is EscapingReference at the borrow of it.
+valueBehindReference : MachineReferenceValue -> ConstEvaluationMachine -> Either TypeError MachineValue
+valueBehindReference reference machine = do
+  let wholeReferencedPlace = { placeSliceExtent := Nothing } (placeOfReference reference)
+  referencedValue <- readResolvedPlace wholeReferencedPlace machine
+  case reference.referencedSliceExtent of
+    Nothing => Right referencedValue
+    Just (MkMachineSliceExtent sliceStart sliceLength) =>
+      case referencedValue of
+        MachineArray elementValues =>
+          case arrayValueSlice sliceStart sliceLength elementValues of
+            Just sliceValues => Right (MachineArray sliceValues)
+            Nothing => unreachable __FILE__ {function = "valueBehindReference"} {reason = "a range is checked against the length of the array or slice it selects from"}
+        MachinePublishedAggregate (ConstArray elementValues) =>
+          case arrayValueSlice sliceStart sliceLength elementValues of
+            Just sliceValues => Right (MachinePublishedAggregate (ConstArray sliceValues))
+            Nothing => unreachable __FILE__ {function = "valueBehindReference"} {reason = "a range is checked against the length of the array or slice it selects from"}
+        _ => unreachable __FILE__ {function = "valueBehindReference"} {reason = "a slice covers elements of an array"}
+
 ||| The published form of a machine value, converted with the fuel the
 ||| evaluation left: converting a value takes one step, and an aggregate's
 ||| elements are converted one by one, an array's fill once whatever its
@@ -1410,8 +1464,17 @@ chargeStepsForPublishedElements evaluatedExpressionSpan publishedValue =
 ||| published takes the same steps and is published as it is, shared with
 ||| the constant it was read from. Running out is ConstEvaluationLimitExceeded
 ||| at the evaluated expression.
-constValueOfMachineValue : (evaluatedExpressionSpan : SourceSpan) -> MachineValue -> StateT Nat (Either TypeError) ConstValue
-constValueOfMachineValue evaluatedExpressionSpan machineValue = do
+||| A reference is published with the value it reaches in the finished
+||| machine's storage, so no storage location is published. A constant is
+||| copied wherever it is used, so its references must be shared: a mutable one
+||| is NotAConstantExpression at the borrow that created it.
+||| `remainingDepth` bounds how deep values may nest, so that the recursion is
+||| total: a referent is no part of its reference, and the fuel, which sibling
+||| elements share, does not visibly decrease. It starts as the fuel left, and
+||| each level takes at least one step, so it never runs out before the fuel.
+constValueOfMachineValue : (evaluatedExpressionSpan : SourceSpan) -> (finishedMachine : ConstEvaluationMachine) -> (remainingDepth : Nat) -> MachineValue -> StateT Nat (Either TypeError) ConstValue
+constValueOfMachineValue evaluatedExpressionSpan finishedMachine Z _ = lift (Left (ConstEvaluationLimitExceeded evaluatedExpressionSpan))
+constValueOfMachineValue evaluatedExpressionSpan finishedMachine (S remainingDepth) machineValue = do
   fuel <- get
   case fuel of
     Z => lift (Left (ConstEvaluationLimitExceeded evaluatedExpressionSpan))
@@ -1422,14 +1485,20 @@ constValueOfMachineValue evaluatedExpressionSpan machineValue = do
     MachineBool booleanValue => pure (ConstBool booleanValue)
     MachineUnit => pure ConstUnit
     MachineTuple elementValues =>
-      ConstTuple <$> traverse (\elementValue => constValueOfMachineValue evaluatedExpressionSpan (assert_smaller machineValue elementValue)) elementValues
+      ConstTuple <$> traverse (constValueOfMachineValue evaluatedExpressionSpan finishedMachine remainingDepth) elementValues
     MachineArray elementValues =>
-      ConstArray <$> traverseArrayValueStoredElements (\elementValue => constValueOfMachineValue evaluatedExpressionSpan (assert_smaller machineValue elementValue)) elementValues
+      ConstArray <$> traverseArrayValueStoredElements (constValueOfMachineValue evaluatedExpressionSpan finishedMachine remainingDepth) elementValues
     MachinePublishedAggregate publishedValue => do
       chargeStepsForPublishedElements evaluatedExpressionSpan publishedValue
       pure publishedValue
     MachineRange _ _ _ => unreachable __FILE__ {function = "constValueOfMachineValue"} {reason = "no type syntax names a range, so no constant's value holds one"}
-    MachineReference _ => notImplemented __FILE__ {function = "constValueOfMachineValue"} {feature = "publishing references in constant evaluation"}
+    MachineReference reference =>
+      case reference.referenceKind of
+        MutableReference creatingBorrowSpan => lift (Left (NotAConstantExpression creatingBorrowSpan))
+        SharedReference => do
+          referencedValue <- lift (valueBehindReference reference finishedMachine)
+          ConstReference <$> constValueOfMachineValue evaluatedExpressionSpan finishedMachine remainingDepth referencedValue
+    MachineFunction functionSymbolId => pure (ConstFunction functionSymbolId)
 
 ||| Evaluates a checked expression that ConstRules found const-eligible, with
 ||| fresh local storage and one step budget, following the types and coercions
@@ -1439,5 +1508,5 @@ export
 evaluateConstantExpression : TypeCheckerState -> ResolvedExpr -> Either CheckFailure ConstValue
 evaluateConstantExpression checkerState expression = do
   let initialMachine = MkConstEvaluationMachine empty empty 0 [] 0 (EvaluateExpression expression) []
-  (finalValue, fuelLeft) <- runConstEvaluationMachine checkerState expression.astInfo.span constEvaluationStepBudget initialMachine
-  mapFst Failed (evalStateT fuelLeft (constValueOfMachineValue expression.astInfo.span finalValue))
+  (finalValue, finishedMachine, fuelLeft) <- runConstEvaluationMachine checkerState expression.astInfo.span constEvaluationStepBudget initialMachine
+  mapFst Failed (evalStateT fuelLeft (constValueOfMachineValue expression.astInfo.span finishedMachine fuelLeft finalValue))
