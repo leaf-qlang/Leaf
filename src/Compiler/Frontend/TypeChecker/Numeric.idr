@@ -314,7 +314,7 @@ powerOfTen exponent =
 ||| The f32 nearest to significand * 10^decimalExponent, ties to even, as
 ||| `floatLiteralExactValue` gives an f32 literal's value. The exponent is
 ||| bounded before 10^decimalExponent is computed, since a literal such as
-||| 1e99999999999999999999f32 is legal: with a nonzero significand of k
+||| 1e99999999999999999999f32 is well-formed: with a nonzero significand of k
 ||| digits, k + decimalExponent >= 40 is infinite and k + decimalExponent <= -46
 ||| is zero.
 export
@@ -327,6 +327,33 @@ roundDecimalToFloat32 significand decimalExponent =
      else if significandDigitCount + decimalExponent <= -46 then roundFractionToFloat32 significandSign (powerOfTen 46)
      else if decimalExponent >= 0 then roundFractionToFloat32 (significand * powerOfTen decimalExponent) 1
      else roundFractionToFloat32 significand (powerOfTen (negate decimalExponent))
+
+||| As in Rust, a float literal that rounds to an infinity of its type, such as 1e39
+||| for f32 or 1e400 for f64, is FloatLiteralOutOfRange, while one that rounds to zero
+||| is valid. An angle literal has no such bound here: it is reduced modulo two full
+||| turns, and constant evaluation rejects one too large for any f64.
+export
+checkFloatLiteralRange : (literalType : TypPrimName) -> (rawLiteralText : String) -> SourceSpan -> Either TypeError ()
+checkFloatLiteralRange literalType rawLiteralText sourceSpan =
+  case literalType of
+    TypPrimF32 =>
+      case floatLiteralExactValue rawLiteralText of
+        Just (significand, decimalExponent) => checkLiteralValueIsFinite (roundDecimalToFloat32 significand decimalExponent)
+        Nothing => unreachable __FILE__ {function = "checkFloatLiteralRange"} {reason = "the lexer accepted a malformed float literal: " ++ rawLiteralText}
+    TypPrimF64 =>
+      case floatLiteralValue rawLiteralText of
+        Just literalValue => checkLiteralValueIsFinite literalValue
+        Nothing => unreachable __FILE__ {function = "checkFloatLiteralRange"} {reason = "the lexer accepted a malformed float literal: " ++ rawLiteralText}
+    TypPrimAngle32 => Right ()
+    TypPrimAngle64 => Right ()
+    _ => unreachable __FILE__ {function = "checkFloatLiteralRange"} {reason = "a float literal has the type " ++ show literalType}
+  where
+    -- A literal is written without a sign, so only positive infinity can come up.
+    checkLiteralValueIsFinite : (literalValue : Double) -> Either TypeError ()
+    checkLiteralValueIsFinite literalValue =
+      if literalValue == 1.0 / 0.0
+        then Left (FloatLiteralOutOfRange rawLiteralText (LeafPrimitiveType literalType) sourceSpan)
+        else Right ()
 
 -- The exact value of a finite Double as a fraction, numerator and denominator:
 -- the Double is doubled until it is integral, at most 1074 times.

@@ -105,6 +105,33 @@ literalTests = Test.do
     signaturesAndBodiesOutcome "fn f() -> f64 { let x = 1.0e-3; let y = 12E+99; let z = 12E+99_f64; x + y + z }"
       `shouldBe` accepted
 
+  test "a float literal must fit its type" $
+    signaturesAndBodiesOutcome "fn f() { let x: f32 = 1e39; }"
+      `shouldBe` rejectedWith (FloatLiteralOutOfRange "1e39" f32 (spanAt 1 23))
+
+  test "a suffixed float literal must fit its suffix type" $
+    signaturesAndBodiesOutcome "fn f() { let x = 1e39f32 as f64; }"
+      `shouldBe` rejectedWith (FloatLiteralOutOfRange "1e39f32" f32 (spanAt 1 18))
+
+  test "a defaulted float literal must fit f64" $
+    signaturesAndBodiesOutcome "fn f() { let x = 1e400; }"
+      `shouldBe` rejectedWith (FloatLiteralOutOfRange "1e400" f64 (spanAt 1 18))
+
+  test "a negated float literal out of range is reported at the literal, not at the minus" $
+    (signaturesAndBodiesOutcome "fn f() { let x: f32 = -1e39; }", signaturesAndBodiesOutcome "fn f() { let x = -1e400; }")
+      `shouldBe` (rejectedWith (FloatLiteralOutOfRange "1e39" f32 (spanAt 1 24)), rejectedWith (FloatLiteralOutOfRange "1e400" f64 (spanAt 1 19)))
+
+  test "a float literal's range is that of the type a later use fixes" $
+    (signaturesAndBodiesOutcome "fn f() { let x = 1e39; let y: f32 = x; }", signaturesAndBodiesOutcome "fn f() { let x = 1e39; let y: f64 = x; }")
+      `shouldBe` (rejectedWith (FloatLiteralOutOfRange "1e39" f32 (spanAt 1 18)), accepted)
+
+  test "a float literal's type mismatch is reported before its range" $
+    signaturesAndBodiesOutcome "fn f() { let x: f64 = 1e39f32; }"
+      `shouldBe` rejectedWith (TypeMismatch f64 f32 (spanAt 1 23))
+
+  test "a float literal beyond the f32 range can be an angle" $
+    signaturesAndBodiesOutcome "fn f() { let a: angle32 = 1e39; let b: angle64 = 1e39; }" `shouldBe` accepted
+
   test "an integer literal is not a float" $
     signaturesAndBodiesOutcome "fn f() { let x: f64 = 1; }"
       `shouldBe` rejectedWith (TypeMismatch f64 i32 (spanAt 1 23))
@@ -1058,6 +1085,21 @@ castTests = Test.do
   test "an unsuffixed literal at the end of a block takes the integer type the block is cast to" $
     signaturesAndBodiesOutcome "fn f() { let x = { let y = 2; -1 } as usize; }"
       `shouldBe` rejectedWith (InvalidUnaryOperand "-" usize (spanAt 1 31))
+
+  test "an unsuffixed float literal must fit the f32 it is cast to" $
+    signaturesAndBodiesOutcome "fn f() { let x = 1e39 as f32; }"
+      `shouldBe` rejectedWith (FloatLiteralOutOfRange "1e39" f32 (spanAt 1 18))
+
+  test "an unsuffixed float literal under a minus or at the end of a block takes the f32 it is cast to" $
+    (signaturesAndBodiesOutcome "fn f() { let x = -1e39 as f32; }", signaturesAndBodiesOutcome "fn f() { let x = { let y = 2; 1e39 } as f32; }")
+      `shouldBe` (rejectedWith (FloatLiteralOutOfRange "1e39" f32 (spanAt 1 19)), rejectedWith (FloatLiteralOutOfRange "1e39" f32 (spanAt 1 31)))
+
+  test "a float with a type of its own casts to f32 whatever its size" $
+    signaturesAndBodiesOutcome "fn f(b: bool) { let u = 1e39f64 as f32; let v = (1e39 + 0.0) as f32; let w = 1e39 as f64 as f32; let x = (if b { 1e39 } else { 2.0 }) as f32; let y = 1e39; let z = y as f32; }"
+      `shouldBe` accepted
+
+  test "an unsuffixed float literal cast to an integer or an angle is an f64" $
+    signaturesAndBodiesOutcome "fn f() { let x = 1e39 as i32; let a = 1e39 as angle32; }" `shouldBe` accepted
 
   test "a negative value with a type of its own casts to usize" $
     signaturesAndBodiesOutcome "fn f(b: bool, n: i32) { let v = n as usize; let w = -1i32 as usize; let x = (-1 + 0) as usize; let y = (if b { -1 } else { 2 }) as usize; let z = -1; let t = z as usize; }"

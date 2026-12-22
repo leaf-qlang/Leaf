@@ -93,6 +93,15 @@ writeBackInferenceResults = do
           else unreachable __FILE__ {function = "writeBackInferenceResults"} {reason = "only arithmetic operators and shifts record a deferred binary operator check"}
     checkDeferredTypeRuleCheck (DeferredCastCheck castSpan sourceType targetLeafType) =
       ignore (typeCast castSpan sourceType targetLeafType)
+    -- The literal's variable has the {float} domain, so its final type is f32, f64 or an angle.
+    checkDeferredTypeRuleCheck (DeferredFloatLiteralRangeCheck literalSpan rawLiteralText literalType) = do
+      resolvedLiteralType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences literalType)
+      case resolvedLiteralType of
+        TcPrimitiveType literalPrimitive =>
+          case checkFloatLiteralRange literalPrimitive rawLiteralText literalSpan of
+            Left typeError => liftTypeError typeError
+            Right () => pure ()
+        _ => unreachable __FILE__ {function = "writeBackInferenceResults"} {reason = "a float literal's final type is not a primitive"}
     checkDeferredTypeRuleCheck (DeferredConditionCheck constructName conditionSpan conditionNodeId conditionType) =
       checkConditionType constructName conditionSpan conditionNodeId conditionType
     checkDeferredTypeRuleCheck (DeferredRepeatedElementCheck elementSpan repeatCount elementType) =

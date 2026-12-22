@@ -42,6 +42,7 @@ data DeferredTypeRuleCheck
   = DeferredUnaryOperatorCheck SourceSpan UnaryOperator TcType                  -- operation span, operator, operand type
   | DeferredBinaryOperatorCheck SourceSpan String BinaryOperator TcType TcType  -- operation span, operator as written (`+` or `+=`), operator, left and right operand types
   | DeferredCastCheck SourceSpan TcType LeafType                                -- cast span, source type, target type
+  | DeferredFloatLiteralRangeCheck SourceSpan String TcType                     -- literal span, literal as written, literal type
   | DeferredConditionCheck String SourceSpan NodeId TcType                      -- construct name (if, while), condition span, condition node, condition type
   | DeferredRepeatedElementCheck SourceSpan Nat TcType                          -- element span, repeat count, element type
   | DeferredForRangeCheck SourceSpan TcType TcType                              -- iterable span, range type, range element type
@@ -65,7 +66,7 @@ record InferenceState where                                          -- per func
   integerLiterals            : List (SourceSpan, NodeId, Integer)    -- list of the integer literals in the current body whose range can't be checked yet
   deferredTypeRuleChecks     : List DeferredTypeRuleCheck            -- info for type rules (operators, casts, conditions, repeat expressions, unsized values,
                                                                      -- writes and mutable borrows through references) whose operand types were not yet
-                                                                     -- resolved to be checked at writeback
+                                                                     -- resolved to be checked at writeback, and the range check of every float literal
   enclosingLoops             : List LoopContext                      -- stack of loops surrounding the code that pass B is checking right now, innermost first
   linearQualifiers           : List (SourceSpan, NodeId)             -- each remaining `let linear` qualifier's span and its pattern's NodeId, checked at writeback
   anyTypeDomainVariableSpans : SortedMap Nat SourceSpan              -- where writeback reports CannotInferType for each AnyTypeDomain type variable still open

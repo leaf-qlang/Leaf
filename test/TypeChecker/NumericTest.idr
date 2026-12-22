@@ -481,6 +481,15 @@ runNumericTests = runTests $ Test.do
     , map (uncurry roundDecimalToFloat32) (floatLiteralExactValue "3.4028236e38f32") ) `shouldBe`
       (Just (1.0 / 0.0), Just 0.0, Just 3.4028234663852886e38, Just (1.0 / 0.0))
 
+  -- 340282356779733661637539395458142568448 is 2^128 - 2^103.
+  test "a float literal that rounds to an infinity of its type is out of range, and one that rounds to zero is not" $
+    ( map (\spelling => mapFst show (checkFloatLiteralRange TypPrimF32 spelling numericTestSpan))
+          ["340282356779733661637539395458142568447.9", "340282356779733661637539395458142568448.0", "1e-99999999999999999999"]
+    , map (\spelling => mapFst show (checkFloatLiteralRange TypPrimF64 spelling numericTestSpan))
+          ["1.7976931348623158e308", "1.7976931348623159e308", "1e-99999999999999999999"] ) `shouldBe`
+      ( [Right (), Left (show (FloatLiteralOutOfRange "340282356779733661637539395458142568448.0" (LeafPrimitiveType TypPrimF32) numericTestSpan)), Right ()]
+      , [Right (), Left (show (FloatLiteralOutOfRange "1.7976931348623159e308" (LeafPrimitiveType TypPrimF64) numericTestSpan)), Right ()] )
+
   test "a long float literal near 1 has its exact value and rounds to 1.0 in f32" $
     let fractionDigits = pack (replicate 29999 '0') ++ "1"
         literalText = "1." ++ fractionDigits

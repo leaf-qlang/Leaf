@@ -185,7 +185,7 @@ mutual
             recordExpressionType operandInfo.nodeId negatedLiteralType
             pure negatedLiteralType
           (UnaryNegate, MkAstNode operandInfo _ (ExprLiteral (MkAstNode _ _ (LiteralFloatRaw rawLiteralText)))) => do
-            negatedLiteralType <- typeFloatLiteral expressionInfo.span rawLiteralText Nothing
+            negatedLiteralType <- typeFloatLiteral operandInfo.span rawLiteralText Nothing
             recordExpressionType operandInfo.nodeId negatedLiteralType
             pure negatedLiteralType
           (UnaryNegate, _) => do
@@ -266,6 +266,7 @@ mutual
         checkWrittenTypeIsSizedAndSupported target
         targetLeafType <- writtenLeafTypeM (\lengthExpression => evalConstExprNat (assert_smaller target lengthExpression)) target
         giveUnsuffixedIntegerLiteralItsCastTargetType operand sourceType targetLeafType
+        giveUnsuffixedFloatLiteralItsCastTargetType operand sourceType targetLeafType
         typeCast expressionInfo.span sourceType targetLeafType
       ExprBlock block => inferBlockType block
       ExprIf ifNode => inferClassicalIfType ifNode
@@ -656,7 +657,7 @@ mutual
         isAssignableTo expressionInfo.span expressionInfo.nodeId negatedLiteralType expectedType
       ExprUnary (MkAstNode _ _ UnaryNegate) (MkAstNode operandInfo _ (ExprLiteral (MkAstNode _ _ (LiteralFloatRaw rawLiteralText)))) => do
         expectedPrimitive <- resolvedExpectedPrimitive expectedType
-        negatedLiteralType <- typeFloatLiteral expressionInfo.span rawLiteralText expectedPrimitive
+        negatedLiteralType <- typeFloatLiteral operandInfo.span rawLiteralText expectedPrimitive
         recordExpressionType expressionInfo.nodeId negatedLiteralType
         recordExpressionType operandInfo.nodeId negatedLiteralType
         isAssignableTo expressionInfo.span expressionInfo.nodeId negatedLiteralType expectedType

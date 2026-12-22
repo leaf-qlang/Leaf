@@ -208,6 +208,11 @@ floatTests = Test.do
     constantValuesOutcome "const A: f32 = 1.000000059604644785390625f32; const B: f32 = 0.1;"
       `shouldBe` Right (expectedConstantValues [("A", ConstFloat 1.0000001192092896), ("B", ConstFloat 0.10000000149011612)])
 
+  -- B converts the f64 1 + 2^-24, as in the test above.
+  test "an unsuffixed literal cast to f32 is rounded once from its decimal value, and a suffixed f64 one from its f64" $
+    constantValuesOutcome "const A: f32 = 1.000000059604644785390625 as f32; const B: f32 = 1.000000059604644785390625f64 as f32; const C: f64 = 0.1 as f64;"
+      `shouldBe` Right (expectedConstantValues [("A", ConstFloat 1.0000001192092896), ("B", ConstFloat 1.0), ("C", ConstFloat 0.1)])
+
   -- Rounding only the final result would make A 16777218.0, which is an f32.
   -- D is 16777217 and E 16785409 before rounding, each halfway between two f32
   -- values, so each rounds to the even one.
@@ -226,6 +231,9 @@ floatTests = Test.do
   test "dividing a float by zero gives an infinity or NaN, and NaN is unequal to itself" $
     constantValuesOutcome "const A: f64 = 1.0 / 0.0; const B: f32 = -1.0 / 0.0; const C: bool = 0.0 / 0.0 == 0.0 / 0.0; const D: bool = 0.0 / 0.0 != 0.0 / 0.0;"
       `shouldBe` Right (expectedConstantValues [("A", ConstFloat (1.0 / 0.0)), ("B", ConstFloat (negate (1.0 / 0.0))), ("C", ConstBool False), ("D", ConstBool True)])
+
+  test "a float literal beyond its type's range is an error, not an infinity" $
+    constantValuesOutcome "const A: f32 = 1e39;" `shouldBe` Left (show (FloatLiteralOutOfRange "1e39" f32 (spanAt 1 16)))
 
   test "negating 0.0 gives -0.0, which equals 0.0 but divides 1.0 into negative infinity" $
     constantValuesOutcome "const E: bool = -0.0 == 0.0; const R: f64 = 1.0 / -0.0;"

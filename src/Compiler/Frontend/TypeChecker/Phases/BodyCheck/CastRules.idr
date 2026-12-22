@@ -69,6 +69,30 @@ giveUnsuffixedIntegerLiteralItsCastTargetType castOperand sourceType targetLeafT
         unify castOperand.astInfo.span (leafTypeToTcType targetLeafType) sourceType
     _ => pure ()
 
+-- Whether an expression is an unsuffixed float literal, `-` applied to one, or a block
+-- whose tail is one.
+hasTypeOfUnsuffixedFloatLiteral : ResolvedExpr -> Bool
+hasTypeOfUnsuffixedFloatLiteral (MkAstNode _ _ expressionNode) =
+  case expressionNode of
+    ExprLiteral (MkAstNode _ _ (LiteralFloatRaw rawLiteralText)) => isNothing (floatLiteralSuffixType rawLiteralText)
+    ExprUnary (MkAstNode _ _ UnaryNegate) operand => hasTypeOfUnsuffixedFloatLiteral operand
+    ExprBlock (MkAstNode _ _ (MkBlockNode _ _ (Just tailExpression))) => hasTypeOfUnsuffixedFloatLiteral tailExpression
+    _ => False
+
+||| As in Rust, an unsuffixed float literal takes the `f32` or `f64` it is cast to, also
+||| under `-` and as the tail of a block. So `0.1 as f32` is rounded once, and writeback
+||| reports `1e39 as f32` as FloatLiteralOutOfRange. A literal with a suffix, inside any
+||| other expression, or cast to an integer or an angle keeps its own type:
+||| `1e39f64 as f32` and `(1e39 + 0.0) as f32` convert an `f64`, which gives an infinity.
+export
+giveUnsuffixedFloatLiteralItsCastTargetType : (castOperand : ResolvedExpr) -> (sourceType : TcType) -> (targetType : LeafType) -> StateT TypeCheckerState (Either CheckFailure) ()
+giveUnsuffixedFloatLiteralItsCastTargetType castOperand sourceType targetLeafType =
+  case targetLeafType of
+    LeafPrimitiveType targetPrimitive =>
+      when ((targetPrimitive `elem` [TypPrimF32, TypPrimF64]) && hasTypeOfUnsuffixedFloatLiteral castOperand) $
+        unify castOperand.astInfo.span (leafTypeToTcType targetLeafType) sourceType
+    _ => pure ()
+
 ||| `e as T` has the type `T` when castIsPermitted allows the conversion, and is
 ||| InvalidCast otherwise; no cast is implicit. A source typed by an open literal variable
 ||| is rejected when no type of its domain may be cast to `T`. A cast to an integer is

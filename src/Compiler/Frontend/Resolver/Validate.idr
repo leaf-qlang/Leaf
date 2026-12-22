@@ -451,8 +451,11 @@ validateMembers resolvedModule (ownerSymbolId, memberScopeId) =
 public export
 validateResolvedModule : ResolvedModule -> List ResolutionInvariantError
 validateResolvedModule resolvedModule =
+  -- Bound here, not passed inside the concatMap below: a partial application there
+  -- compiles to a lambda that would rebuild the index for every symbol.
+  let declarationOrderIndex = declarationIndex resolvedModule in
   validateRoots resolvedModule ++ validateFinalState resolvedModule ++
-  concatMap (validateSymbol resolvedModule (declarationIndex resolvedModule)) (SortedMap.toList resolvedModule.scopeTables.symbols) ++
+  concatMap (validateSymbol resolvedModule declarationOrderIndex) (SortedMap.toList resolvedModule.scopeTables.symbols) ++
   concatMap (validateScope resolvedModule) (SortedMap.toList resolvedModule.scopeTables.scopes) ++
   validateParentCycles resolvedModule.scopeTables.scopes ++
   concatMap (validateReferences resolvedModule) (SortedMap.toList resolvedModule.scopeTables.references) ++

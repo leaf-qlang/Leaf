@@ -55,17 +55,21 @@ typeIntegerLiteral isNegated literalInfo rawLiteralText expectedPrimitive =
         Right (literalType, _) => pure (TcPrimitiveType literalType)
 
 ||| Types a float literal: its suffix type, else the expected float primitive of
-||| checking mode, else a fresh {float} variable.
+||| checking mode, else a fresh {float} variable. Its range is checked at writeback, even
+||| when its type is already known, so that a type mismatch is reported first, as in Rust.
 export
 typeFloatLiteral : (literalSpan : SourceSpan) -> (rawLiteralText : String) -> (expectedPrimitive : Maybe TypPrimName) -> StateT TypeCheckerState (Either CheckFailure) TcType
-typeFloatLiteral literalSpan rawLiteralText expectedPrimitive =
-  case (floatLiteralSuffixType rawLiteralText, expectedPrimitive) of
-    (Just suffixType, _) => pure (TcPrimitiveType suffixType)
-    (Nothing, Just primitiveName) =>
-      if typeIsInVariableDomain (TcPrimitiveType primitiveName) FloatLiteralDomain
-        then pure (TcPrimitiveType primitiveName)
-        else liftInferenceOperationIntoTypeChecker (freshTypeVariable literalSpan FloatLiteralDomain)
-    (Nothing, Nothing) => liftInferenceOperationIntoTypeChecker (freshTypeVariable literalSpan FloatLiteralDomain)
+typeFloatLiteral literalSpan rawLiteralText expectedPrimitive = do
+  literalType <-
+    case (floatLiteralSuffixType rawLiteralText, expectedPrimitive) of
+      (Just suffixType, _) => pure (TcPrimitiveType suffixType)
+      (Nothing, Just primitiveName) =>
+        if typeIsInVariableDomain (TcPrimitiveType primitiveName) FloatLiteralDomain
+          then pure (TcPrimitiveType primitiveName)
+          else liftInferenceOperationIntoTypeChecker (freshTypeVariable literalSpan FloatLiteralDomain)
+      (Nothing, Nothing) => liftInferenceOperationIntoTypeChecker (freshTypeVariable literalSpan FloatLiteralDomain)
+  recordDeferredTypeRuleCheck (DeferredFloatLiteralRangeCheck literalSpan rawLiteralText literalType)
+  pure literalType
 
 ||| A local of this body has the type its binding recorded; any other symbol has the
 ||| type pass A recorded. The prelude `phase` and `Param` have no value type: `phase`

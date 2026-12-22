@@ -197,6 +197,7 @@ data TypeError
   | NotIterable LeafType SourceSpan                            -- attempted iterating over a value of a type that does not support iteration
   | DecimalLiteralExpected String SourceSpan                   -- expected a decimal number, got something else
   | IntegerLiteralOutOfRange Integer LeafType SourceSpan       -- literal value, target type
+  | FloatLiteralOutOfRange String LeafType SourceSpan          -- literal as written, target type, ex: let x: f32 = 1e39;
   | InvalidCast LeafType LeafType SourceSpan                   -- source type, target type
   | InvalidQuantumQualifier String LeafType SourceSpan         -- qualifier, annotated type, ex: let scratch n: i32 = 5;
   | InvalidQbitReference SourceSpan                            -- explicit 'mut' on a qbit reference, ex: &mut q where q: qbit or q: &qbit
@@ -277,6 +278,8 @@ showTypeError typeError =
       at sourceSpan $ "Expected a decimal number but got '" ++ literalString ++ "'."
     IntegerLiteralOutOfRange literalValue targetType sourceSpan =>
       at sourceSpan $ "Integer literal " ++ show literalValue ++ " is out of range for type '" ++ show targetType ++ "'."
+    FloatLiteralOutOfRange rawLiteralText targetType sourceSpan =>
+      at sourceSpan $ "Float literal " ++ rawLiteralText ++ " is out of range for type '" ++ show targetType ++ "'."
     InvalidCast sourceType targetType sourceSpan =>
       at sourceSpan $ "Cannot cast type '" ++ show sourceType ++ "' to '" ++ show targetType ++ "'."
     InvalidQuantumQualifier qualifierName annotatedType sourceSpan =>
