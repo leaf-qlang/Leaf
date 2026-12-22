@@ -40,9 +40,7 @@ import Compiler.Frontend.TypeChecker.Type
 
 ||| The compile-time operation of a checked call to a prelude function, selected
 ||| by its name and the numeric class of each argument, in order, or Nothing when
-||| the call is not const. The eligibility walk and the interpreter both take the
-||| operation from here, so they agree on every call.
-export
+||| the call is not const.
 constOperationOfCheckedPreludeCall : TypeTables -> (preludeName : String) -> List ResolvedExpr -> Maybe ConstOperation
 constOperationOfCheckedPreludeCall typeTables preludeName callArguments = do
   argumentClasses <- traverse argumentNumericClass callArguments
@@ -61,7 +59,9 @@ data ConstCall
   | ConstOperationCall ConstOperation
 
 ||| Classify the call from its resolution and the declared constness of its
-||| target. Only evaluation needs to wait for a checked function body.
+||| target. Only evaluation needs to wait for a checked function body. The
+||| eligibility walk and the interpreter both classify a call here, so they agree
+||| on every call.
 export
 classifyConstCall : TypeTables -> (topLevelItems : SortedMap SymbolId ResolvedItem) -> (callInfo : AstInfo) -> List ResolvedExpr -> Maybe ConstCall
 classifyConstCall typeTables topLevelItems callInfo callArguments =
