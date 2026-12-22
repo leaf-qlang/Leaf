@@ -53,6 +53,31 @@ import Compiler.Frontend.Token
 -- converting its value to the published ConstValue included. The
 -- machine performs no inference: each operation follows the types pass B
 -- recorded, and each expression's recorded coercions apply to its value.
+--
+-- This is a CESK machine, a standard way to write an interpreter as a machine
+-- that takes small steps. It is named after its four parts: control,
+-- environment, store and continuation. ConstEvaluationMachine says which field
+-- is which. Work that a recursive interpreter would leave waiting on the
+-- compiler's own call stack is data here, with one Continuation constructor for
+-- each kind of pending work (defunctionalized continuations).
+-- A machine was chosen over a recursive interpreter because:
+--   * A constant expression may loop or recurse forever, so an interpreter that
+--     recurses as the program does has no argument that gets smaller, and is
+--     not total. Here each transition ends by itself, and only the runner
+--     repeats them, recursing on its fuel.
+--   * Every transition takes fuel, so the step limit is exact, however deeply
+--     expressions and calls are nested.
+--   * Deep recursion in a Leaf program makes the continuation stack longer, and
+--     cannot overflow the compiler's call stack.
+--   * A break, continue or return is a control result that pops continuations up
+--     to the loop or the call that takes it, so an operator or a literal that it
+--     interrupts needs no case for it.
+-- The price is a constructor and a transition for each kind of pending work.
+-- The machine differs from the textbook one where Leaf needs it to: it has no
+-- closures, since a `const fn` is a top-level function; it evaluates some
+-- expressions as places instead of values; and it releases storage when a block
+-- or a call ends instead of collecting garbage, which is how a reference that
+-- outlives its referent is found.
 --------------------------------------------------------------------------------
 
 ||| A step from a tuple or an array to one of its elements.
@@ -198,6 +223,16 @@ data MachineAction
   | DeliverControlResult ControlResult                                             -- a result for the innermost continuation
   | DeliverPlace MachinePlace                                                      -- a place for the innermost continuation, which awaits one
 
+||| The whole state of the evaluation, which each transition replaces. The parts
+||| of the CESK machine are:
+||| control, `nextAction`;
+||| environment, `localStorageLocations`: the names of the running call only,
+||| since `FinishCall` keeps the caller's while a call runs;
+||| store, `valuesByStorageLocation`: shared by all calls, so a reference passed
+||| to a callee reaches the caller's local. `nextFreeStorageLocation` and
+||| `scopeStorageLocations` say what to allocate next and what to release;
+||| continuation, `continuationStack`.
+||| `stepsToCharge` belongs to the step budget, not to the CESK machine.
 record ConstEvaluationMachine where
   constructor MkConstEvaluationMachine
   localStorageLocations   : SortedMap SymbolId Nat                                 -- the storage location of each local bound by the running code
