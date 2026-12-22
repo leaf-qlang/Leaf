@@ -3,6 +3,7 @@ module TypeChecker.Phases.ConstEvalMachineTest
 import Data.List
 import Data.List1
 import Data.SortedMap
+import Data.SortedSet
 
 import TestFramework
 
@@ -13,6 +14,7 @@ import Compiler.Frontend.Syntax.Literal
 import Compiler.Frontend.TypeChecker.ArrayValue
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Phases.ConstEval
+import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.Type
 import TypeChecker.Helper
 
@@ -22,8 +24,8 @@ import TypeChecker.Helper
 -- The constant evaluation machine
 --------------------------------------------------------------------------------
 -- Each program runs passes A and B, then the eligibility walk and the
--- interpreter on every constant initializer, in source order, and each test
--- compares the value published for each constant.
+-- interpreter, retrying blocked initializers. Tests compare the published
+-- values in source order.
 --------------------------------------------------------------------------------
 
 -- A diagnostic may omit values that still matter to the comparison.
@@ -211,6 +213,10 @@ floatTests = Test.do
   test "float comparisons compare the rounded values" $
     constantValuesOutcome "const A: bool = 0.1 + 0.2 == 0.3; const B: bool = 0.1f32 + 0.2 == 0.3; const C: bool = 1.5 < 2.5; const D: bool = 2.0f32 >= 2.5;"
       `shouldBe` Right (expectedConstantValues [("A", ConstBool False), ("B", ConstBool True), ("C", ConstBool True), ("D", ConstBool False)])
+
+  test "> and <= on floats tell equal operands apart, and NaN is not <= any number" $
+    constantValuesOutcome "const A: bool = 2.5 > 2.5; const B: bool = 3.5 > 2.5; const C: bool = 2.5 <= 2.5; const D: bool = 3.5 <= 2.5; const E: bool = 0.0 / 0.0 <= 1.0;"
+      `shouldBe` Right (expectedConstantValues [("A", ConstBool False), ("B", ConstBool True), ("C", ConstBool True), ("D", ConstBool False), ("E", ConstBool False)])
 
   test "dividing a float by zero gives an infinity or NaN, and NaN is unequal to itself" $
     constantValuesOutcome "const A: f64 = 1.0 / 0.0; const B: f32 = -1.0 / 0.0; const C: bool = 0.0 / 0.0 == 0.0 / 0.0; const D: bool = 0.0 / 0.0 != 0.0 / 0.0;"
@@ -410,6 +416,87 @@ aggregateTests = Test.do
     constantValuesOutcome "const N: i32 = { let (a, b); a = 1; b = 2; a * 10 + b };"
       `shouldBe` Right (expectedConstantValues [("N", ConstInteger 12)])
 
+constantDependencyTests : List TestResult
+constantDependencyTests = Test.do
+  test "a forward chain retries missing values and publishes in source order" $
+    constantValuesOutcome "const A: i32 = B + C; const B: i32 = C * 2; const C: i32 = 7;"
+      `shouldBe` Right (expectedConstantValues [("A", ConstInteger 21), ("B", ConstInteger 14), ("C", ConstInteger 7)])
+
+  test "a constant inside a callee can block the whole initializer" $
+    constantValuesOutcome "const fn add(x: i32) -> i32 { x + B } const A: i32 = { let mut n = 1; n += 1; add(n) }; const B: i32 = 40;"
+      `shouldBe` Right (expectedConstantValues [("A", ConstInteger 42), ("B", ConstInteger 40)])
+
+  test "a call waits for a later body to pass eligibility before executing it" $
+    constantValuesOutcome "const A: i32 = bad(); fn runtime() -> i32 { 3 } const fn bad() -> i32 { 1 / 0 +\nruntime() }"
+      `shouldBe` Left (show (NotAConstantExpression (spanAt 2 1)))
+
+  test "a dead read does not block even when the dependency would form a cycle" $
+    constantValuesOutcome "const A: bool = false && B; const B: bool = A;"
+      `shouldBe` Right (expectedConstantValues [("A", ConstBool False), ("B", ConstBool False)])
+
+  test "a cycle through a checked function waits on the constants involved" $
+    constantValuesOutcome "const A: i32 = get(); const B: i32 = A; const fn get() -> i32 { B }"
+      `shouldBe` Left (show (CyclicDeclaration ["B", "A"] (spanAt 1 7)))
+
+  test "a projected constant retains its sparse updates and is independent of a local copy" $
+    let array = arrayValueWithElementUpdated 9999999 (const (ConstInteger 9)) (repeatedArrayValue 10000000 (ConstInteger 1))
+    in constantValuesOutcome "const A: ([u8; 10000000], bool) = { let mut a = [1; 10000000]; a[9999999] = 9; (a, true) }; const B: u8 = { let mut b = A.0; b[9999999] = 0; if A.1 { A.0[9999999] + A.0[0] } else { 0 } };"
+         `shouldBe` Right (expectedConstantValues [("A", ConstTuple (ConstArray array ::: [ConstBool True])), ("B", ConstInteger 10)])
+
+  test "a write two levels into a copy of a constant changes the copy only, and a whole copy publishes the constant's elements" $
+    let row : List Integer -> ConstValue
+        row elements = ConstArray (arrayValueOfElements (map ConstInteger elements))
+        original = ConstArray (arrayValueOfElements [row [1, 2], row [3, 4]])
+        changed = ConstArray (arrayValueOfElements [row [1, 2], row [9, 4]])
+    in constantValuesOutcome "const A: [[u8; 2]; 2] = [[1, 2], [3, 4]]; const B: [[u8; 2]; 2] = A; const C: ([[u8; 2]; 2], u8) = { let mut m = A; m[1][0] = 9; (m, A[1][0]) };"
+         `shouldBe` Right (expectedConstantValues [("A", original), ("B", original), ("C", ConstTuple (changed ::: [ConstInteger 3]))])
+
+  test "tuple and array patterns bind the parts of a constant" $
+    constantValuesOutcome "const T: (u8, [u8; 2]) = (1, [2, 3]); const N: u8 = { let (a, [b, c]) = T; a * 100 + b * 10 + c };"
+      `shouldBe` Right (expectedConstantValues [("T", ConstTuple (ConstInteger 1 ::: [ConstArray (arrayValueOfElements [ConstInteger 2, ConstInteger 3])])), ("N", ConstInteger 123)])
+
+constFunctionTests : List TestResult
+constFunctionTests = Test.do
+  test "arguments run left to right in the caller and bind in parameter order" $
+    constantValuesOutcome "const fn pair(a: i32, b: i32) -> i32 { a * 10 + b } const A: i32 = { let mut i = 0; pair({ i += 1; i }, { i += 1; i }) + i };"
+      `shouldBe` Right (expectedConstantValues [("A", ConstInteger 14)])
+
+  test "a recursive call restores the caller's parameters and locals" $
+    constantValuesOutcome "const fn sum(n: i32) -> i32 { let x = 2 * n; if n == 0 { 0 } else { sum(n - 1) + x + n } } const A: i32 = sum(1000);"
+      `shouldBe` Right (expectedConstantValues [("A", ConstInteger 1501500)])
+
+  test "mutually recursive calls can refer to later functions" $
+    constantValuesOutcome "const A: bool = even(12); const fn even(n: u32) -> bool { n == 0 || odd(n - 1) } const fn odd(n: u32) -> bool { n != 0 && even(n - 1) }"
+      `shouldBe` Right (expectedConstantValues [("A", ConstBool True)])
+
+  test "an early return crosses nested blocks and loops and stops at its call" $
+    constantValuesOutcome "const fn early(mut n: i32) -> i32 { loop { let x = n; if x > 2 { return x; } n += 1; } } const A: i32 = early(1) + early(7);"
+      `shouldBe` Right (expectedConstantValues [("A", ConstInteger 10)])
+
+  test "a return in an argument exits the caller before entering the callee" $
+    constantValuesOutcome "const fn fail(x: i32) -> i32 { x / 0 } const fn f() -> i32 { fail({ return 7; }) } const A: i32 = f();"
+      `shouldBe` Right (expectedConstantValues [("A", ConstInteger 7)])
+
+  test "a bare return produces unit and skips the rest of the body" $
+    constantValuesOutcome "const fn stop() { return; let _ = 1 / 0; } const A: () = stop();"
+      `shouldBe` Right (expectedConstantValues [("A", ConstUnit)])
+
+  test "a mutable array parameter is a copy and the returned value survives the call" $
+    constantValuesOutcome "const fn change(mut a: [u32; 1]) -> [u32; 1] { a[0] = 7; a } const A: u32 = { let a = [1u32]; change(a)[0] + a[0] };"
+      `shouldBe` Right (expectedConstantValues [("A", ConstInteger 8)])
+
+  test "repeated calls in a loop preserve the caller's updates between calls" $
+    constantValuesOutcome "const fn bump(mut a: [u32; 1]) -> u32 { a[0] += 1; a[0] } const A: u32 = { let mut n = 0u32; while n < 10000 { n = bump([n]); } n };"
+      `shouldBe` Right (expectedConstantValues [("A", ConstInteger 10000)])
+
+  test "a unit constant pattern consumes its argument without binding a parameter" $
+    constantValuesOutcome "const UNIT: () = (); const fn second(UNIT: (), x: i32) -> i32 { x } const A: i32 = second((), 3);"
+      `shouldBe` Right (expectedConstantValues [("UNIT", ConstUnit), ("A", ConstInteger 3)])
+
+  test "a failure in a callee is reported at the failing operation" $
+    constantValuesOutcome "const fn divide(n: i32) -> i32 {\n10 / n } const A: i32 = divide(0);"
+      `shouldBe` Left (show (DivisionByZeroInConstant (spanAt 2 1)))
+
 --------------------------------------------------------------------------------
 -- The step budget
 --------------------------------------------------------------------------------
@@ -440,9 +527,11 @@ blockOfUnitStatements statementCount finalExpression =
 ||| The value of a hand-built expression, or the first error, shown.
 handBuiltExpressionOutcome : ResolvedExpr -> Either String TestConstValue
 handBuiltExpressionOutcome expression =
-  case evaluateConstantExpression emptyTypeTables expression of
-    Left typeError => Left (show typeError)
-    Right constValue => Right (MkTestConstValue constValue)
+  let checkerState = MkTypeCheckerState emptyTypeTables Nothing emptyInferenceState empty empty empty
+  in case evaluateConstantExpression checkerState expression of
+       Left (Failed typeError) => Left (show typeError)
+       Left (Blocked (MkSymbolId symbolNumber)) => Left ("blocked on symbol " ++ show symbolNumber)
+       Right constValue => Right (MkTestConstValue constValue)
 
 ||| The type of `xN` after `doublingLets N`: `[u8; 2]` nested in N more `[_; 2]`.
 doubledArrayType : (doublingCount : Nat) -> String
@@ -489,6 +578,31 @@ stepBudgetTests = Test.do
     constantValuesOutcome "const A: [\{doubledArrayType 30}; 0] = { let x0 = [1u8, 2u8];\{doublingLets 30} [x30; 0] };"
       `shouldBe` Right (expectedConstantValues [("A", ConstArray (arrayValueOfElements []))])
 
+  -- A, 17 doublings, holds 2^19 - 1 = 524287 values, so publishing it twice
+  -- takes more steps than the budget has.
+  test "publishing a value that holds a constant twice takes the constant's steps twice" $
+    constantValuesOutcome "const A: \{doubledArrayType 17} = { let x0 = [1u8, 2u8];\{doublingLets 17} x17 }; const B: [\{doubledArrayType 17}; 2] =\n[A, A];"
+      `shouldBe` Left (show (ConstEvaluationLimitExceeded (spanAt 2 1)))
+
+  -- A holds 30000 elements set one by one. C writes 40 times into one copy of
+  -- A, which converts A's elements once; B writes once into each of 40 fresh
+  -- copies, which converts them 40 times, 1200000 steps.
+  test "a write into a copy of a constant takes a step for each element the copy's array holds, once per copy" $
+    constantValuesOutcome "const A: [u8; 30000] = { let mut a = [0u8; 30000]; let mut i = 0; while i < 30000 { a[i] = 1; i += 1; } a }; const C: u8 = { let mut c = A; let mut j = 0; while j < 40 { c[j] = 2; j += 1; } c[0] }; const B: u8 =\n{ let mut j = 0; while j < 40 { let mut b = A; b[0] = 2; j += 1; } 0 };"
+      `shouldBe` Left (show (ConstEvaluationLimitExceeded (spanAt 2 1)))
+
+  test "unbounded recursion exhausts the budget at the top-level call" $
+    constantValuesOutcome "const fn recurse(n: u32) -> u32 { recurse(n) } const A: u32 =\nrecurse(1);"
+      `shouldBe` Left (show (ConstEvaluationLimitExceeded (spanAt 2 1)))
+
+  test "each top-level initializer gets its own step budget" $
+    constantValuesOutcome "const fn spin(n: u32) -> u32 { let mut i = 0; while i < n { i += 1; } i } const A: u32 = spin(60000); const B: u32 = spin(60000);"
+      `shouldBe` Right (expectedConstantValues [("A", ConstInteger 60000), ("B", ConstInteger 60000)])
+
+  test "the same two calls inside one outer call share its budget" $
+    constantValuesOutcome "const fn spin(n: u32) -> u32 { let mut i = 0; while i < n { i += 1; } i } const fn twice() -> u32 { spin(60000) + spin(60000) } const A: u32 =\ntwice();"
+      `shouldBe` Left (show (ConstEvaluationLimitExceeded (spanAt 2 1)))
+
 export
 runConstEvalMachineTests : IO Bool
 runConstEvalMachineTests =
@@ -504,5 +618,7 @@ runConstEvalMachineTests =
     , mutableLocalTests
     , controlFlowTests
     , aggregateTests
+    , constantDependencyTests
+    , constFunctionTests
     , stepBudgetTests
     ]

@@ -1,8 +1,11 @@
 module TypeChecker.Helper
 
+import Compiler.Helper
+import Control.Monad.State
 import Data.List1
 import Data.Maybe
 import Data.SortedMap
+import Data.SortedSet
 import Data.String
 import Text.Bounds
 
@@ -15,6 +18,7 @@ import Compiler.Frontend.TypeChecker.ConstRules
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Phases.ConstEval
 import Compiler.Frontend.TypeChecker.Phases.TypedAstTranslation
+import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.TypeChecker.TypeCheck
 import Compiler.Frontend.Validator.PostParseValidation
@@ -83,6 +87,16 @@ topLevelItemEntries resolvedItem@(MkAstNode _ _ itemNode) =
     ItemConst declaration => [(declaration.constName.nodeValue.nameNodeSymbolId, resolvedItem)]
     _ => []
 
+checkItemConstEligibility : TypeTables -> SortedMap SymbolId ResolvedItem -> ResolvedItem -> Either TypeError ()
+checkItemConstEligibility typeTables topLevelItems (MkAstNode _ _ itemNode) =
+  case itemNode of
+    ItemConst declaration => checkConstEligibilityOfExpression typeTables topLevelItems declaration.constValue
+    ItemFunction declaration =>
+      if isJust declaration.functionConstness
+        then checkConstEligibilityOfBlock typeTables topLevelItems declaration.functionBody
+        else Right ()
+    _ => Right ()
+
 ||| Run passes A and B, then the const-eligibility walk over every constant
 ||| initializer and every `const fn` body, in source order. `Right ()` when all
 ||| are eligible, otherwise the first error, shown.
@@ -91,16 +105,6 @@ constEligibilityOutcome : String -> Either String ()
 constEligibilityOutcome inputProgram =
   bimap show (const ()) (checkResolvedFixture checkEligibilityAfterBodies "test-fixture.rs" inputProgram)
   where
-    checkItemConstEligibility : TypeTables -> SortedMap SymbolId ResolvedItem -> ResolvedItem -> Either TypeError ()
-    checkItemConstEligibility typeTables topLevelItems (MkAstNode _ _ itemNode) =
-      case itemNode of
-        ItemConst declaration => checkConstEligibilityOfExpression typeTables topLevelItems declaration.constValue
-        ItemFunction declaration =>
-          if isJust declaration.functionConstness
-            then checkConstEligibilityOfBlock typeTables topLevelItems declaration.functionBody
-            else Right ()
-        _ => Right ()
-
     checkEligibilityAfterBodies : ResolvedModule -> Either TypeError ()
     checkEligibilityAfterBodies resolvedModule = do
       typeTables <- typeCheckSignaturesAndBodies resolvedModule
@@ -180,29 +184,57 @@ export
 expectedConstantValues : List (String, ConstValue) -> List (String, TestConstValue)
 expectedConstantValues = map (mapSnd MkTestConstValue)
 
-||| Run passes A and B, then the const-eligibility walk and the interpreter on
-||| every constant initializer in source order. Keep the published values for
-||| structural comparison and render only the first error, if any.
+-- Until pass B itself evaluates initializers, use its retry and cycle logic
+-- here. A const function becomes callable only after its eligibility check.
+evaluateConstItem : ResolvedItem -> StateT TypeCheckerState (Either CheckFailure) ()
+evaluateConstItem item = do
+  checkerState <- get
+  lift (mapFst Failed (checkItemConstEligibility checkerState.typeTables checkerState.topLevelItems item))
+  case item.nodeValue of
+    ItemConst declaration => do
+      value <- lift (evaluateConstantExpression checkerState declaration.constValue)
+      recordConstValue declaration.constName.nodeValue.nameNodeSymbolId value
+    ItemFunction declaration =>
+      when (isJust declaration.functionConstness) $
+        modify $ \currentState => { checkedBodies $= insert declaration.functionName.nodeValue.nameNodeSymbolId } currentState
+    _ => pure ()
+
+-- A successful round removes at least one item. Only blocked items run again.
+evaluateConstItems : Nat -> List ResolvedItem -> TypeCheckerState -> Either TypeError TypeTables
+evaluateConstItems _ [] checkerState = Right checkerState.typeTables
+evaluateConstItems Z _ _ = unreachable __FILE__ {function = "evaluateConstItems"} {reason = "each productive round finishes at least one item"}
+evaluateConstItems (S rounds) pending checkerState =
+  case runStateT checkerState (runChecksAndCollectBlockedItems evaluateConstItem pending) of
+    Left (Failed typeError) => Left typeError
+    Left (Blocked _) => unreachable __FILE__ {function = "evaluateConstItems"} {reason = "the round collects all blocked checks"}
+    Right (nextState, waiting) =>
+      if length waiting == length pending
+        then Left (resolutionCycleTypeError nextState.typeTables waiting)
+        else evaluateConstItems rounds (map fst waiting) nextState
+
+||| Run passes A and B, check eligibility and evaluate constants. Return the
+||| published values in source order, regardless of which items had to wait.
 export
 constantValuesOutcome : String -> Either String (List (String, TestConstValue))
 constantValuesOutcome inputProgram =
   mapFst show (checkResolvedFixture evaluateConstantsAfterBodies "test-fixture.rs" inputProgram)
   where
-    evaluateConstantInitializer : TypeTables -> SortedMap SymbolId ResolvedItem -> ResolvedItem -> Either TypeError (List (String, TestConstValue))
-    evaluateConstantInitializer typeTables topLevelItems (MkAstNode _ _ itemNode) =
-      case itemNode of
-        ItemConst declaration => do
-          checkConstEligibilityOfExpression typeTables topLevelItems declaration.constValue
-          constValue <- evaluateConstantExpression typeTables declaration.constValue
-          pure [(declaration.constName.nodeValue.nameNodeText, MkTestConstValue constValue)]
-        _ => Right []
+    publishedConstant : TypeTables -> ResolvedItem -> Maybe (String, TestConstValue)
+    publishedConstant tables (MkAstNode _ _ (ItemConst declaration)) =
+      let name = declaration.constName.nodeValue
+      in case lookup name.nameNodeSymbolId tables.constValues of
+           Just value => Just (name.nameNodeText, MkTestConstValue value)
+           Nothing => unreachable __FILE__ {function = "publishedConstant"} {reason = "evaluation published every constant"}
+    publishedConstant _ _ = Nothing
 
     evaluateConstantsAfterBodies : ResolvedModule -> Either TypeError (List (String, TestConstValue))
     evaluateConstantsAfterBodies resolvedModule = do
       typeTables <- typeCheckSignaturesAndBodies resolvedModule
       let MkAstNode _ _ (MkSourceFileNode _ resolvedItems) = resolvedModule.ast
       let topLevelItems = fromList (concatMap topLevelItemEntries resolvedItems)
-      concat <$> traverse (evaluateConstantInitializer typeTables topLevelItems) resolvedItems
+      let initialState = MkTypeCheckerState typeTables Nothing emptyInferenceState topLevelItems empty empty
+      tables <- evaluateConstItems (length resolvedItems) resolvedItems initialState
+      pure (mapMaybe (publishedConstant tables) resolvedItems)
 
 ||| Run passes A, B and T only: signatures and bodies, then the typed AST. Effects
 ||| and ownership are not checked.

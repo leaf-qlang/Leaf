@@ -1,12 +1,14 @@
 module Compiler.Frontend.TypeChecker.Phases.ConstEval
 
 import Compiler.Helper
+import Control.Monad.Identity
 import Control.Monad.State
 import Data.Bits
 import Data.List
 import Data.List1
 import Data.Maybe
 import Data.SortedMap
+import Data.SortedSet
 
 import Compiler.Frontend.TypeChecker.ArrayValue
 import Compiler.Frontend.TypeChecker.Data
@@ -33,10 +35,11 @@ import Compiler.Frontend.Token
 -- constant's initializer, an array length or a repeat count. The interpreter
 -- is a machine kept apart from TypeCheckerState. Its call frame maps the
 -- SymbolId of each local to a location in the machine's storage, where the
--- local's value is read and written; a block releases the locations its
--- bindings got when it ends. The machine either starts evaluating an
--- expression or hands a control result to the innermost continuation on its
--- stack, which holds what remains to be done with that result, such as the
+-- local's value is read and written. Calls share storage and fuel, but each
+-- gets its own bindings. Blocks and calls release their locations on exit.
+-- The machine starts evaluating an expression or hands a control result to
+-- the innermost continuation on its stack. This holds what remains to be
+-- done with that result, such as the
 -- rest of a block. An index, a tuple index or an assignment's target is
 -- evaluated as a place, a local or a temporary value and the elements reached
 -- from it, so its value is read or written only once its indexes are
@@ -53,6 +56,9 @@ import Compiler.Frontend.Token
 ||| value exactly. A tuple or an array holds its elements' values, so a copy of
 ||| it, made by reading it, changes independently of the original. An array is
 ||| held compactly, so a repeat expression takes the same memory for any length.
+||| A tuple or an array read from a published constant stays as it was
+||| published: reading one of its elements converts only that element, and
+||| writing one converts only the tuples and arrays on the way to it.
 data MachineValue
   = MachineInteger Integer
   | MachineFloat Double
@@ -60,6 +66,7 @@ data MachineValue
   | MachineUnit
   | MachineTuple (List1 MachineValue)
   | MachineArray (ArrayValue MachineValue)
+  | MachinePublishedAggregate ConstValue                                           -- a ConstTuple or a ConstArray of a published constant, or a part of one
 
 ||| Where a place's value is held: a local's storage location, or a temporary
 ||| holding the value of an expression that is not a place, such as the array
@@ -91,7 +98,10 @@ data ControlResult
 ||| What remains to be done once the expression being evaluated produces its result.
 data Continuation
   = ContinueBlockAfterStatement (List ResolvedStatement) (Maybe ResolvedExpr)      -- a block's statements still to run, and its final expression
-  | ReleaseBlockStorage Nat                                                        -- the first storage location a block's bindings could get, released from when the block ends
+  | ReleaseBlockStorage (SortedMap SymbolId Nat) (List Nat)                        -- the enclosing scope's bindings and locations
+  | CollectCallArguments SymbolId (List MachineValue) (List ResolvedExpr)          -- callee, argument values so far, last first, and arguments still to evaluate
+  | FinishCall (SortedMap SymbolId Nat) (List Nat)                                 -- the caller's bindings and the locations of its current scope
+  | ReturnWithValue                                                                -- a return, awaiting its value
   | BindLetPattern ResolvedPattern                                                 -- a let's pattern, to bind to its initializer's value
   | ApplyCoercions (List Coercion)                                                 -- the coercions pass B recorded for the expression, in the order they apply
   | ApplyUnaryOperator SourceSpan UnaryOperator LeafType                           -- operation span, operator, operand type
@@ -117,6 +127,8 @@ data Continuation
 data MachineAction
   = EvaluateExpression ResolvedExpr                                                -- an expression whose evaluation has not started
   | EvaluatePlace ResolvedExpr                                                     -- an expression whose place, not its value, is wanted
+  | ReadConstant SymbolId                                                          -- a top-level constant whose value may still be missing
+  | EnterCall SymbolId (List MachineValue)                                         -- a direct call with arguments evaluated in the caller's frame
   | DeliverControlResult ControlResult                                             -- a result for the innermost continuation
   | DeliverPlace MachinePlace                                                      -- a place for the innermost continuation, which awaits one
 
@@ -125,16 +137,50 @@ record ConstEvaluationMachine where
   localStorageLocations   : SortedMap SymbolId Nat                                 -- the storage location of each local bound by the running code
   valuesByStorageLocation : SortedMap Nat MachineValue                             -- the value held at each storage location
   nextFreeStorageLocation : Nat                                                    -- the storage location the next binding gets
+  scopeStorageLocations   : List Nat                                               -- only locations allocated directly in this block or function
+  stepsToCharge           : Nat                                                    -- work the last transition did beyond its own step, taken from the fuel before the next one
   nextAction              : MachineAction
   continuationStack       : List Continuation                                      -- innermost first
 
 data MachineStep
   = MachineFinished MachineValue
   | MachineContinues ConstEvaluationMachine
+  | MachineBlocked SymbolId
 
 --------------------------------------------------------------------------------
 -- Values and types
 --------------------------------------------------------------------------------
+
+||| A published value, or an element of one, as the machine holds it: a scalar
+||| becomes the machine's own value, and a tuple or an array stays as it was
+||| published, so this takes the same time for a value of any size.
+machineValueOfConstant : ConstValue -> MachineValue
+machineValueOfConstant constant =
+  case constant of
+    ConstInteger value => MachineInteger value
+    ConstFloat value => MachineFloat value
+    ConstBool value => MachineBool value
+    ConstUnit => MachineUnit
+    ConstTuple _ => MachinePublishedAggregate constant
+    ConstArray _ => MachinePublishedAggregate constant
+    ConstAngle _ _ => notImplemented __FILE__ {function = "machineValueOfConstant"} {feature = "angles in constant evaluation"}
+
+||| A value with a published tuple or array converted one level deep, so that
+||| one of its elements can be replaced, and the number of elements converted.
+||| Each element becomes a machine value as `machineValueOfConstant` makes it,
+||| keeping its own tuples and arrays as published. Any other value stays as it
+||| is, with nothing converted.
+valueWithPublishedLevelConverted : MachineValue -> (MachineValue, Nat)
+valueWithPublishedLevelConverted value =
+  case value of
+    MachinePublishedAggregate (ConstTuple elementValues) =>
+      (MachineTuple (map machineValueOfConstant elementValues), length (forget elementValues))
+    MachinePublishedAggregate (ConstArray elementValues) =>
+      let (convertedElementCount, convertedArray) =
+            runState Z (traverseArrayValueStoredElements (\elementValue => do modify S; pure (machineValueOfConstant elementValue)) elementValues)
+      in (MachineArray convertedArray, convertedElementCount)
+    MachinePublishedAggregate _ => unreachable __FILE__ {function = "valueWithPublishedLevelConverted"} {reason = "only a published tuple or array is held as published"}
+    _ => (value, Z)
 
 ||| The type pass B recorded for an expression, before any coercion.
 recordedExpressionType : TypeTables -> NodeId -> LeafType
@@ -207,7 +253,8 @@ machineValueOfIntegerOperationResult operationResult =
 --------------------------------------------------------------------------------
 
 ||| The part of a value that the projections select, applied in order. Pass B
-||| checked each tuple index and the machine each array index.
+||| checked each tuple index and the machine each array index. An element of a
+||| published tuple or array is converted alone, when the projections reach it.
 projectedValue : MachineValue -> List MachinePlaceProjection -> MachineValue
 projectedValue value [] = value
 projectedValue value (projection :: laterProjections) =
@@ -220,6 +267,14 @@ projectedValue value (projection :: laterProjections) =
       case arrayValueElementAt elementIndex elementValues of
         Just elementValue => projectedValue elementValue laterProjections
         Nothing => unreachable __FILE__ {function = "projectedValue"} {reason = "an array index is checked against the array's length when it is evaluated"}
+    (TupleElementProjection elementIndex, MachinePublishedAggregate (ConstTuple elementValues)) =>
+      case getAt elementIndex (forget elementValues) of
+        Just elementValue => projectedValue (machineValueOfConstant elementValue) laterProjections
+        Nothing => unreachable __FILE__ {function = "projectedValue"} {reason = "pass B rejects a tuple index past the tuple's last element"}
+    (ArrayElementProjection elementIndex, MachinePublishedAggregate (ConstArray elementValues)) =>
+      case arrayValueElementAt elementIndex elementValues of
+        Just elementValue => projectedValue (machineValueOfConstant elementValue) laterProjections
+        Nothing => unreachable __FILE__ {function = "projectedValue"} {reason = "an array index is checked against the array's length when it is evaluated"}
     _ => unreachable __FILE__ {function = "projectedValue"} {reason = "a tuple index projects a tuple and an array index an array"}
 
 ||| A list with the element at an index updated; the index is within the list.
@@ -229,19 +284,31 @@ listWithElementUpdated Z updateElement (firstElement :: laterElements) = updateE
 listWithElementUpdated (S elementIndex) updateElement (firstElement :: laterElements) =
   firstElement :: listWithElementUpdated elementIndex updateElement laterElements
 
-||| A value with the part that the projections select replaced by a new part.
-valueWithProjectedPartReplaced : MachineValue -> List MachinePlaceProjection -> (newPart : MachineValue) -> MachineValue
-valueWithProjectedPartReplaced _ [] newPart = newPart
+||| A value with the part that the projections select replaced by a new part,
+||| and the number of published elements converted on the way: a published
+||| tuple or array on the path is converted one level deep, so the others stay
+||| as they were published.
+valueWithProjectedPartReplaced : MachineValue -> List MachinePlaceProjection -> (newPart : MachineValue) -> (MachineValue, Nat)
+valueWithProjectedPartReplaced _ [] newPart = (newPart, Z)
 valueWithProjectedPartReplaced value (projection :: laterProjections) newPart =
-  case (projection, value) of
-    (TupleElementProjection elementIndex, MachineTuple (firstElement ::: laterElements)) =>
-      case elementIndex of
-        Z => MachineTuple (valueWithProjectedPartReplaced firstElement laterProjections newPart ::: laterElements)
-        S laterElementIndex =>
-          MachineTuple (firstElement ::: listWithElementUpdated laterElementIndex (\elementValue => valueWithProjectedPartReplaced elementValue laterProjections newPart) laterElements)
-    (ArrayElementProjection elementIndex, MachineArray elementValues) =>
-      MachineArray (arrayValueWithElementUpdated elementIndex (\elementValue => valueWithProjectedPartReplaced elementValue laterProjections newPart) elementValues)
-    _ => unreachable __FILE__ {function = "valueWithProjectedPartReplaced"} {reason = "a tuple index projects a tuple and an array index an array"}
+  let (convertedValue, convertedElementCount) = valueWithPublishedLevelConverted value
+  in case (projection, convertedValue) of
+       (TupleElementProjection elementIndex, MachineTuple (firstElement ::: laterElements)) =>
+         case getAt elementIndex (firstElement :: laterElements) of
+           Just elementValue =>
+             let (newElement, laterConvertedElementCount) = valueWithProjectedPartReplaced elementValue laterProjections newPart
+                 newTuple = case elementIndex of
+                              Z => newElement ::: laterElements
+                              S laterElementIndex => firstElement ::: listWithElementUpdated laterElementIndex (const newElement) laterElements
+             in (MachineTuple newTuple, convertedElementCount + laterConvertedElementCount)
+           Nothing => unreachable __FILE__ {function = "valueWithProjectedPartReplaced"} {reason = "pass B rejects a tuple index past the tuple's last element"}
+       (ArrayElementProjection elementIndex, MachineArray elementValues) =>
+         case arrayValueElementAt elementIndex elementValues of
+           Just elementValue =>
+             let (newElement, laterConvertedElementCount) = valueWithProjectedPartReplaced elementValue laterProjections newPart
+             in (MachineArray (arrayValueWithElementUpdated elementIndex (const newElement) elementValues), convertedElementCount + laterConvertedElementCount)
+           Nothing => unreachable __FILE__ {function = "valueWithProjectedPartReplaced"} {reason = "an array index is checked against the array's length when it is evaluated"}
+       _ => unreachable __FILE__ {function = "valueWithProjectedPartReplaced"} {reason = "a tuple index projects a tuple and an array index an array"}
 
 ||| The value at a place. A local that holds no value yet is UninitializedPlace
 ||| at the name that reaches it.
@@ -256,7 +323,8 @@ readPlace (MkMachinePlace placeRoot placeProjections) machine =
 
 ||| Writes a value to a place. A whole local takes the value even when it holds
 ||| none yet, while a part of a local that holds no value is UninitializedPlace
-||| at the name that reaches it. A write to a temporary is lost with it.
+||| at the name that reaches it. A write to a temporary is lost with it. Each
+||| published element the write converts is a step the runner charges.
 writePlace : MachinePlace -> MachineValue -> ConstEvaluationMachine -> Either TypeError ConstEvaluationMachine
 writePlace (MkMachinePlace placeRoot placeProjections) newValue machine =
   case placeRoot of
@@ -265,7 +333,8 @@ writePlace (MkMachinePlace placeRoot placeProjections) newValue machine =
       case (placeProjections, lookup storageLocation machine.valuesByStorageLocation) of
         ([], _) => Right ({ valuesByStorageLocation $= insert storageLocation newValue } machine)
         (_, Just storedValue) =>
-          Right ({ valuesByStorageLocation $= insert storageLocation (valueWithProjectedPartReplaced storedValue placeProjections newValue) } machine)
+          let (updatedValue, convertedElementCount) = valueWithProjectedPartReplaced storedValue placeProjections newValue
+          in Right ({ valuesByStorageLocation $= insert storageLocation updatedValue, stepsToCharge $= (+ convertedElementCount) } machine)
         (_, Nothing) => Left (UninitializedPlace localName nameSpan)
 
 ||| The place of a local: its storage location, with no projection.
@@ -273,7 +342,7 @@ localPlace : (nameSpan : SourceSpan) -> ResolvedNameNode -> ConstEvaluationMachi
 localPlace nameSpan localName machine =
   case lookup localName.nameNodeSymbolId machine.localStorageLocations of
     Just storageLocation => MkMachinePlace (LocalPlaceRoot storageLocation localName.nameNodeText nameSpan) []
-    Nothing => notImplemented __FILE__ {function = "localPlace"} {feature = "names other than locals bound earlier in the same constant expression"}
+    Nothing => unreachable __FILE__ {function = "localPlace"} {reason = "every local or parameter has a location in the running frame"}
 
 --------------------------------------------------------------------------------
 -- Operators, casts and coercions
@@ -437,6 +506,21 @@ applyCoercion coercedValue coercion =
 -- Transitions
 --------------------------------------------------------------------------------
 
+||| A parameter or a let binding gets a fresh location, even when the same
+||| declaration already has a location in a caller's frame.
+bindLocal : SymbolId -> Maybe MachineValue -> ConstEvaluationMachine -> ConstEvaluationMachine
+bindLocal symbolId initialValue machine =
+  let location = machine.nextFreeStorageLocation
+      storage : SortedMap Nat MachineValue
+      storage = case initialValue of
+                  Just value => insert location value machine.valuesByStorageLocation
+                  Nothing => machine.valuesByStorageLocation
+  in { localStorageLocations $= insert symbolId location
+     , valuesByStorageLocation := storage
+     , nextFreeStorageLocation := S location
+     , scopeStorageLocations $= (location ::)
+     } machine
+
 ||| Binds the names of a let's pattern to the parts of the value it matches: a
 ||| name, `mut` or not, gets a new storage location holding its part, and `_`,
 ||| `()` and a unit constant bind nothing and take no storage. A tuple or an
@@ -447,16 +531,7 @@ bindPatternNames : ResolvedPattern -> (matchedValue : Maybe MachineValue) -> Con
 bindPatternNames (MkAstNode _ _ patternNode) matchedValue machine =
   case patternNode of
     PatternName _ (MkAstNode _ _ binderName) =>
-      let bindingLocation = machine.nextFreeStorageLocation
-          storageAfterBinding : SortedMap Nat MachineValue
-          storageAfterBinding =
-            case matchedValue of
-              Just boundValue => insert bindingLocation boundValue machine.valuesByStorageLocation
-              Nothing => machine.valuesByStorageLocation
-      in { localStorageLocations $= insert binderName.nameNodeSymbolId bindingLocation
-         , valuesByStorageLocation := storageAfterBinding
-         , nextFreeStorageLocation := S bindingLocation
-         } machine
+      bindLocal binderName.nameNodeSymbolId matchedValue machine
     PatternWildcard => machine
     -- Pass B accepts a constant pattern in a let only for a constant of type
     -- (), which matches the one value of that type, so the constant is not read.
@@ -467,11 +542,15 @@ bindPatternNames (MkAstNode _ _ patternNode) matchedValue machine =
     PatternTuple elementPatterns =>
       case matchedValue of
         Just (MachineTuple elementValues) => bindElementPatterns (forget elementPatterns) (map Just (forget elementValues)) machine
+        Just (MachinePublishedAggregate (ConstTuple elementValues)) =>
+          bindElementPatterns (forget elementPatterns) (map (Just . machineValueOfConstant) (forget elementValues)) machine
         Just _ => unreachable __FILE__ {function = "bindPatternNames"} {reason = "pass B matches a tuple pattern only with a tuple"}
         Nothing => bindElementPatterns (forget elementPatterns) (replicate (length elementPatterns) Nothing) machine
     PatternArray elementPatterns =>
       case matchedValue of
         Just (MachineArray elementValues) => bindElementPatterns elementPatterns (map Just (arrayValueElementsInOrder elementValues)) machine
+        Just (MachinePublishedAggregate (ConstArray elementValues)) =>
+          bindElementPatterns elementPatterns (map (Just . machineValueOfConstant) (arrayValueElementsInOrder elementValues)) machine
         Just _ => unreachable __FILE__ {function = "bindPatternNames"} {reason = "pass B matches an array pattern only with an array"}
         Nothing => bindElementPatterns elementPatterns (replicate (length elementPatterns) Nothing) machine
     PatternStruct _ _ => notImplemented __FILE__ {function = "bindPatternNames"} {feature = "struct patterns"}
@@ -571,28 +650,67 @@ startRemainingBlock typeTables blockStatements finalExpression machine =
         Just finalValueExpression => { nextAction := EvaluateExpression finalValueExpression } machine
         Nothing => { nextAction := DeliverControlResult (NormalResult MachineUnit) } machine
 
+||| A block or function releases only its own bindings. Nested scopes have
+||| already released theirs, so returning through many recursive calls never
+||| scans the same locations again. Location numbers are never reused.
+releaseScopeStorage : (outerBindings : SortedMap SymbolId Nat) -> (outerLocations : List Nat) -> ConstEvaluationMachine -> ConstEvaluationMachine
+releaseScopeStorage outerBindings outerLocations machine =
+  { localStorageLocations := outerBindings
+  , valuesByStorageLocation := foldl (flip delete) machine.valuesByStorageLocation machine.scopeStorageLocations
+  , scopeStorageLocations := outerLocations
+  } machine
+
 ||| Starts a block: a block expression, a branch of an if or a loop's body.
-||| Below its statements it pushes the release of the storage locations its
-||| bindings will get, from the next free one on.
 startBlock : TypeTables -> ResolvedBlock -> ConstEvaluationMachine -> ConstEvaluationMachine
 startBlock typeTables (MkAstNode _ _ (MkBlockNode _ blockStatements finalExpression)) machine =
   startRemainingBlock typeTables blockStatements finalExpression
-    ({ continuationStack $= (ReleaseBlockStorage machine.nextFreeStorageLocation ::) } machine)
+    ({ scopeStorageLocations := []
+     , continuationStack $= (ReleaseBlockStorage machine.localStorageLocations machine.scopeStorageLocations ::)
+     } machine)
 
-||| Releases the storage locations a block gave out, once the block ends with a
-||| value or a jump: every location from the first one its bindings could get
-||| up to the next free one, those of the blocks it ran included. So a loop does
-||| not keep the values of earlier iterations' locals. The next free location
-||| stays where it is, so no location is given out twice.
-releaseBlockStorage : (firstBlockStorageLocation : Nat) -> ConstEvaluationMachine -> ConstEvaluationMachine
-releaseBlockStorage firstBlockStorageLocation machine =
-  let blockStorageLocationCount = minus machine.nextFreeStorageLocation firstBlockStorageLocation
-  in { valuesByStorageLocation := deleteStorageLocations firstBlockStorageLocation blockStorageLocationCount machine.valuesByStorageLocation } machine
+||| Arguments are evaluated left to right before entering the callee. A jump
+||| from an argument therefore still belongs to the caller.
+startCall : TypeTables -> NodeId -> List ResolvedExpr -> ConstEvaluationMachine -> ConstEvaluationMachine
+startCall typeTables callNodeId arguments machine =
+  case map (.callee) (lookup callNodeId typeTables.calls) of
+    Just (FunctionCall symbolId) =>
+      case arguments of
+        [] => { nextAction := EnterCall symbolId [] } machine
+        first :: later =>
+          { nextAction := EvaluateExpression first
+          , continuationStack $= (CollectCallArguments symbolId [] later ::)
+          } machine
+    Just (BuiltinCall _ _) => notImplemented __FILE__ {function = "startCall"} {feature = "const builtins"}
+    _ => unreachable __FILE__ {function = "startCall"} {reason = "ConstRules accepts only direct function and builtin calls here"}
+
+||| A function's parameters and outermost block share a scope, released
+||| together when the body returns. The desugarer ends every body with a
+||| return, so a call always ends by one.
+enterCall : TypeCheckerState -> SymbolId -> List MachineValue -> ConstEvaluationMachine -> MachineStep
+enterCall checkerState symbolId arguments machine =
+  case lookup symbolId checkerState.topLevelItems of
+    Just (MkAstNode _ _ (ItemFunction declaration)) =>
+      if contains symbolId checkerState.checkedBodies
+        then let MkAstNode _ _ (MkBlockNode _ statements finalExpression) = declaration.functionBody
+                 calleeFrame = { localStorageLocations := empty
+                               , scopeStorageLocations := []
+                               , continuationStack $= (FinishCall machine.localStorageLocations machine.scopeStorageLocations ::)
+                               } machine
+                 machineWithParameters = foldl bindParameter calleeFrame (zip declaration.functionParameters arguments)
+             in MachineContinues (startRemainingBlock checkerState.typeTables statements finalExpression machineWithParameters)
+        else MachineBlocked symbolId
+    Nothing => notImplemented __FILE__ {function = "enterCall"} {feature = "const prelude operations"}
+    _ => unreachable __FILE__ {function = "enterCall"} {reason = "a direct function call names a function"}
   where
-    deleteStorageLocations : (firstLocation : Nat) -> (locationCount : Nat) -> SortedMap Nat MachineValue -> SortedMap Nat MachineValue
-    deleteStorageLocations _ Z storage = storage
-    deleteStorageLocations location (S remainingLocationCount) storage =
-      deleteStorageLocations (S location) remainingLocationCount (delete location storage)
+    bindParameter : ConstEvaluationMachine -> (ResolvedFunctionParameter, MachineValue) -> ConstEvaluationMachine
+    bindParameter frame (MkAstNode _ _ parameter, argument) =
+      case parameter of
+        NormalParameter _ _ (MkAstNode _ _ name) _ =>
+          case map (.symbolKind) (lookup name.nameNodeSymbolId checkerState.typeTables.symbols) of
+            Just SymbolFunctionParameter => bindLocal name.nameNodeSymbolId (Just argument) frame
+            Just SymbolConstant => frame  -- an irrefutable unit pattern
+            _ => unreachable __FILE__ {function = "enterCall"} {reason = "a parameter binds a name or matches a unit constant"}
+        ReceiverParameter _ _ => notImplemented __FILE__ {function = "enterCall"} {feature = "method receivers"}
 
 ||| Starts an if with its condition, whose value picks the branch. The desugarer
 ||| gives every if an else branch, `else { () }` when none is written.
@@ -642,7 +760,10 @@ startTupleElementPlace typeTables tupleObject tupleIndexRawText machine =
 startEvaluatingPlace : TypeTables -> ResolvedExpr -> ConstEvaluationMachine -> ConstEvaluationMachine
 startEvaluatingPlace typeTables placeExpression@(MkAstNode expressionInfo _ expressionNode) machine =
   case expressionNode of
-    ExprName (MkAstNode _ _ localName) => { nextAction := DeliverPlace (localPlace expressionInfo.span localName machine) } machine
+    ExprName (MkAstNode _ _ name) =>
+      case map (.symbolKind) (lookup name.nameNodeSymbolId typeTables.symbols) of
+        Just SymbolConstant => { nextAction := ReadConstant name.nameNodeSymbolId, continuationStack $= (MakeTemporaryPlace ::) } machine
+        _ => { nextAction := DeliverPlace (localPlace expressionInfo.span name machine) } machine
     ExprIndex indexedObject index => startArrayElementPlace typeTables expressionInfo.span indexedObject index machine
     ExprTupleIndex tupleObject tupleIndexRawText => startTupleElementPlace typeTables tupleObject tupleIndexRawText machine
     ExprField _ _ => notImplemented __FILE__ {function = "startEvaluatingPlace"} {feature = "struct fields in constant evaluation"}
@@ -687,7 +808,11 @@ startEvaluatingExpression typeTables expression@(MkAstNode expressionInfo _ expr
         LiteralBoolean booleanValue => deliverValue (MachineBool booleanValue)
         LiteralUnit => deliverValue MachineUnit
         LiteralQuantumState _ => unreachable __FILE__ {function = "startEvaluatingExpression"} {reason = "ConstRules rejects quantum state literals"}
-    ExprName (MkAstNode _ _ localName) => readPlace (localPlace expressionInfo.span localName machine) machine >>= deliverValue
+    ExprName (MkAstNode _ _ name) =>
+      case map (.symbolKind) (lookup name.nameNodeSymbolId typeTables.symbols) of
+        Just SymbolConstant => Right ({ nextAction := ReadConstant name.nameNodeSymbolId } machine)
+        Just SymbolFunction => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "function values in constant evaluation"}
+        _ => readPlace (localPlace expressionInfo.span name machine) machine >>= deliverValue
     ExprPath _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "paths in constant evaluation"}
     ExprBuiltin _ => unreachable __FILE__ {function = "startEvaluatingExpression"} {reason = "pass B accepts a builtin only as a callee"}
     ExprSelf _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "self in constant evaluation"}
@@ -705,7 +830,7 @@ startEvaluatingExpression typeTables expression@(MkAstNode expressionInfo _ expr
           Right ({ nextAction := EvaluateExpression repeatedElement, continuationStack $= (RepeatArrayElement arrayLength ::) } machine)
         _ => unreachable __FILE__ {function = "startEvaluatingExpression"} {reason = "pass B gives a repeat expression an array type"}
     ExprStructLiteral _ _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "struct literals in constant evaluation"}
-    ExprCall _ _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "calls in constant evaluation"}
+    ExprCall _ arguments => Right (startCall typeTables expressionInfo.nodeId arguments machine)
     ExprMethodCall _ _ _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "method calls in constant evaluation"}
     ExprField _ _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "field access in constant evaluation"}
     ExprTupleIndex _ _ => Right (startEvaluatingPlace typeTables expression ({ continuationStack $= (ReadPlace ::) } machine))
@@ -747,7 +872,8 @@ startEvaluatingExpression typeTables expression@(MkAstNode expressionInfo _ expr
     ExprBreak Nothing => Right ({ nextAction := DeliverControlResult (BreakResult MachineUnit) } machine)
     ExprBreak (Just breakValue) => Right ({ nextAction := EvaluateExpression breakValue, continuationStack $= (BreakWithValue ::) } machine)
     ExprContinue => Right ({ nextAction := DeliverControlResult ContinueResult } machine)
-    ExprReturn _ => notImplemented __FILE__ {function = "startEvaluatingExpression"} {feature = "return in constant evaluation"}
+    ExprReturn Nothing => Right ({ nextAction := DeliverControlResult (ReturnResult MachineUnit) } machine)
+    ExprReturn (Just value) => Right ({ nextAction := EvaluateExpression value, continuationStack $= (ReturnWithValue ::) } machine)
     ExprCtrl _ => unreachable __FILE__ {function = "startEvaluatingExpression"} {reason = "ConstRules rejects ctrl"}
     ExprAdjoint _ => unreachable __FILE__ {function = "startEvaluatingExpression"} {reason = "ConstRules rejects adjoint"}
   where
@@ -761,8 +887,16 @@ resumeContinuationWithValue typeTables continuation producedValue machine =
   case continuation of
     ContinueBlockAfterStatement remainingStatements finalExpression => Right (startRemainingBlock typeTables remainingStatements finalExpression machine)
     -- The block ended with its value, which passes on once its storage is released.
-    ReleaseBlockStorage firstBlockStorageLocation =>
-      Right ({ nextAction := DeliverControlResult (NormalResult producedValue) } (releaseBlockStorage firstBlockStorageLocation machine))
+    ReleaseBlockStorage bindings locations => Right (releaseScopeStorage bindings locations machine)
+    CollectCallArguments symbolId earlierValuesLastFirst remainingArguments =>
+      case remainingArguments of
+        nextArgument :: laterArguments =>
+          Right ({ nextAction := EvaluateExpression nextArgument
+                 , continuationStack $= (CollectCallArguments symbolId (producedValue :: earlierValuesLastFirst) laterArguments ::)
+                 } machine)
+        [] => Right ({ nextAction := EnterCall symbolId (reverse (producedValue :: earlierValuesLastFirst)) } machine)
+    FinishCall _ _ => unreachable __FILE__ {function = "resumeContinuationWithValue"} {reason = "the desugarer ends every function body with a return, so a call ends by a return, never with its body's value"}
+    ReturnWithValue => Right ({ nextAction := DeliverControlResult (ReturnResult producedValue) } machine)
     BindLetPattern letPattern => Right (bindLetPattern letPattern (Just producedValue) machine)
     ApplyCoercions recordedCoercions => Right (deliverValue (foldl applyCoercion producedValue recordedCoercions))
     ApplyUnaryOperator operationSpan unaryOperator operandType =>
@@ -844,16 +978,18 @@ resumeContinuationWithValue typeTables continuation producedValue machine =
     deliverValue : MachineValue -> ConstEvaluationMachine
     deliverValue resultValue = { nextAction := DeliverControlResult (NormalResult resultValue) } machine
 
-||| Hands a `break` or a `continue` to a continuation, already popped from the
+||| Hands a `break`, `continue` or `return` to a continuation, already popped from the
 ||| machine's stack. The innermost loop takes it: a `break` ends the loop with
 ||| the break's value, and a `continue` starts the loop's next iteration, after
 ||| a while's condition. A block the jump leaves releases its storage and lets
-||| the jump pass. Any other continuation lets it pass, so the machine delivers
-||| it to the next one.
+||| the jump pass. A return passes loops and stops at the innermost call.
 resumeContinuationWithJump : TypeTables -> Continuation -> (jump : ControlResult) -> ConstEvaluationMachine -> ConstEvaluationMachine
 resumeContinuationWithJump typeTables continuation jump machine =
   case (continuation, jump) of
-    (ReleaseBlockStorage firstBlockStorageLocation, _) => releaseBlockStorage firstBlockStorageLocation machine
+    (ReleaseBlockStorage bindings locations, _) => releaseScopeStorage bindings locations machine
+    (FinishCall bindings locations, ReturnResult value) =>
+      { nextAction := DeliverControlResult (NormalResult value) } (releaseScopeStorage bindings locations machine)
+    (FinishCall _ _, _) => unreachable __FILE__ {function = "resumeContinuationWithJump"} {reason = "a break or continue cannot leave a function body"}
     (RepeatLoopBody _, BreakResult breakValue) => { nextAction := DeliverControlResult (NormalResult breakValue) } machine
     (RepeatLoopBody loopBody, ContinueResult) => startLoopIteration typeTables loopBody machine
     (RepeatWhileBody _ _, BreakResult breakValue) => { nextAction := DeliverControlResult (NormalResult breakValue) } machine
@@ -892,8 +1028,8 @@ deliverControlResult typeTables controlResult machine =
 
 ||| One transition. An expression's recorded coercions are pushed before the
 ||| expression starts, so they apply to its value after everything it does.
-stepConstEvaluationMachine : TypeTables -> ConstEvaluationMachine -> Either TypeError MachineStep
-stepConstEvaluationMachine typeTables machine =
+stepConstEvaluationMachine : TypeCheckerState -> ConstEvaluationMachine -> Either TypeError MachineStep
+stepConstEvaluationMachine checkerState machine =
   case machine.nextAction of
     EvaluateExpression expression@(MkAstNode expressionInfo _ _) =>
       let machineAwaitingCoercions =
@@ -902,12 +1038,20 @@ stepConstEvaluationMachine typeTables machine =
               Nothing => machine
       in MachineContinues <$> startEvaluatingExpression typeTables expression machineAwaitingCoercions
     EvaluatePlace placeExpression => Right (MachineContinues (startEvaluatingPlace typeTables placeExpression machine))
+    ReadConstant symbolId =>
+      case lookup symbolId typeTables.constValues of
+        Nothing => Right (MachineBlocked symbolId)
+        Just constant => Right (MachineContinues ({ nextAction := DeliverControlResult (NormalResult (machineValueOfConstant constant)) } machine))
+    EnterCall symbolId arguments => Right (enterCall checkerState symbolId arguments machine)
     DeliverControlResult controlResult => deliverControlResult typeTables controlResult machine
     DeliverPlace place =>
       case machine.continuationStack of
         continuation :: outerContinuations =>
           MachineContinues <$> resumeContinuationWithPlace continuation place ({ continuationStack := outerContinuations } machine)
         [] => unreachable __FILE__ {function = "stepConstEvaluationMachine"} {reason = "a place is evaluated only for a continuation that awaits it"}
+  where
+    typeTables : TypeTables
+    typeTables = checkerState.typeTables
 
 --------------------------------------------------------------------------------
 -- The runner
@@ -919,22 +1063,49 @@ constEvaluationStepBudget = 1000000
 
 ||| Makes one transition per step until the machine finishes, an operation
 ||| fails, or the fuel runs out, which is ConstEvaluationLimitExceeded at the
-||| evaluated expression. A finished machine gives its value and the fuel left.
-runConstEvaluationMachine : TypeTables -> (evaluatedExpressionSpan : SourceSpan) -> (fuel : Nat) -> ConstEvaluationMachine -> Either TypeError (MachineValue, Nat)
-runConstEvaluationMachine typeTables evaluatedExpressionSpan Z _ = Left (ConstEvaluationLimitExceeded evaluatedExpressionSpan)
-runConstEvaluationMachine typeTables evaluatedExpressionSpan (S fuel) machine =
-  case stepConstEvaluationMachine typeTables machine of
-    Left typeError => Left typeError
-    Right (MachineFinished finalValue) => Right (finalValue, fuel)
-    Right (MachineContinues nextMachine) => runConstEvaluationMachine typeTables evaluatedExpressionSpan fuel nextMachine
+||| evaluated expression. The steps a transition recorded in `stepsToCharge`,
+||| for work beyond its own step, take fuel one by one before the next
+||| transition. A finished machine gives its value and the fuel left.
+runConstEvaluationMachine : TypeCheckerState -> (evaluatedExpressionSpan : SourceSpan) -> (fuel : Nat) -> ConstEvaluationMachine -> Either CheckFailure (MachineValue, Nat)
+runConstEvaluationMachine checkerState evaluatedExpressionSpan Z _ = Left (Failed (ConstEvaluationLimitExceeded evaluatedExpressionSpan))
+runConstEvaluationMachine checkerState evaluatedExpressionSpan (S fuel) machine =
+  case machine.stepsToCharge of
+    S remainingStepsToCharge => runConstEvaluationMachine checkerState evaluatedExpressionSpan fuel ({ stepsToCharge := remainingStepsToCharge } machine)
+    Z =>
+      case stepConstEvaluationMachine checkerState machine of
+        Left typeError => Left (Failed typeError)
+        Right (MachineBlocked symbolId) => evalStateT checkerState (blocked symbolId)
+        Right (MachineFinished finalValue) => Right (finalValue, fuel)
+        Right (MachineContinues nextMachine) => runConstEvaluationMachine checkerState evaluatedExpressionSpan fuel nextMachine
+
+||| Takes one step from the fuel for each value inside a published tuple or
+||| array, at any depth, an array's fill once, as converting them would take;
+||| the step of the tuple or array itself is already taken. Running out is
+||| ConstEvaluationLimitExceeded at the evaluated expression.
+chargeStepsForPublishedElements : (evaluatedExpressionSpan : SourceSpan) -> ConstValue -> StateT Nat (Either TypeError) ()
+chargeStepsForPublishedElements evaluatedExpressionSpan publishedValue =
+  case publishedValue of
+    ConstTuple elementValues => traverse_ chargeStepsForElement elementValues
+    ConstArray elementValues => ignore (traverseArrayValueStoredElements chargeStepsForElement elementValues)
+    _ => pure ()
+  where
+    chargeStepsForElement : ConstValue -> StateT Nat (Either TypeError) ()
+    chargeStepsForElement elementValue = do
+      fuel <- get
+      case fuel of
+        Z => lift (Left (ConstEvaluationLimitExceeded evaluatedExpressionSpan))
+        S remainingFuel => put remainingFuel
+      chargeStepsForPublishedElements evaluatedExpressionSpan (assert_smaller publishedValue elementValue)
 
 ||| The published form of a machine value, converted with the fuel the
 ||| evaluation left: converting a value takes one step, and an aggregate's
 ||| elements are converted one by one, an array's fill once whatever its
 ||| length. An element that several aggregates share, as `x` in `[x, x]`, is
 ||| converted once for each, so the fuel bounds the size of every published
-||| value, though the machine built it in a few steps. Running out is
-||| ConstEvaluationLimitExceeded at the evaluated expression.
+||| value, though the machine built it in a few steps. A part still held as
+||| published takes the same steps and is published as it is, shared with
+||| the constant it was read from. Running out is ConstEvaluationLimitExceeded
+||| at the evaluated expression.
 constValueOfMachineValue : (evaluatedExpressionSpan : SourceSpan) -> MachineValue -> StateT Nat (Either TypeError) ConstValue
 constValueOfMachineValue evaluatedExpressionSpan machineValue = do
   fuel <- get
@@ -950,15 +1121,17 @@ constValueOfMachineValue evaluatedExpressionSpan machineValue = do
       ConstTuple <$> traverse (\elementValue => constValueOfMachineValue evaluatedExpressionSpan (assert_smaller machineValue elementValue)) elementValues
     MachineArray elementValues =>
       ConstArray <$> traverseArrayValueStoredElements (\elementValue => constValueOfMachineValue evaluatedExpressionSpan (assert_smaller machineValue elementValue)) elementValues
+    MachinePublishedAggregate publishedValue => do
+      chargeStepsForPublishedElements evaluatedExpressionSpan publishedValue
+      pure publishedValue
 
 ||| Evaluates a checked expression that ConstRules found const-eligible, with
 ||| fresh local storage and one step budget, following the types and coercions
-||| pass B recorded in the tables: its value, or the error that stopped the
-||| evaluation. Converting the value to its published form takes steps from the
-||| same budget.
+||| pass B recorded. A missing constant value or unchecked callee blocks only
+||| when reached. Publishing the result takes steps from the same budget.
 export
-evaluateConstantExpression : TypeTables -> ResolvedExpr -> Either TypeError ConstValue
-evaluateConstantExpression typeTables expression = do
-  let initialMachine = MkConstEvaluationMachine empty empty 0 (EvaluateExpression expression) []
-  (finalValue, fuelLeft) <- runConstEvaluationMachine typeTables expression.astInfo.span constEvaluationStepBudget initialMachine
-  evalStateT fuelLeft (constValueOfMachineValue expression.astInfo.span finalValue)
+evaluateConstantExpression : TypeCheckerState -> ResolvedExpr -> Either CheckFailure ConstValue
+evaluateConstantExpression checkerState expression = do
+  let initialMachine = MkConstEvaluationMachine empty empty 0 [] 0 (EvaluateExpression expression) []
+  (finalValue, fuelLeft) <- runConstEvaluationMachine checkerState expression.astInfo.span constEvaluationStepBudget initialMachine
+  mapFst Failed (evalStateT fuelLeft (constValueOfMachineValue expression.astInfo.span finalValue))
