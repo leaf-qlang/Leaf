@@ -15,6 +15,7 @@ import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.TypeChecker.ArrayValue
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Phases.ConstEval
+import Compiler.Frontend.TypeChecker.Phases.ConstEval.Values
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.Type
 import TypeChecker.Helper
@@ -768,6 +769,20 @@ referenceReadOrderTests = Test.do
     constantValuesOutcome "const L: i32 = { let a: [&[i32]; 1] = [&[1]]; let b: [&[i32]; 1] = [&[5, 6, 7]]; let mut r: &[&[i32]] = &a; r[0][{ r = &b; 2 }] };"
       `shouldBe` Left (show (IndexOutOfBounds 2 1 (spanAt 1 109)))
 
+  -- rustc rejects all four programs (E0597 for B, E0381 for the others): the
+  -- inner index uses the array or the reference before the outer index assigns it.
+  test "an index through a place that reaches no value is an error even when an outer index assigns one" $
+    ( constantValuesOutcome "const A: i32 = { let c = [[5, 6], [7, 8]]; let mut r: &[[i32; 2]; 2]; r[0][{ r = &c; 1 }] };"
+    , constantValuesOutcome "const B: i32 = { let c = [[5, 6], [7, 8]]; let mut r = &c; { let b = [[1, 2], [3, 4]]; r = &b; } r[0][{ r = &c; 1 }] };"
+    , constantValuesOutcome "const C: i32 = { let mut a: [[i32; 2]; 2]; a[0][{ a = [[1, 2], [3, 4]]; 1 }] };"
+    , constantValuesOutcome "const D: i32 = { let mut c = [[5, 6], [7, 8]]; let mut r: &mut [[i32; 2]; 2]; r[0][{ r = &mut c; 1 }] = 9; c[0][1] };"
+    ) `shouldBe`
+      ( Left (show (UninitializedPlace "r" (spanAt 1 71)))
+      , Left (show (EscapingReference (spanAt 1 92)))
+      , Left (show (UninitializedPlace "a" (spanAt 1 44)))
+      , Left (show (UninitializedPlace "r" (spanAt 1 79)))
+      )
+
 --------------------------------------------------------------------------------
 -- Publishing references and functions
 --------------------------------------------------------------------------------
@@ -912,7 +927,7 @@ blockOfUnitStatements statementCount finalExpression =
 ||| The value of a hand-built expression, or the first error, shown.
 handBuiltExpressionOutcome : ResolvedExpr -> Either String TestConstValue
 handBuiltExpressionOutcome expression =
-  let checkerState = MkTypeCheckerState emptyTypeTables Nothing emptyInferenceState empty empty empty
+  let checkerState = MkTypeCheckerState emptyTypeTables Nothing emptyInferenceState empty empty empty empty
   in case evaluateConstantExpression checkerState expression of
        Left (Failed typeError) => Left (show typeError)
        Left (Blocked (MkSymbolId symbolNumber)) => Left ("blocked on symbol " ++ show symbolNumber)
@@ -932,27 +947,27 @@ doublingLets Z = ""
 doublingLets (S earlierDoublingCount) =
   doublingLets earlierDoublingCount ++ " let x\{show (S earlierDoublingCount)} = [x\{show earlierDoublingCount}, x\{show earlierDoublingCount}];"
 
--- Starting the block is one step; each `();` takes two, one to evaluate `()`
--- and one to hand its value to the rest of the block; a final `()` takes one,
--- to evaluate it; handing the block's value to the release of its storage is
--- one more, and delivering it with nothing left to do is the machine's last.
--- Publishing the unit value then takes one more. So 499998 statements without
--- a final `()` take 1 + 2 * 499998 + 1 + 1 + 1 = 1000000 steps, the whole
--- budget; with a final `()` the machine takes the whole budget and leaves no
--- step for publishing; and 499999 statements without a final `()` run out in
--- the machine.
+-- Entering the block is one step, and each `();` takes two, one to request the
+-- value of `()` and one to answer. The block's value takes three more: to release
+-- the block's storage, to answer the request that entered it, and to finish. A
+-- final `{ }` takes five: one to request its value, one to enter it, and three to
+-- hand its value on. Publishing the unit value takes one. So 499995 statements and
+-- a final `{ }` take 1 + 2 * 499995 + 5 + 3 + 1 = 1000000 steps, the whole budget;
+-- 499998 statements alone take 1 + 2 * 499998 + 3 = 1000000 and leave no step for
+-- publishing; and 499996 statements and a final `{ }` take one step too many before
+-- the evaluation finishes.
 stepBudgetTests : List TestResult
 stepBudgetTests = Test.do
   test "an evaluation and its publishing that take the whole step budget finish" $
-    handBuiltExpressionOutcome (blockOfUnitStatements 499998 Nothing)
+    handBuiltExpressionOutcome (blockOfUnitStatements 499995 (Just (blockOfUnitStatements 0 Nothing)))
       `shouldBe` Right (MkTestConstValue ConstUnit)
 
   test "publishing past the budget is ConstEvaluationLimitExceeded at the evaluated expression" $
-    handBuiltExpressionOutcome (blockOfUnitStatements 499998 (Just unitLiteralExpression))
+    handBuiltExpressionOutcome (blockOfUnitStatements 499998 Nothing)
       `shouldBe` Left (show (ConstEvaluationLimitExceeded (spanAt 1 15)))
 
   test "one step past the budget in the machine is ConstEvaluationLimitExceeded at the evaluated expression" $
-    handBuiltExpressionOutcome (blockOfUnitStatements 499999 Nothing)
+    handBuiltExpressionOutcome (blockOfUnitStatements 499996 (Just (blockOfUnitStatements 0 Nothing)))
       `shouldBe` Left (show (ConstEvaluationLimitExceeded (spanAt 1 15)))
 
   test "publishing takes a step for each copy of an element that arrays share, so 30 doublings run out of budget" $
@@ -975,27 +990,6 @@ stepBudgetTests = Test.do
     ( constantValuesOutcome "const A: \{doubledArrayType 17} = { let x0 = [1u8, 2u8];\{doublingLets 17} x17 }; const B: [&\{doubledArrayType 17}; 2] =\n[&A, &A];"
     , constantValuesOutcome "const C: (&\{doubledArrayType 17}, u8) = (&{ let x0 = [1u8, 2u8];\{doublingLets 17} x17 }, 0); const D: [(&\{doubledArrayType 17}, u8); 2] =\n[C, C];"
     ) `shouldBe` (Left (show (ConstEvaluationLimitExceeded (spanAt 2 1))), Left (show (ConstEvaluationLimitExceeded (spanAt 2 1))))
-
-  -- A holds 30000 elements set one by one. C writes 40 times into one copy of
-  -- A, which converts A's elements once; B writes once into each of 40 fresh
-  -- copies, which converts them 40 times, 1200000 steps.
-  test "a write into a copy of a constant takes a step for each element the copy's array holds, once per copy" $
-    constantValuesOutcome "const A: [u8; 30000] = { let mut a = [0u8; 30000]; let mut i = 0; while i < 30000 { a[i] = 1; i += 1; } a }; const C: u8 = { let mut c = A; let mut j = 0; while j < 40 { c[j] = 2; j += 1; } c[0] }; const B: u8 =\n{ let mut j = 0; while j < 40 { let mut b = A; b[0] = 2; j += 1; } 0 };"
-      `shouldBe` Left (show (ConstEvaluationLimitExceeded (spanAt 2 1)))
-
-  -- A's 30000 elements lie two levels down, so each of B's 40 writes into a
-  -- fresh copy converts them after the tuple and the outer array.
-  test "a write into a nested part of a copy of a constant takes a step for each element of every level on its way" $
-    constantValuesOutcome "const A: (u8, [[u8; 30000]; 1]) = { let mut a = [0u8; 30000]; let mut i = 0; while i < 30000 { a[i] = 1; i += 1; } (0, [a]) }; const B: u8 =\n{ let mut j = 0; while j < 40 { let mut b = A; b.1[0][5] = 2; j += 1; } 0 };"
-      `shouldBe` Left (show (ConstEvaluationLimitExceeded (spanAt 2 1)))
-
-  -- 10000 writes convert the 200 elements 10000 times, 2000000 steps; the loop
-  -- alone fits the budget.
-  test "a write into a copy of a constant tuple takes a step for each of its elements" $
-    let tupleType = "(" ++ concat (replicate 199 "u8, ") ++ "u8)"
-        tupleValue = "(" ++ concat (replicate 199 "0, ") ++ "0)"
-    in constantValuesOutcome "const T: \{tupleType} = \{tupleValue}; const N: u8 =\n{ let mut i = 0; while i < 10000 { let mut t = T; t.0 = 1; i += 1; } 0 };"
-         `shouldBe` Left (show (ConstEvaluationLimitExceeded (spanAt 2 1)))
 
   test "unbounded recursion exhausts the budget at the top-level call" $
     constantValuesOutcome "const fn recurse(n: u32) -> u32 { recurse(n) } const A: u32 =\nrecurse(1);"

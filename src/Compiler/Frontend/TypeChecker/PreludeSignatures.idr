@@ -172,12 +172,12 @@ lowestGateEffect gateName =
 -- Compile-time operations of prelude functions and builtins
 --------------------------------------------------------------------------------
 -- A prelude function or builtin that may be called in a constant expression has a
--- ConstOperation for each of its const overloads. ConstRules accepts exactly the calls
--- that have one, and the ConstEval interpreter dispatches on it, so neither decides
--- const-callability from a function's spelling or from the shape of its signature.
--- As in Rust, abs, min, max, floor, ceil and round are const, and sin, cos, sqrt, ln
--- and the other transcendental functions are not. Of Leaf's own helpers, turns and len
--- are const intrinsics; rev, Param and the gates are not (decided).
+-- ConstOperation for each of its const overloads. ConstEligibility accepts exactly the
+-- calls that have one, and the ConstEval interpreter dispatches on it, so neither
+-- decides const-callability from a function's spelling or from the shape of its
+-- signature. As in Rust, abs, min, max, floor, ceil and round are const, and sin, cos,
+-- sqrt, ln and the other transcendental functions are not. Of Leaf's own helpers,
+-- turns and len are const intrinsics; rev, Param and the gates are not (decided).
 --------------------------------------------------------------------------------
 
 public export

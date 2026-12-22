@@ -11,8 +11,8 @@ import TypeChecker.Helper
 -- Constant evaluation
 --------------------------------------------------------------------------------
 -- ConstEval interprets checked constant initializers, array lengths, repeat
--- counts and qalloc counts, including calls to const fns, after the shared
--- ConstRules have checked const eligibility. A computed value is
+-- counts and qalloc counts, including calls to const fns, after
+-- ConstEligibility has checked const eligibility. A computed value is
 -- observed through a length: `let a: [i32; N] = [0; 4];` type-checks exactly
 -- when N evaluates to 4. An evaluation error points at the operation that
 -- fails; an eligibility error at the offending call, loop or operation; the
@@ -371,7 +371,7 @@ constantMathValueTests = Test.do
       `shouldBe` accepted
 
 -- Const eligibility of prelude functions, builtins and quantum operations.
--- ConstRulesTest covers the other rules.
+-- ConstEligibilityTest covers the other rules.
 constEligibilityTests : List TestResult
 constEligibilityTests = Test.do
   -- Waits for step 11 (qalloc).

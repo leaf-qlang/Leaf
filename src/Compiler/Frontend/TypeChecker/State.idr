@@ -10,6 +10,7 @@ import Data.SortedSet
 
 import Compiler.Frontend.Resolver.Data
 import Compiler.Frontend.TypeChecker.Data
+import Compiler.Frontend.TypeChecker.Phases.ConstEval.Values
 import Compiler.Frontend.TypeChecker.TcType
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.Syntax.AST
@@ -86,6 +87,7 @@ record TypeCheckerState where
   topLevelItems               : SortedMap SymbolId ResolvedItem   -- maps each top-level item's symbol (const and fn for now) to that item's resolved AST node
   checkedBodies               : SortedSet SymbolId                -- set of functions whose bodies pass B (BodyCheck) has already finished, a `const fn` only once found const-eligible
   constExprs                  : SortedMap NodeId Nat              -- memo table for evaluated length expressions
+  evaluatedConstants          : SortedMap SymbolId MachineValue   -- each constant in typeTables.constValues, converted once into the form constant evaluation computes with
 
 public export
 data CheckFailure
@@ -142,10 +144,15 @@ recordLocalStorage symbolId leafType = do
       let classifiedQualifiers = typedLocalVarQualifiers localVariableQualifiers leafType
       modify $ \currentState => { typeTables.localVarsMeta := insert symbolId classifiedQualifiers currentState.typeTables.localVarsMeta } currentState
 
+||| Records a constant's published value, with its type and in the form that constant
+||| evaluation reads when another constant or a length uses this one.
 export
-recordConstValue : SymbolId -> ConstValue -> StateT TypeCheckerState (Either CheckFailure) ()
-recordConstValue symbolId constValue =
-  modify $ \currentState => { typeTables.constValues := insert symbolId constValue currentState.typeTables.constValues } currentState
+recordConstValue : SymbolId -> (constantType : LeafType) -> ConstValue -> StateT TypeCheckerState (Either CheckFailure) ()
+recordConstValue symbolId constantType constValue =
+  modify $ \currentState =>
+    { typeTables.constValues := insert symbolId constValue currentState.typeTables.constValues
+    , evaluatedConstants := insert symbolId (machineValueOfConstant constantType constValue) currentState.evaluatedConstants
+    } currentState
 
 export
 recordExpressionType : NodeId -> TcType -> StateT TypeCheckerState (Either CheckFailure) ()

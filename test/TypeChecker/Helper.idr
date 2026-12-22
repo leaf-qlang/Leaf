@@ -17,6 +17,7 @@ import Compiler.Frontend.TypeChecker.ArrayValue
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck
 import Compiler.Frontend.TypeChecker.Phases.TypedAstTranslation
+import Compiler.Frontend.TypeChecker.Phases.ConstEval.Values
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.TcType
 import Compiler.Frontend.TypeChecker.Type
@@ -291,7 +292,7 @@ runOnQallocCountInsideLoopInFunctionBody checkCount = checkResolvedFixture check
         ({ ast := MkAstNode sourceFileInfo sourceFileMetadata (MkSourceFileNode sourceFileDocs itemsWithoutQalloc) } resolvedModule)
       let topLevelItems = fromList (concatMap topLevelItemEntries resolvedItems)
       let checkedBodies = fromList (concatMap declaredFunctionSymbols itemsWithoutQalloc)
-      let initialState = MkTypeCheckerState typeTables Nothing emptyInferenceState topLevelItems checkedBodies empty
+      let initialState = MkTypeCheckerState typeTables Nothing emptyInferenceState topLevelItems checkedBodies empty empty
       case concatMap qallocCountsInItem resolvedItems of
         [count] =>
           case runStateT initialState (checkCountInsideLoop count) of

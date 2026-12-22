@@ -13,6 +13,7 @@ import Compiler.Frontend.TypeChecker.Phases.EffectsCheck             -- phase E
 import Compiler.Frontend.TypeChecker.Phases.OwnershipCheck           -- phase C
 import Compiler.Frontend.TypeChecker.Phases.SignatureCheck           -- phase A
 import Compiler.Frontend.TypeChecker.PreludeSignatures
+import Compiler.Frontend.TypeChecker.Phases.ConstEval.Values
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.TypeChecker.Phases.TypedAstTranslation      -- phase T
@@ -94,6 +95,7 @@ seedTypeCheckerState resolvedModule resolvedCodeItems =
     Nothing
     emptyInferenceState
     (fromList (map (\sourceFileItem => (getItemSymbolId sourceFileItem, sourceFileItem)) resolvedCodeItems))
+    empty
     empty
     empty
 

@@ -211,7 +211,6 @@ data TypeError
   | NotAConstantExpression SourceSpan                          -- non-const or indirect call, for loop or quantum operation in a const context, a mutable reference in a constant's value,
                                                                -- or an angle from NaN, an infinity or a literal of 10^309 or more
   | IncorrectArrayLengthType LeafType SourceSpan               -- type of a length, repeat count or qalloc count that is not usize
-  | ArrayLengthTooLarge Integer SourceSpan                     -- count outside 0..usize::MAX; defensive, since a typed usize value and an in-range literal cannot cause it
   | ArithmeticOverflow LeafType SourceSpan                     -- type of the overflowing operation, ex: 255u8 + 1 or 1u8 << 8
   | DivisionByZeroInConstant SourceSpan
   | TurnsDenominatorOutOfRange Integer SourceSpan              -- constant denominator of turns(n, d) outside 1..2^62
@@ -302,8 +301,6 @@ showTypeError typeError =
       at sourceSpan "This expression cannot be evaluated at compile time."
     IncorrectArrayLengthType lengthType sourceSpan =>
       at sourceSpan $ "An array length, repeat count or qubit count must have type 'usize', but has type '" ++ show lengthType ++ "'."
-    ArrayLengthTooLarge lengthValue sourceSpan =>
-      at sourceSpan $ "The length " ++ show lengthValue ++ " does not fit in 'usize'."
     ArithmeticOverflow operationType sourceSpan =>
       at sourceSpan $ "Arithmetic overflow in a constant of type '" ++ show operationType ++ "'."
     DivisionByZeroInConstant sourceSpan =>

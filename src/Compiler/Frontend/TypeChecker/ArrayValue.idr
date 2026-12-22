@@ -127,6 +127,13 @@ arrayValueElementsInOrder : ArrayValue element -> List element
 arrayValueElementsInOrder arrayValue =
   mapMaybe (\elementIndex => arrayValueElementAt elementIndex arrayValue) (indexesBelow arrayValue.arrayLength)
 
+||| The array of the results of a function applied to each element, the fill value
+||| once, however many indexes it stands for.
+export
+Functor ArrayValue where
+  map transformElement (MkArrayValue arrayLength fillElement unsetIndexCount setElements) =
+    MkArrayValue arrayLength (map transformElement fillElement) unsetIndexCount (map transformElement setElements)
+
 ||| The array of the results of an effectful function applied to each element
 ||| the array holds: the fill value once, however many indexes it stands for,
 ||| if some index holds it, then each element set by index, in index order. The

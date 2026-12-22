@@ -1,4 +1,4 @@
-module TypeChecker.ConstRulesTest
+module TypeChecker.ConstEligibilityTest
 
 import TestFramework
 
@@ -10,7 +10,7 @@ import TypeChecker.Helper
 --------------------------------------------------------------------------------
 -- Static const eligibility
 --------------------------------------------------------------------------------
--- Each program runs passes A and B. Pass B runs the eligibility walk over every
+-- Each program runs passes A and B, in which the eligibility walk visits every
 -- constant initializer and every const fn body. Prelude functions other than
 -- Param, builtins and quantum operations cannot be checked by pass B yet, so
 -- their eligibility is not tested here.
@@ -197,8 +197,8 @@ ineligibleChildPositionTests = Test.do
       `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 38))
 
 export
-runConstRulesTests : IO Bool
-runConstRulesTests =
+runConstEligibilityTests : IO Bool
+runConstEligibilityTests =
   runTests $ concat
     [ eligibleFormTests
     , eligibleCallTests

@@ -11,7 +11,7 @@ import Compiler.Frontend.Resolver.Data
 import Compiler.Frontend.Resolver.Helper
 import Compiler.Frontend.Resolver.ResolveScopesAndNames
 import Compiler.Frontend.Resolver.Validate
-import Compiler.Frontend.TypeChecker.ConstRules
+import Compiler.Frontend.TypeChecker.ConstEligibility
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Helper
 import Compiler.Frontend.TypeChecker.Numeric

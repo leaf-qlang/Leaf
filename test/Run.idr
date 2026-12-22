@@ -28,7 +28,7 @@ import ScopeAndNameResolution.PreludeTest
 import ScopeAndNameResolution.ResolveTest
 import ScopeAndNameResolution.ValidationTest
 import TypeChecker.ArrayValueTest
-import TypeChecker.ConstRulesTest
+import TypeChecker.ConstEligibilityTest
 import TypeChecker.EffectLatticeTest
 import TypeChecker.InferenceVariableTest
 import TypeChecker.NumericTest
@@ -64,7 +64,7 @@ suites =
   , ("TypeChecker.TypeTranslationTest", runTypeTranslationTests)
   , ("TypeChecker.Phases.SignatureCheckTest", runSignatureCheckTests)
   , ("TypeChecker.Phases.BodyCheckTest", runBodyCheckTests)
-  , ("TypeChecker.ConstRulesTest", runConstRulesTests)
+  , ("TypeChecker.ConstEligibilityTest", runConstEligibilityTests)
   , ("TypeChecker.ArrayValueTest", runArrayValueTests)
   , ("TypeChecker.Phases.ConstEvalMachineTest", runConstEvalMachineTests)
   , ("TypeChecker.Phases.ConstEvalTest", runConstEvalTests)

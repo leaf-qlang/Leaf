@@ -9,7 +9,7 @@ import Data.SortedSet
 
 import Control.Monad.State
 import Compiler.Frontend.Resolver.Data
-import Compiler.Frontend.TypeChecker.ConstRules
+import Compiler.Frontend.TypeChecker.ConstEligibility
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Helper
 import Compiler.Frontend.TypeChecker.Numeric
@@ -803,17 +803,12 @@ mutual
       Nothing => do
         checkInIsolatedConstContext (checkArrayLengthExpression lengthExpression)
         checkerState <- get
-        case checkConstEligibilityOfExpression checkerState.typeTables checkerState.topLevelItems lengthExpression of
-          Left typeError => liftTypeError typeError
-          Right () => pure ()
         lengthValue <- lift (evaluateConstantExpression checkerState lengthExpression)
         case lengthValue of
-          ConstInteger integerValue =>
-            case checkArrayLength (LeafPrimitiveType TypPrimUsize) integerValue lengthInfo.span of
-              Left typeError => liftTypeError typeError
-              Right arrayLength => do
-                modify $ \currentState => { constExprs := insert lengthInfo.nodeId arrayLength currentState.constExprs } currentState
-                pure arrayLength
+          ConstInteger integerValue => do
+            let arrayLength = integerToNat integerValue
+            modify $ \currentState => { constExprs := insert lengthInfo.nodeId arrayLength currentState.constExprs } currentState
+            pure arrayLength
           _ => unreachable __FILE__ {function = "evalConstExprNat"} {reason = "an expression checked against usize evaluates to an integer"}
 
   ||| A slice type [T] has no length known at compile time, so it can't be a parameter, result or constant type on its own.
@@ -1084,11 +1079,8 @@ checkConstInitializer (MkConstDeclarationNode constDocs constVisibility constNam
       checkExpression (leafTypeToTcType constLeafType) constValue
       writeBackInferenceResults
       checkerStateAfterWriteback <- get
-      case checkConstEligibilityOfExpression checkerStateAfterWriteback.typeTables checkerStateAfterWriteback.topLevelItems constValue of
-        Left typeError => liftTypeError typeError
-        Right () => pure ()
       evaluatedConstValue <- lift (evaluateConstantExpression checkerStateAfterWriteback constValue)
-      recordConstValue constSymbolId evaluatedConstValue
+      recordConstValue constSymbolId constLeafType evaluatedConstValue
     Just TypeNotYetResolved => blocked constSymbolId
     _ => unreachable __FILE__ {function = "checkConstInitializer"} {reason = "pass A records a type for every constant"}
 

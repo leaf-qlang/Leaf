@@ -1,4 +1,4 @@
-module Compiler.Frontend.TypeChecker.ConstRules
+module Compiler.Frontend.TypeChecker.ConstEligibility
 
 import Data.List
 import Data.List1

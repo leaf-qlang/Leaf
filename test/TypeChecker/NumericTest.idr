@@ -11,6 +11,8 @@ import Compiler.Frontend.Lexer.Lexer
 import Compiler.Frontend.Prelude
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Numeric
+import Compiler.Frontend.TypeChecker.Phases.ConstEval.Operations
+import Compiler.Frontend.TypeChecker.Phases.ConstEval.Values
 import Compiler.Frontend.TypeChecker.PreludeSignatures
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.Source
@@ -34,18 +36,19 @@ showingError : Either TypeError a -> Either String a
 showingError (Left typeError) = Left (show typeError)
 showingError (Right resultValue) = Right resultValue
 
-integerResult : Either TypeError ConstValue -> Either String Integer
+integerResult : Either TypeError MachineValue -> Either String Integer
 integerResult (Left typeError) = Left (show typeError)
-integerResult (Right (ConstInteger resultValue)) = Right resultValue
-integerResult (Right _) = Left "Expected integer constant"
+integerResult (Right (MachineInteger _ resultValue)) = Right resultValue
+integerResult (Right _) = Left "Expected integer value"
 
-booleanResult : Either TypeError ConstValue -> Either String Bool
+booleanResult : Either TypeError MachineValue -> Either String Bool
 booleanResult (Left typeError) = Left (show typeError)
-booleanResult (Right (ConstBool resultValue)) = Right resultValue
-booleanResult (Right _) = Left "Expected boolean constant"
+booleanResult (Right (MachineBool resultValue)) = Right resultValue
+booleanResult (Right _) = Left "Expected boolean value"
 
 usizeBinary : BinaryOperator -> Integer -> Integer -> Either String Integer
-usizeBinary binaryOperator leftValue rightValue = integerResult (evalIntegerBinaryOperation binaryOperator TypPrimUsize leftValue TypPrimUsize rightValue numericTestSpan)
+usizeBinary binaryOperator leftValue rightValue =
+  integerResult (applyBinaryOperator numericTestSpan binaryOperator (MachineInteger TypPrimUsize leftValue) (MachineInteger TypPrimUsize rightValue))
 
 usizeOverflowError : Either String Integer
 usizeOverflowError = Left (show (ArithmeticOverflow (LeafPrimitiveType TypPrimUsize) numericTestSpan))
@@ -244,22 +247,6 @@ runNumericTests = runTests $ Test.do
       , BuiltinTensor, BuiltinSeparable, BuiltinStabilized, BuiltinUncompute, BuiltinWeaken ]
       `shouldBe` [BuiltinLen]
 
-  test "a u64 constant is not a valid usize count" $
-    showingError (checkArrayLength (LeafPrimitiveType TypPrimU64) 3 numericTestSpan) `shouldBe`
-      Left (show (IncorrectArrayLengthType (LeafPrimitiveType TypPrimU64) numericTestSpan))
-
-  test "usize maximum is a valid count before object layout" $
-    showingError (checkArrayLength (LeafPrimitiveType TypPrimUsize) 18446744073709551615 numericTestSpan) `shouldBe`
-      Right 18446744073709551615
-
-  test "negative evaluated counts are rejected" $
-    showingError (checkArrayLength (LeafPrimitiveType TypPrimUsize) (-1) numericTestSpan) `shouldBe`
-      Left (show (ArrayLengthTooLarge (-1) numericTestSpan))
-
-  test "evaluated count overflow has a count diagnostic" $
-    showingError (checkArrayLength (LeafPrimitiveType TypPrimUsize) 18446744073709551616 numericTestSpan) `shouldBe`
-      Left (show (ArrayLengthTooLarge 18446744073709551616 numericTestSpan))
-
   test "usize arithmetic keeps all 64 bits" $
     usizeBinary BinaryAdd 4294967296 1 `shouldBe` Right 4294967297
 
@@ -284,36 +271,24 @@ runNumericTests = runTests $ Test.do
     usizeBinary BinaryRemainder 5 0 `shouldBe` Left (show (DivisionByZeroInConstant numericTestSpan))
 
   test "signed division truncates toward zero and remainder retains dividend sign" $
-    (integerResult (evalIntegerBinaryOperation BinaryDivide TypPrimI32 (-7) TypPrimI32 3 numericTestSpan),
-     integerResult (evalIntegerBinaryOperation BinaryRemainder TypPrimI32 (-7) TypPrimI32 3 numericTestSpan)) `shouldBe`
+    (integerResult (applyBinaryOperator numericTestSpan BinaryDivide (MachineInteger TypPrimI32 (-7)) (MachineInteger TypPrimI32 3)),
+     integerResult (applyBinaryOperator numericTestSpan BinaryRemainder (MachineInteger TypPrimI32 (-7)) (MachineInteger TypPrimI32 3))) `shouldBe`
       (Right (-2), Right (-1))
 
   test "signed minimum divided or remaindered by minus one overflows" $
-    (integerResult (evalIntegerBinaryOperation BinaryDivide TypPrimI8 (-128) TypPrimI8 (-1) numericTestSpan),
-     integerResult (evalIntegerBinaryOperation BinaryRemainder TypPrimI8 (-128) TypPrimI8 (-1) numericTestSpan)) `shouldBe`
+    (integerResult (applyBinaryOperator numericTestSpan BinaryDivide (MachineInteger TypPrimI8 (-128)) (MachineInteger TypPrimI8 (-1))),
+     integerResult (applyBinaryOperator numericTestSpan BinaryRemainder (MachineInteger TypPrimI8 (-128)) (MachineInteger TypPrimI8 (-1)))) `shouldBe`
       (Left (show (ArithmeticOverflow (LeafPrimitiveType TypPrimI8) numericTestSpan)),
        Left (show (ArithmeticOverflow (LeafPrimitiveType TypPrimI8) numericTestSpan)))
 
-  test "usize unary negation is invalid even for zero" $
-    integerResult (evalIntegerUnary UnaryNegate TypPrimUsize 0 numericTestSpan) `shouldBe`
-      Left (show (InvalidUnaryOperand "-" (LeafPrimitiveType TypPrimUsize) numericTestSpan))
-
   test "usize complement is restricted to 64 bits" $
-    integerResult (evalIntegerUnary UnaryLogicalNot TypPrimUsize 0 numericTestSpan) `shouldBe`
+    integerResult (applyUnaryOperator numericTestSpan UnaryLogicalNot (MachineInteger TypPrimUsize 0)) `shouldBe`
       Right 18446744073709551615
 
   test "logical not flips a bit" $
-    (integerResult (evalIntegerUnary UnaryLogicalNot TypPrimBit 0 numericTestSpan),
-     integerResult (evalIntegerUnary UnaryLogicalNot TypPrimBit 1 numericTestSpan)) `shouldBe`
+    (integerResult (applyUnaryOperator numericTestSpan UnaryLogicalNot (MachineInteger TypPrimBit 0)),
+     integerResult (applyUnaryOperator numericTestSpan UnaryLogicalNot (MachineInteger TypPrimBit 1))) `shouldBe`
       (Right 1, Right 0)
-
-  test "logical not rejects a bit value outside 0 and 1" $
-    integerResult (evalIntegerUnary UnaryLogicalNot TypPrimBit 2 numericTestSpan) `shouldBe`
-      Left (show (InvalidUnaryOperand "!" (LeafPrimitiveType TypPrimBit) numericTestSpan))
-
-  test "negating a bit is invalid" $
-    integerResult (evalIntegerUnary UnaryNegate TypPrimBit 1 numericTestSpan) `shouldBe`
-      Left (show (InvalidUnaryOperand "-" (LeafPrimitiveType TypPrimBit) numericTestSpan))
 
   test "usize bitwise operators retain the high bit" $
     (usizeBinary BinaryBitAnd 18446744073709551615 9223372036854775808,
@@ -322,7 +297,7 @@ runNumericTests = runTests $ Test.do
       (Right 9223372036854775808, Right 9223372036854775809, Right 9223372036854775807)
 
   test "usize right shift is logical and permits a differently typed shift count" $
-    integerResult (evalIntegerBinaryOperation BinaryShiftRight TypPrimUsize 18446744073709551615 TypPrimI32 1 numericTestSpan) `shouldBe`
+    integerResult (applyBinaryOperator numericTestSpan BinaryShiftRight (MachineInteger TypPrimUsize 18446744073709551615) (MachineInteger TypPrimI32 1)) `shouldBe`
       Right 9223372036854775807
 
   test "left shifts discard high bits instead of overflowing on the result" $
@@ -332,55 +307,51 @@ runNumericTests = runTests $ Test.do
     usizeBinary BinaryShiftLeft 1 64 `shouldBe` usizeOverflowError
 
   test "negative shift counts are rejected" $
-    integerResult (evalIntegerBinaryOperation BinaryShiftRight TypPrimUsize 1 TypPrimI32 (-1) numericTestSpan) `shouldBe` usizeOverflowError
-
-  test "ordinary usize arithmetic does not coerce u64 operands" $
-    integerResult (evalIntegerBinaryOperation BinaryAdd TypPrimUsize 1 TypPrimU64 2 numericTestSpan) `shouldBe`
-      Left (show (InvalidBinaryOperands "+" (LeafPrimitiveType TypPrimUsize) (LeafPrimitiveType TypPrimU64) numericTestSpan))
+    integerResult (applyBinaryOperator numericTestSpan BinaryShiftRight (MachineInteger TypPrimUsize 1) (MachineInteger TypPrimI32 (-1))) `shouldBe` usizeOverflowError
 
   test "usize ordering compares the full unsigned range" $
-    booleanResult (evalIntegerBinaryOperation BinaryGreater TypPrimUsize 18446744073709551615 TypPrimUsize 9223372036854775807 numericTestSpan) `shouldBe`
+    booleanResult (applyBinaryOperator numericTestSpan BinaryGreater (MachineInteger TypPrimUsize 18446744073709551615) (MachineInteger TypPrimUsize 9223372036854775807)) `shouldBe`
       Right True
 
   test "narrowing usize casts truncate high bits" $
-    showingError (castInteger TypPrimUsize TypPrimU8 257 numericTestSpan) `shouldBe` Right 1
+    truncateToIntegerType TypPrimU8 257 `shouldBe` 1
 
   test "widening unsigned casts zero extend" $
-    showingError (castInteger TypPrimU8 TypPrimUsize 255 numericTestSpan) `shouldBe` Right 255
+    truncateToIntegerType TypPrimUsize 255 `shouldBe` 255
 
   test "negative signed casts to usize sign extend before reinterpretation" $
-    showingError (castInteger TypPrimI8 TypPrimUsize (-1) numericTestSpan) `shouldBe` Right 18446744073709551615
+    truncateToIntegerType TypPrimUsize (-1) `shouldBe` 18446744073709551615
 
   test "same-width signed casts reinterpret the high bit" $
-    showingError (castInteger TypPrimUsize TypPrimI64 18446744073709551615 numericTestSpan) `shouldBe` Right (-1)
+    truncateToIntegerType TypPrimI64 18446744073709551615 `shouldBe` (-1)
 
   test "u128 to usize casts truncate to the target width" $
-    showingError (castInteger TypPrimU128 TypPrimUsize 18446744073709551617 numericTestSpan) `shouldBe` Right 1
+    truncateToIntegerType TypPrimUsize 18446744073709551617 `shouldBe` 1
 
   test "float casts truncate toward zero" $
-    showingError (castFloatToInteger TypPrimF64 TypPrimUsize 3.9 numericTestSpan) `shouldBe` Right 3
+    castFloatToInteger TypPrimUsize 3.9 `shouldBe` 3
 
   test "negative floats saturate at usize minimum" $
-    showingError (castFloatToInteger TypPrimF64 TypPrimUsize (-3.9) numericTestSpan) `shouldBe` Right 0
+    castFloatToInteger TypPrimUsize (-3.9) `shouldBe` 0
 
   test "out-of-range floats saturate at usize maximum" $
-    showingError (castFloatToInteger TypPrimF64 TypPrimUsize 18446744073709551616.0 numericTestSpan) `shouldBe`
-      Right 18446744073709551615
+    castFloatToInteger TypPrimUsize 18446744073709551616.0 `shouldBe`
+      18446744073709551615
 
   test "the largest f64 below usize maximum is converted without saturation" $
-    showingError (castFloatToInteger TypPrimF64 TypPrimUsize 18446744073709549568.0 numericTestSpan) `shouldBe`
-      Right 18446744073709549568
+    castFloatToInteger TypPrimUsize 18446744073709549568.0 `shouldBe`
+      18446744073709549568
 
   test "NaN casts to zero" $
-    showingError (castFloatToInteger TypPrimF64 TypPrimUsize (0.0 / 0.0) numericTestSpan) `shouldBe` Right 0
+    castFloatToInteger TypPrimUsize (0.0 / 0.0) `shouldBe` 0
 
   test "floating infinities saturate without host integer conversion" $
-    (showingError (castFloatToInteger TypPrimF64 TypPrimUsize (1.0 / 0.0) numericTestSpan),
-     showingError (castFloatToInteger TypPrimF64 TypPrimUsize (-1.0 / 0.0) numericTestSpan)) `shouldBe`
-      (Right 18446744073709551615, Right 0)
+    (castFloatToInteger TypPrimUsize (1.0 / 0.0),
+     castFloatToInteger TypPrimUsize (-1.0 / 0.0)) `shouldBe`
+      (18446744073709551615, 0)
 
   test "signed float casts truncate negative values toward zero" $
-    showingError (castFloatToInteger TypPrimF64 TypPrimI32 (-3.9) numericTestSpan) `shouldBe` Right (-3)
+    castFloatToInteger TypPrimI32 (-3.9) `shouldBe` (-3)
 
   test "nonzero array layout is bounded in bytes by signed pointer maximum" $
     layoutResult (arrayLayoutSize 1 9223372036854775807) `shouldBe` Right 9223372036854775807
