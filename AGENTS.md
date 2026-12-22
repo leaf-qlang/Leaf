@@ -60,3 +60,9 @@ Preserve the existing library dependencies, the code layout and the code convent
 All code edits you should follow the clean code principles and common clean code practices. In general I prefer slightly longer but more explicit names to short ones. Avoid introducing helper functions for trivial single-line code fragments unless you really believe this will significantly improve code readability and ease of understanding. The names of helper functions should describe explicitly what each function is doing. As I already said, longer but more descriptive names are fine with me.
 
 The Leaf executable runs the compiler on a Leaf program supplied as an input file argument, as far as the copiler pipeline is implemented (currently from lexing up to type checking) and print outs errors is any. This is an useful tool for debugging because if the compiler passes, it prints a representation of the AST of the program using the `ASTDebugPrinter`. The output is mostly self explanatory and ">" means the node on the right is the only child of the node on the left. Then it uses `ASTPrettyPrinter` to reconstruct the program soyrce code starting from its AST representation in two styles: lax, which adds only the parentheses needed for the output to re-parse to the same tree, and strict, which also parenthesizes every unary, binary, cast and range expression. 
+
+## Totality and proofs
+
+- Keep `%default total`. Never use `believe_me` or `postulate`, and never weaken a type or proof obligation to make code compile. Stop and ask instead.
+- Use `assert_smaller` only for a genuine subterm that the totality checker cannot see. Justify any new `assert_total` in a comment.
+- Do not add holes. Use `UnsupportedFeature` for constructs outside the current release, `notImplemented` for unfinished branches, and `unreachable` for broken invariants.
