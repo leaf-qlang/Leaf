@@ -34,12 +34,5 @@ discoverAndCompileExamples = do
   let examplesDirectory = "examples"
   Right directoryEntries <- listDir examplesDirectory
     | Left errorMessage => pure $ Left $ "Failed to list \{examplesDirectory}: " ++ show errorMessage
-  -- Example 8 demonstrates quantum conditionals, which the parser rejects
-  -- explicitly until that language feature is implemented.
-  let codeExampleFiles =
-        filter
-          (\fileName =>
-            isSuffixOf ".rs" fileName &&
-            fileName /= "08_deutsch_jozsa_using_quantum_conditional.rs")
-          directoryEntries
+  let codeExampleFiles = filter (isSuffixOf ".rs") directoryEntries
   compileLeafFiles examplesDirectory (sort codeExampleFiles)

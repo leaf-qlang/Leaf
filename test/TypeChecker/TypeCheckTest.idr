@@ -14,8 +14,8 @@ import TypeChecker.Helper
 -- Whole programs through every phase: the examples in
 -- `examples/`, read at run time, and the in-scope sections of the language
 -- specification, each placed in the smallest context that declares what it
--- uses. Example 08 is excluded: the parser rejects its qmatch. Spec snippets
--- that the parser or post-parse validation rejects are left to those phases.
+-- uses. Spec snippets that the parser or post-parse validation rejects are
+-- left to those phases.
 --------------------------------------------------------------------------------
 
 ||| Spec §5: every primitive type except qstate.
@@ -646,9 +646,9 @@ examples =
   , ("05_deutsch_jozsa_compact_syntax.rs", "example 05, compact Deutsch-Jozsa with indexed qubits, type-checks")
   , ("06_deutsch_jozsa_even_more_compact_syntax.rs", "example 06, Deutsch-Jozsa with borrowed iteration, type-checks")
   , ("07_deutsch_jozsa_emphasizing_phase_kickback.rs", "example 07, Deutsch-Jozsa with an oracle argument, type-checks")
-  , ("09_bernstein_vazirani.rs", "example 09, Bernstein-Vazirani, type-checks")
-  , ("10_simons.rs", "example 10, Simon's algorithm, type-checks")
-  , ("11_grover.rs", "example 11, Grover's search, type-checks")
+  , ("08_bernstein_vazirani.rs", "example 08, Bernstein-Vazirani, type-checks")
+  , ("09_simons.rs", "example 09, Simon's algorithm, type-checks")
+  , ("10_grover.rs", "example 10, Grover's search, type-checks")
   ]
 
 -- The examples are read from `examples/`, relative to where the tests run.
