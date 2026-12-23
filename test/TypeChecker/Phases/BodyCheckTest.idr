@@ -3670,8 +3670,8 @@ storedRangeIndexTests = Test.do
 
   -- Waits for step 11 (rev).
   -- test "a reversed range stored in a local cannot index an array" $
-  --   rejected (signaturesAndBodiesOutcome "fn f(a: [i32; 3]) { let r = rev(0usize..2usize); let s = &a[r]; }")
-  --     `shouldBe` True
+  --   signaturesAndBodiesOutcome "fn f(a: [i32; 3]) { let r = rev(0usize..2usize); let s = &a[r]; }"
+  --     `shouldBe` rejectedWith (TypeMismatch usize (LeafRangeType (ReversedRange RangeExclusive) usize) (spanAt 1 61))
 
   test "empty slices may start at the array's end" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 3]) { let s: &[i32] = &a[3..3]; let t: &[i32] = &a[3..]; }"
@@ -3697,8 +3697,8 @@ invalidIterationOperandTests = Test.do
 
   -- Waits for step 11 (rev).
   -- test "rev requires a range operand" $
-  --   rejected (signaturesAndBodiesOutcome "fn f() { let r = rev(5); }")
-  --     `shouldBe` True
+  --   signaturesAndBodiesOutcome "fn f() { let r = rev(5); }"
+  --     `shouldBe` rejectedWith (NotARange i32 (spanAt 1 22))
 
 -- The fixed 64-bit target still gives usize its own type and inference rules.
 usizeTests : List TestResult
