@@ -191,9 +191,9 @@ A barrier cannot consume qubits, so its qubit arguments must be borrowed. With n
 
 ### Handling Parameterized Gates
 
-The angle arguments of parameterized gates can be of type param, angle32 or angle64, or it can be float literals.
+The angle arguments of parameterized gates can be of type `angle32`, `angle64` or `param` for parametric angles.
 
-(i) an angle is stored exactly, as a rational multiple of π in lowest terms in [-2π, 2π), with a denominator of at most 2^62. angle32 and angle64 set the width of the OpenQASM 3 angle it is written as, e.g. `angle[32](3*pi/7)`; the target rounds it to a step of 2π/2^32 or 2π/2^64. The target computes the angle as a double first, so an angle64 is only as precise as a double, about 10⁻¹⁵ rad. A floating-point value is reduced modulo 4π and rounded to the nearest multiple of 2π/2^32 for angle32, or of 4π/2^64 for angle64.
+(i) an angle is stored exactly, as a rational multiple of 2π in the [-2π, 2π) range, with a denominator of at most 2^62. The angle type `angle32` or `angle64` set the width of the OpenQASM 3 angle it is written as, e.g. `angle[32](3*pi/7)`; 
 
 
 ```leaf
@@ -201,7 +201,7 @@ let angle: angle64 = 1.07;
 let q: qbit = U1(angle, q);
 ```
 
-(ii) a float literal is read as an angle, just as in `let a: angle32 = 1.12;`. A value of type f32 or f64 is never converted to an angle implicitly; convert it explicitly with `as`:
+(ii) a float literal can be read as an angle, just as in `let a: angle32 = 1.12;`. A floating-point value is reduced modulo 4π and rounded to the nearest multiple of 2π/2^32 for angle32, or of 4π/2^64 for angle64. A value of type `f32` or `f64` is never converted to an angle implicitly; instead you should convert it explicitly with `as`:
 
 ```leaf
 let q: qbit = U1(0.25, q);
@@ -210,7 +210,7 @@ let x: f64 = 0.25;
 let q: qbit = U1(x as angle64, q);
 ```
 
-(iii) use turns(n, d) to write the fraction n/d of 2π; n and d are integers, d > 0. The expected type selects angle32 or angle64, angle32 by default. The angle is kept as an exact fraction of pi. A constant d above 2^62 is a compile error.
+(iii) use turns(n, d) to write the fraction n/d of 2π; n and d are integers, d > 0. The expected type selects `angle32` or `angle64`, `angle32` by default.  A constant d above 2^62 is a compile error. The angle is kept by the compiler internally as 2π times n/d in the [-2π, 2π).
 
 ```leaf
 turns(1, 4) = π/2;
@@ -221,7 +221,7 @@ turns(-1, 4) = -π/2;
 let q: qbit = U1(turns(1, 7), q);
 ```
 
-(iv) use symbolic compile-time parameters that get compiled to OpenQASM "input" parameters.
+(iv) use symbolic compile-time parametric angles that get compiled to OpenQASM 3 "input" parameters.
 
 ```leaf
 let theta: param = Param("theta");
