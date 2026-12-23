@@ -221,7 +221,7 @@ turns(-1, 4) = -π/2;
 let q: qbit = U1(turns(1, 7), q);
 ```
 
-(iv) use symbolic compile-time parametric angles that get compiled to OpenQASM 3 "input" parameters.
+(iv) use symbolic compile-time parametric angles that get compiled to OpenQASM 3 `input` parameters.
 
 ```leaf
 let theta: param = Param("theta");
