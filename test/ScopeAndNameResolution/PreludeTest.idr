@@ -34,7 +34,7 @@ runPreludeFunctionsResolutionTests = runTests $ Test.do
       let reversedModule : ResolvedModule =
             { scopeTables.scopes := insert preludeScopeId reversedScope resolvedModule.scopeTables.scopes } resolvedModule
       pure (preludeLayoutProblems resolvedModule, preludeLayoutProblems reversedModule))
-      `shouldBe` Right ([], ["the prelude declaration order differs from preludeFunctionNames"])
+      `shouldBe` Right ([], ["the prelude declaration order differs from everyPreludeFunction"])
 
   test "every specified prelude name resolves to its registered symbol" $
     checkSource """
@@ -48,7 +48,7 @@ runPreludeFunctionsResolutionTests = runTests $ Test.do
           SWAP; RXX; RYY; RZZ; RZX; CCX; CSWAP; GPHASE; P; CP;
       }
       """ valueReferenceOrigins
-      `shouldBe` Right (map (\functionName => (functionName, "prelude")) preludeFunctionNames)
+      `shouldBe` Right (map (\preludeFunction => (preludeFunctionName preludeFunction, "prelude")) everyPreludeFunction)
 
   test "a prelude use cannot pass the origin check by targeting another prelude function" $
     (checkSource "fn f() { sin; }" $ \resolvedModule => do

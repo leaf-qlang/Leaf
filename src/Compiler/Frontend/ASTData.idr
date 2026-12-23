@@ -3,6 +3,7 @@ module Compiler.Frontend.ASTData
 import Data.SortedMap
 import Data.SnocList
 
+import Compiler.Frontend.Prelude
 import Compiler.Frontend.Source
 
 %default total
@@ -147,9 +148,10 @@ data SymbolKind
 
 public export
 data SymbolOrigin
-  = SourceSymbol AstInfo         -- A user-written declaration; AstInfo identifies its declaration node and source span.
-  | PreludeSymbol                -- A symbol with no ExprBuiltin declaration in the source AST, like a prelude functions.
-  | GeneratedSymbol AstInfo      -- A compiler-generated symbol; AstInfo identifies the generated declaration node and its span.
+  = SourceSymbol AstInfo           -- A user-written declaration; AstInfo identifies its declaration node and source span.
+  | PreludeModuleSymbol            -- The <prelude> module, which declares the prelude functions and has no declaration in the source AST.
+  | PreludeSymbol PreludeFunction  -- A prelude function, which has no declaration in the source AST.
+  | GeneratedSymbol AstInfo        -- A compiler-generated symbol; AstInfo identifies the generated declaration node and its span.
 
 public export
 data SymbolVisibility

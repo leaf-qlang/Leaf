@@ -17,7 +17,7 @@ import Data.SortedMap
 %default total
 
 isPrelude : SymbolOrigin -> Bool
-isPrelude PreludeSymbol = True
+isPrelude (PreludeSymbol _) = True
 isPrelude _ = False
 
 isPublic : SymbolVisibility -> Bool
@@ -29,8 +29,8 @@ isModuleScope ModuleScope = True
 isModuleScope _ = False
 
 isPreludeModule : ResolvedSymbolInfo -> Bool
-isPreludeModule symbolInfo = case symbolInfo.symbolKind of
-  SymbolModule => isPrelude symbolInfo.origin
+isPreludeModule symbolInfo = case (symbolInfo.symbolKind, symbolInfo.origin) of
+  (SymbolModule, PreludeModuleSymbol) => True
   _ => False
 
 -- Check ownership, lexical ancestry and declaration order independently of
@@ -72,12 +72,12 @@ preludeLayoutProblems resolvedModule = either (\problem => [problem]) id $ do
       "the source module's member scope is not the root scope" ++
     problemUnless (elem preludeModuleSymbol.symbolId (rootScope.declaredSymbolsInOrder <>> []))
       "the root scope's declaration order omits the prelude module" ++
-    problemUnless (sort (map (.writtenName) preludeBindings) == sort preludeFunctionNames)
+    problemUnless (sort (map (.writtenName) preludeBindings) == sort (map preludeFunctionName everyPreludeFunction))
       "the prelude bindings do not contain exactly the specified names" ++
     problemUnless (sort (preludeScope.declaredSymbolsInOrder <>> []) == sort (map (.target) preludeBindings))
       "the prelude declaration order does not contain exactly its bound symbols" ++
-    problemUnless (declaredNames == Just preludeFunctionNames)
-      "the prelude declaration order differs from preludeFunctionNames" ++
+    problemUnless (declaredNames == Just (map preludeFunctionName everyPreludeFunction))
+      "the prelude declaration order differs from everyPreludeFunction" ++
     concatMap (bindingProblems scopeTables preludeScopeId preludeModuleSymbol.symbolId) preludeBindings
   where
     bindingProblems : ScopeTables -> ScopeId -> SymbolId -> ScopeBinding -> List String
@@ -92,7 +92,8 @@ preludeLayoutProblems resolvedModule = either (\problem => [problem]) id $ do
              problemUnless (isPublic preludeBinding.bindingVisibility) "\{name}: prelude binding is not public" ++
              problemUnless (case functionSymbol.symbolKind of SymbolFunction => True; _ => False)
                "\{name}: prelude target is not a function" ++
-             problemUnless (isPrelude functionSymbol.origin) "\{name}: target is not a prelude symbol" ++
+             problemUnless (case functionSymbol.origin of PreludeSymbol preludeFunction => preludeFunctionName preludeFunction == name; _ => False)
+               "\{name}: target is not the prelude function of that name" ++
              problemUnless (isPublic functionSymbol.visibility) "\{name}: prelude symbol is not public" ++
              problemUnless (functionSymbol.symbolId == preludeBinding.target) "\{name}: target symbol ID disagrees with its key" ++
              problemUnless (functionSymbol.declaredName == name) "\{name}: target declares a different name" ++

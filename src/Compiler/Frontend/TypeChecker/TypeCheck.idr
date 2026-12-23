@@ -85,9 +85,9 @@ seedPresetSymbolTypes typeTables = { symbols := map seedPresetSymbolType typeTab
     seedPresetSymbolType : TypedSymbolInfo -> TypedSymbolInfo
     seedPresetSymbolType symbolInfo =
       case (symbolInfo.symbolKind, symbolInfo.origin) of
-        (SymbolModule, _)               => { symbolType := NoValueType } symbolInfo
-        (SymbolFunction, PreludeSymbol) => { symbolType := preludeValueType symbolInfo.declaredName } symbolInfo
-        _                               => symbolInfo
+        (SymbolModule, _)                               => { symbolType := NoValueType } symbolInfo
+        (SymbolFunction, PreludeSymbol preludeFunction) => { symbolType := preludeValueType preludeFunction } symbolInfo
+        _                                               => symbolInfo
 
 seedTypeCheckerState : ResolvedModule -> List ResolvedItem -> TypeCheckerState
 seedTypeCheckerState resolvedModule resolvedCodeItems =

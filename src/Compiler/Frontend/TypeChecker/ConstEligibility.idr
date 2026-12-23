@@ -8,6 +8,7 @@ import Data.SortedMap
 import Compiler.Helper
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.ASTPhases
+import Compiler.Frontend.Prelude
 import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.Syntax.Common
 import Compiler.Frontend.Syntax.Literal
@@ -40,12 +41,12 @@ import Compiler.Frontend.TypeChecker.TypeError
 --------------------------------------------------------------------------------
 
 ||| The compile-time operation of a checked call to a prelude function, selected
-||| by its name and the numeric class of each argument, in order, or Nothing when
+||| by the function and the numeric class of each argument, in order, or Nothing when
 ||| the call is not const.
-constOperationOfCheckedPreludeCall : TypeTables -> (preludeName : String) -> List ResolvedExpr -> Maybe ConstOperation
-constOperationOfCheckedPreludeCall typeTables preludeName callArguments = do
+constOperationOfCheckedPreludeCall : TypeTables -> PreludeFunction -> List ResolvedExpr -> Maybe ConstOperation
+constOperationOfCheckedPreludeCall typeTables preludeFunction callArguments = do
   argumentClasses <- traverse argumentNumericClass callArguments
-  constOperationOfPreludeFunCall preludeName argumentClasses
+  constOperationOfPreludeFunCall preludeFunction argumentClasses
   where
     argumentNumericClass : ResolvedExpr -> Maybe NumericClass
     argumentNumericClass argument = do
@@ -73,7 +74,7 @@ classifyConstCall typeTables topLevelItems callInfo callArguments =
         Nothing => unreachable __FILE__ {function = "classifyConstCall"} {reason = "every called symbol has symbol information"}
         Just symbolInfo =>
           case symbolInfo.origin of
-            PreludeSymbol => ConstOperationCall <$> constOperationOfCheckedPreludeCall typeTables symbolInfo.declaredName callArguments
+            PreludeSymbol preludeFunction => ConstOperationCall <$> constOperationOfCheckedPreludeCall typeTables preludeFunction callArguments
             _ =>
               case lookup functionSymbolId topLevelItems of
                 Just (MkAstNode _ _ (ItemFunction declaration)) =>

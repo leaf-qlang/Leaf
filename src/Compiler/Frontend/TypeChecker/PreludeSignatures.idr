@@ -1,10 +1,10 @@
 module Compiler.Frontend.TypeChecker.PreludeSignatures
 
-import Compiler.Helper
 import Data.List
 import Data.List1
 import Derive.Prelude
 
+import Compiler.Frontend.Prelude
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.Syntax.Common
@@ -74,99 +74,93 @@ everyNumericClass =
 
 public export
 data PreludeSignature
-  = GateSignature Nat Nat                        -- angle arguments, then qbit arguments
-  | MathSignature (List NumericClass) LeafType   -- abs: signed integers/floats; min/max: all numeric; the rest: f32 and f64
-  | TurnsSignature (List NumericClass)           -- turns(1, 7): integers n and d; angle32 or angle64 from context, angle32 by default
-  | ParamSignature                               -- Param("theta") : param, a direct call with one string literal
+  = GateSignature Nat Nat FunctionEffect             -- angle arguments, qbit arguments, then the lowest effect a function may have and still call the gate
+  | MathSignature Nat (List NumericClass) LeafType   -- arguments, all of one class; abs: signed integers/floats; min/max: all numeric; the rest: f32 and f64
+  | TurnsSignature (List NumericClass)               -- turns(1, 7): integers n and d; angle32 or angle64 from context, angle32 by default
+  | ParamSignature                                   -- Param("theta") : param, a direct call with one string literal
 
+||| The signature of a prelude function, or Nothing for `phase`, which is excluded.
 export
-preludeSignature : String -> Maybe PreludeSignature
-preludeSignature preludeName =
-  case preludeName of
+preludeSignature : PreludeFunction -> Maybe PreludeSignature
+preludeSignature preludeFunction =
+  case preludeFunction of
     -- 0 angle arguments, 1 qbit argument
-    "I"    => Just (GateSignature 0 1)
-    "X"    => Just (GateSignature 0 1)
-    "Y"    => Just (GateSignature 0 1)
-    "Z"    => Just (GateSignature 0 1)
-    "H"    => Just (GateSignature 0 1)
-    "S"    => Just (GateSignature 0 1)
-    "SDG"  => Just (GateSignature 0 1)
-    "T"    => Just (GateSignature 0 1)
-    "TDG"  => Just (GateSignature 0 1)
-    "SX"   => Just (GateSignature 0 1)
-    "SXDG" => Just (GateSignature 0 1)
+    PreludeGateI    => Just (GateSignature 0 1 EffectUncompsafe)
+    PreludeGateX    => Just (GateSignature 0 1 EffectUncompsafe)
+    PreludeGateY    => Just (GateSignature 0 1 EffectUnitary)
+    PreludeGateZ    => Just (GateSignature 0 1 EffectUnitary)
+    PreludeGateH    => Just (GateSignature 0 1 EffectUnitary)
+    PreludeGateS    => Just (GateSignature 0 1 EffectUnitary)
+    PreludeGateSDG  => Just (GateSignature 0 1 EffectUnitary)
+    PreludeGateT    => Just (GateSignature 0 1 EffectUnitary)
+    PreludeGateTDG  => Just (GateSignature 0 1 EffectUnitary)
+    PreludeGateSX   => Just (GateSignature 0 1 EffectUnitary)
+    PreludeGateSXDG => Just (GateSignature 0 1 EffectUnitary)
     -- 1 angle argument, 1 qbit argument
-    "RX"   => Just (GateSignature 1 1)
-    "RY"   => Just (GateSignature 1 1)
-    "RZ"   => Just (GateSignature 1 1)
-    "U1"   => Just (GateSignature 1 1)
-    "P"    => Just (GateSignature 1 1)
+    PreludeGateRX => Just (GateSignature 1 1 EffectUnitary)
+    PreludeGateRY => Just (GateSignature 1 1 EffectUnitary)
+    PreludeGateRZ => Just (GateSignature 1 1 EffectUnitary)
+    PreludeGateU1 => Just (GateSignature 1 1 EffectUnitary)
+    PreludeGateP  => Just (GateSignature 1 1 EffectUnitary)
     -- 2 and 3 angle arguments, 1 qbit argument
-    "U2"   => Just (GateSignature 2 1)
-    "U3"   => Just (GateSignature 3 1)
-    "U"    => Just (GateSignature 3 1)
+    PreludeGateU2 => Just (GateSignature 2 1 EffectUnitary)
+    PreludeGateU3 => Just (GateSignature 3 1 EffectUnitary)
+    PreludeGateU  => Just (GateSignature 3 1 EffectUnitary)
     -- 0 angle arguments, 2 qbit arguments
-    "CNOT"  => Just (GateSignature 0 2)
-    "CX"    => Just (GateSignature 0 2)
-    "CY"    => Just (GateSignature 0 2)
-    "CZ"    => Just (GateSignature 0 2)
-    "CH"    => Just (GateSignature 0 2)
-    "CS"    => Just (GateSignature 0 2)
-    "CSDG"  => Just (GateSignature 0 2)
-    "CT"    => Just (GateSignature 0 2)
-    "CTDG"  => Just (GateSignature 0 2)
-    "CSX"   => Just (GateSignature 0 2)
-    "CSXDG" => Just (GateSignature 0 2)
-    "SWAP"  => Just (GateSignature 0 2)
+    PreludeGateCNOT  => Just (GateSignature 0 2 EffectUncompsafe)
+    PreludeGateCX    => Just (GateSignature 0 2 EffectUncompsafe)
+    PreludeGateCY    => Just (GateSignature 0 2 EffectUnitary)
+    PreludeGateCZ    => Just (GateSignature 0 2 EffectUnitary)
+    PreludeGateCH    => Just (GateSignature 0 2 EffectUnitary)
+    PreludeGateCS    => Just (GateSignature 0 2 EffectUnitary)
+    PreludeGateCSDG  => Just (GateSignature 0 2 EffectUnitary)
+    PreludeGateCT    => Just (GateSignature 0 2 EffectUnitary)
+    PreludeGateCTDG  => Just (GateSignature 0 2 EffectUnitary)
+    PreludeGateCSX   => Just (GateSignature 0 2 EffectUnitary)
+    PreludeGateCSXDG => Just (GateSignature 0 2 EffectUnitary)
+    PreludeGateSWAP  => Just (GateSignature 0 2 EffectUncompsafe)
     -- 1 angle argument, 2 qbit arguments
-    "CRX" => Just (GateSignature 1 2)
-    "CRY" => Just (GateSignature 1 2)
-    "CRZ" => Just (GateSignature 1 2)
-    "CU1" => Just (GateSignature 1 2)
-    "CP"  => Just (GateSignature 1 2)
-    "RXX" => Just (GateSignature 1 2)
-    "RYY" => Just (GateSignature 1 2)
-    "RZZ" => Just (GateSignature 1 2)
-    "RZX" => Just (GateSignature 1 2)
+    PreludeGateCRX => Just (GateSignature 1 2 EffectUnitary)
+    PreludeGateCRY => Just (GateSignature 1 2 EffectUnitary)
+    PreludeGateCRZ => Just (GateSignature 1 2 EffectUnitary)
+    PreludeGateCU1 => Just (GateSignature 1 2 EffectUnitary)
+    PreludeGateCP  => Just (GateSignature 1 2 EffectUnitary)
+    PreludeGateRXX => Just (GateSignature 1 2 EffectUnitary)
+    PreludeGateRYY => Just (GateSignature 1 2 EffectUnitary)
+    PreludeGateRZZ => Just (GateSignature 1 2 EffectUnitary)
+    PreludeGateRZX => Just (GateSignature 1 2 EffectUnitary)
     -- 2 and 3 angle arguments, 2 qbit arguments
-    "CU2" => Just (GateSignature 2 2)
-    "CU3" => Just (GateSignature 3 2)
+    PreludeGateCU2 => Just (GateSignature 2 2 EffectUnitary)
+    PreludeGateCU3 => Just (GateSignature 3 2 EffectUnitary)
     -- 4 angle arguments, 2 qbit arguments
-    "CU"  => Just (GateSignature 4 2)
+    PreludeGateCU => Just (GateSignature 4 2 EffectUnitary)
     -- 0 angle arguments, 3 qbit arguments
-    "CCX"   => Just (GateSignature 0 3)
-    "CSWAP" => Just (GateSignature 0 3)
+    PreludeGateCCX   => Just (GateSignature 0 3 EffectUncompsafe)
+    PreludeGateCSWAP => Just (GateSignature 0 3 EffectUncompsafe)
     -- 1 angle argument, 0 qbit arguments
-    "GPHASE" => Just (GateSignature 1 0)
+    PreludeGateGPHASE => Just (GateSignature 1 0 EffectUnitary)
     -- math: abs accepts signed integers and floats; min/max accept every
     -- numeric primitive; every other math function accepts f32 and f64
-    "abs" => Just (MathSignature signedNumericClasses (LeafPrimitiveType TypPrimF64))
-    "min" => Just (MathSignature everyNumericClass (LeafPrimitiveType TypPrimF64))
-    "max" => Just (MathSignature everyNumericClass (LeafPrimitiveType TypPrimF64))
-    "acos"  => Just (MathSignature floatNumericClasses (LeafPrimitiveType TypPrimF64))
-    "asin"  => Just (MathSignature floatNumericClasses (LeafPrimitiveType TypPrimF64))
-    "atan"  => Just (MathSignature floatNumericClasses (LeafPrimitiveType TypPrimF64))
-    "ceil"  => Just (MathSignature floatNumericClasses (LeafPrimitiveType TypPrimF64))
-    "cos"   => Just (MathSignature floatNumericClasses (LeafPrimitiveType TypPrimF64))
-    "exp"   => Just (MathSignature floatNumericClasses (LeafPrimitiveType TypPrimF64))
-    "floor" => Just (MathSignature floatNumericClasses (LeafPrimitiveType TypPrimF64))
-    "ln"    => Just (MathSignature floatNumericClasses (LeafPrimitiveType TypPrimF64))
-    "log2"  => Just (MathSignature floatNumericClasses (LeafPrimitiveType TypPrimF64))
-    "log10" => Just (MathSignature floatNumericClasses (LeafPrimitiveType TypPrimF64))
-    "round" => Just (MathSignature floatNumericClasses (LeafPrimitiveType TypPrimF64))
-    "sin"   => Just (MathSignature floatNumericClasses (LeafPrimitiveType TypPrimF64))
-    "sqrt"  => Just (MathSignature floatNumericClasses (LeafPrimitiveType TypPrimF64))
-    "tan"   => Just (MathSignature floatNumericClasses (LeafPrimitiveType TypPrimF64))
-    "turns" => Just (TurnsSignature integerNumericClasses)
-    "Param" => Just ParamSignature
-    _ => Nothing
-
-export
-lowestGateEffect : String -> FunctionEffect
-lowestGateEffect gateName =
-  if gateName `elem` the (List String) ["I", "X", "CX", "CNOT", "CCX", "SWAP", "CSWAP"]
-    then EffectUncompsafe
-    else EffectUnitary
+    PreludeAbs   => Just (MathSignature 1 signedNumericClasses (LeafPrimitiveType TypPrimF64))
+    PreludeMin   => Just (MathSignature 2 everyNumericClass (LeafPrimitiveType TypPrimF64))
+    PreludeMax   => Just (MathSignature 2 everyNumericClass (LeafPrimitiveType TypPrimF64))
+    PreludeAcos  => Just (MathSignature 1 floatNumericClasses (LeafPrimitiveType TypPrimF64))
+    PreludeAsin  => Just (MathSignature 1 floatNumericClasses (LeafPrimitiveType TypPrimF64))
+    PreludeAtan  => Just (MathSignature 1 floatNumericClasses (LeafPrimitiveType TypPrimF64))
+    PreludeCeil  => Just (MathSignature 1 floatNumericClasses (LeafPrimitiveType TypPrimF64))
+    PreludeCos   => Just (MathSignature 1 floatNumericClasses (LeafPrimitiveType TypPrimF64))
+    PreludeExp   => Just (MathSignature 1 floatNumericClasses (LeafPrimitiveType TypPrimF64))
+    PreludeFloor => Just (MathSignature 1 floatNumericClasses (LeafPrimitiveType TypPrimF64))
+    PreludeLn    => Just (MathSignature 1 floatNumericClasses (LeafPrimitiveType TypPrimF64))
+    PreludeLog2  => Just (MathSignature 1 floatNumericClasses (LeafPrimitiveType TypPrimF64))
+    PreludeLog10 => Just (MathSignature 1 floatNumericClasses (LeafPrimitiveType TypPrimF64))
+    PreludeRound => Just (MathSignature 1 floatNumericClasses (LeafPrimitiveType TypPrimF64))
+    PreludeSin   => Just (MathSignature 1 floatNumericClasses (LeafPrimitiveType TypPrimF64))
+    PreludeSqrt  => Just (MathSignature 1 floatNumericClasses (LeafPrimitiveType TypPrimF64))
+    PreludeTan   => Just (MathSignature 1 floatNumericClasses (LeafPrimitiveType TypPrimF64))
+    PreludeTurns => Just (TurnsSignature integerNumericClasses)
+    PreludeParam => Just ParamSignature
+    PreludePhase => Nothing
 
 --------------------------------------------------------------------------------
 -- Compile-time operations of prelude functions and builtins
@@ -201,22 +195,22 @@ data ConstOperation
 ||| denominator of any two integer classes. The gates and Param have no numeric overloads
 ||| and are never const.
 export
-constOperationOfPreludeFunCall : (preludeName : String) -> (argumentClasses : List NumericClass) -> Maybe ConstOperation
-constOperationOfPreludeFunCall preludeName argumentClasses =
-  case (preludeName, argumentClasses) of
-    ("abs", [argumentClass]) =>
+constOperationOfPreludeFunCall : PreludeFunction -> (argumentClasses : List NumericClass) -> Maybe ConstOperation
+constOperationOfPreludeFunCall preludeFunction argumentClasses =
+  case (preludeFunction, argumentClasses) of
+    (PreludeAbs, [argumentClass]) =>
       if argumentClass `elem` signedNumericClasses then Just ConstOperationAbs else Nothing
-    ("min", [leftClass, rightClass]) =>
+    (PreludeMin, [leftClass, rightClass]) =>
       if leftClass == rightClass then Just ConstOperationMin else Nothing
-    ("max", [leftClass, rightClass]) =>
+    (PreludeMax, [leftClass, rightClass]) =>
       if leftClass == rightClass then Just ConstOperationMax else Nothing
-    ("floor", [argumentClass]) =>
+    (PreludeFloor, [argumentClass]) =>
       if argumentClass `elem` floatNumericClasses then Just ConstOperationFloor else Nothing
-    ("ceil", [argumentClass]) =>
+    (PreludeCeil, [argumentClass]) =>
       if argumentClass `elem` floatNumericClasses then Just ConstOperationCeil else Nothing
-    ("round", [argumentClass]) =>
+    (PreludeRound, [argumentClass]) =>
       if argumentClass `elem` floatNumericClasses then Just ConstOperationRound else Nothing
-    ("turns", [numeratorClass, denominatorClass]) =>
+    (PreludeTurns, [numeratorClass, denominatorClass]) =>
       if (numeratorClass `elem` integerNumericClasses) && (denominatorClass `elem` integerNumericClasses)
         then Just ConstOperationTurns
         else Nothing
@@ -232,13 +226,8 @@ constOperationOfBuiltinCall builtin builtinForm =
     _ => Nothing
 
 --------------------------------------------------------------------------------
--- The value type a prelude name has when used as a value
+-- The value type a prelude function has when used as a value
 --------------------------------------------------------------------------------
-
-mathArity : String -> Nat
-mathArity "min" = 2
-mathArity "max" = 2
-mathArity _     = 1
 
 -- A Leaf gate hands back the qbits it takes, in order: none gives unit (GPHASE takes
 -- none), one gives the qbit itself, and several give a tuple of them.
@@ -249,28 +238,26 @@ returnTypeOfHandedBackQbits (firstQbitParameterType :: remainingQbitParameterTyp
   LeafTupleType (firstQbitParameterType ::: remainingQbitParameterTypes)
 
 -- builds the function type of a prelude gate
-gateFunctionType : (gateName : String) -> (angleArgumentCount : Nat) -> (qbitArgumentCount : Nat) -> LeafType
-gateFunctionType gateName angleArgumentCount qbitArgumentCount =
+gateFunctionType : (angleArgumentCount : Nat) -> (qbitArgumentCount : Nat) -> (lowestCallerEffect : FunctionEffect) -> LeafType
+gateFunctionType angleArgumentCount qbitArgumentCount lowestCallerEffect =
   let angleParameterTypes = replicate angleArgumentCount (LeafPrimitiveType TypPrimAngle64)
       qbitParameterTypes  = replicate qbitArgumentCount (LeafQuantumQualifiedType QuantumUsageLinear (LeafPrimitiveType TypPrimQbit))
-  in LeafFunctionType (lowestGateEffect gateName) [SupportAdjoint, SupportCtrl]
+  in LeafFunctionType lowestCallerEffect [SupportAdjoint, SupportCtrl]
        (angleParameterTypes ++ qbitParameterTypes)
        (returnTypeOfHandedBackQbits qbitParameterTypes)
 
 public export
-preludeValueType : String -> InferredType
-preludeValueType "Param" = NoValueType
-preludeValueType "phase" = NoValueType
-preludeValueType preludeName =
-  case preludeSignature preludeName of
-    Just (GateSignature angleArgumentCount qbitArgumentCount) =>
-      ResolvedType (gateFunctionType preludeName angleArgumentCount qbitArgumentCount)
-    Just (MathSignature _ resultType) =>
-      ResolvedType (LeafFunctionType EffectClassical [] (replicate (mathArity preludeName) resultType) resultType)
+preludeValueType : PreludeFunction -> InferredType
+preludeValueType preludeFunction =
+  case preludeSignature preludeFunction of
+    Just (GateSignature angleArgumentCount qbitArgumentCount lowestCallerEffect) =>
+      ResolvedType (gateFunctionType angleArgumentCount qbitArgumentCount lowestCallerEffect)
+    Just (MathSignature argumentCount _ resultType) =>
+      ResolvedType (LeafFunctionType EffectClassical [] (replicate argumentCount resultType) resultType)
     -- The default types; a call takes the angle width from its expected type.
     Just (TurnsSignature _) =>
       ResolvedType (LeafFunctionType EffectClassical [] [LeafPrimitiveType TypPrimI64, LeafPrimitiveType TypPrimI64] (LeafPrimitiveType TypPrimAngle32))
-    Just ParamSignature =>
-      unreachable __FILE__ {function = "preludeValueType"} {reason = "Param is handled above, as it has no value type"}
-    Nothing =>
-      unreachable __FILE__ {function = "preludeValueType"} {reason = "\{preludeName} is not a prelude symbol"}
+    -- Param is valid only as a direct callee.
+    Just ParamSignature => NoValueType
+    -- phase is excluded.
+    Nothing => NoValueType

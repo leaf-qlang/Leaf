@@ -869,7 +869,7 @@ registerPrelude = do
         scopeTables.currentScopeId
         scopeTables.currentModuleSymbolId
         PublicVisibility
-        PreludeSymbol
+        PreludeModuleSymbol
   let preludeScopeInfo = MkScopeInfo
         preludeScopeId
         ModuleScope
@@ -892,23 +892,23 @@ registerPrelude = do
         updateExisting attachPreludeAsParent currentTables.currentScopeId currentTables.scopes,
       memberScopes := insert preludeModuleId preludeScopeId currentTables.memberScopes
     } currentTables
-  traverse_ (declarePreludeFunction preludeScopeId preludeModuleId) preludeFunctionNames
+  traverse_ (declarePreludeFunction preludeScopeId preludeModuleId) everyPreludeFunction
   where
-    declarePreludeFunction : ScopeId -> SymbolId -> String -> StateT ScopeTables (Either ResolutionError) ()
-    declarePreludeFunction preludeScopeId preludeModuleId preludeFunctionName = do
+    declarePreludeFunction : ScopeId -> SymbolId -> PreludeFunction -> StateT ScopeTables (Either ResolutionError) ()
+    declarePreludeFunction preludeScopeId preludeModuleId preludeFunction = do
       scopeTables <- get
       let symbolId = scopeTables.nextSymbolId
       let symbolInfo = MkSymbolInfo
             symbolId
             SymbolFunction
             ()
-            preludeFunctionName
+            (preludeFunctionName preludeFunction)
             preludeScopeId
             preludeModuleId
             PublicVisibility
-            PreludeSymbol
+            (PreludeSymbol preludeFunction)
       let scopeBinding = MkScopeBinding
-            preludeFunctionName
+            (preludeFunctionName preludeFunction)
             Nothing
             symbolId
             PreludeBinding
@@ -916,7 +916,7 @@ registerPrelude = do
       let bindInPreludeScope : ScopeInfo -> ScopeInfo
           bindInPreludeScope scopeInfo =
             {
-              valueBindings := insert preludeFunctionName scopeBinding scopeInfo.valueBindings,
+              valueBindings := insert (preludeFunctionName preludeFunction) scopeBinding scopeInfo.valueBindings,
               declaredSymbolsInOrder := scopeInfo.declaredSymbolsInOrder :< symbolId
             } scopeInfo
       modify $ \currentTables =>

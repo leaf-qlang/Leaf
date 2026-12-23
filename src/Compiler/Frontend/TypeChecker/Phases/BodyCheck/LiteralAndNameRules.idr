@@ -10,6 +10,7 @@ import Compiler.Frontend.TypeChecker.Numeric
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.ASTData
+import Compiler.Frontend.Prelude
 import Compiler.Frontend.Source
 import Compiler.Frontend.TypeChecker.TcType
 import Compiler.Frontend.Syntax.Literal
@@ -94,10 +95,7 @@ inferNameType nameSpan symbolId = do
             TypeNotYetResolved => blocked symbolId
             NoValueType =>
               case symbolInfo.origin of
-                PreludeSymbol =>
-                  if symbolInfo.declaredName == "phase"
-                    then liftTypeError (UnsupportedFeature "phase" nameSpan)
-                    else if symbolInfo.declaredName == "Param"
-                      then liftTypeError (InvalidBuiltinContext "Param" nameSpan)
-                      else notImplemented __FILE__ {function = "inferNameType"} {feature = "prelude symbol without a value type: " ++ symbolInfo.declaredName}
+                PreludeSymbol PreludePhase => liftTypeError (UnsupportedFeature "phase" nameSpan)
+                PreludeSymbol PreludeParam => liftTypeError (InvalidBuiltinContext "Param" nameSpan)
+                PreludeSymbol _ => unreachable __FILE__ {function = "inferNameType"} {reason = "every prelude function other than phase and Param has a value type, but " ++ symbolInfo.declaredName ++ " has none"}
                 _ => notImplemented __FILE__ {function = "inferNameType"} {feature = "modules used as values"}

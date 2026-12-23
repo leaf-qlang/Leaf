@@ -4,6 +4,7 @@ import Compiler.Frontend.Resolver.Data
 import Compiler.Frontend.Resolver.Validate
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.ASTPhases
+import Compiler.Frontend.Prelude
 import Compiler.Frontend.Source
 import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.TypeChecker.Type
@@ -464,7 +465,7 @@ runResolutionValidationTests = runTests $ Test.do
 
   test "Prelude symbols require order entries in their declaring scope" $
     diagnostics (withSymbol 2
-      ({ symbolId := MkSymbolId 2, symbolKind := SymbolFunction, declaredName := "sin", origin := PreludeSymbol } rootSymbol) $
+      ({ symbolId := MkSymbolId 2, symbolKind := SymbolFunction, declaredName := "sin", origin := PreludeSymbol PreludeSin } rootSymbol) $
       withScope 0 ({ valueBindings := fromList [("sin", binding "sin" 2 PreludeBinding)] } rootScope) validModule) `shouldBe`
       [show (MissingDeclarationOrderEntry (MkScopeId 0) (MkSymbolId 2))]
 

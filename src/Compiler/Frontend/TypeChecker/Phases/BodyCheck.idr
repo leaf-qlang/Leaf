@@ -18,6 +18,7 @@ import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.ASTPhases
+import Compiler.Frontend.Prelude
 import Compiler.Frontend.Source
 import Compiler.Frontend.TypeChecker.TcType
 import Compiler.Frontend.Syntax.Attribute
@@ -54,7 +55,7 @@ isPreludeParamFunction (MkAstNode calleeInfo calleeMetadata (ExprName (MkAstNode
   case lookup calleeName.nameNodeSymbolId checkerState.typeTables.symbols of
     Just symbolInfo =>
       case symbolInfo.origin of
-        PreludeSymbol => pure (symbolInfo.declaredName == "Param")
+        PreludeSymbol PreludeParam => pure True
         _ => pure False
     Nothing => pure False
 isPreludeParamFunction _ = pure False
@@ -65,7 +66,7 @@ isPreludeFunction (MkAstNode calleeInfo calleeMetadata (ExprName (MkAstNode name
   case lookup calleeName.nameNodeSymbolId checkerState.typeTables.symbols of
     Just symbolInfo =>
       case symbolInfo.origin of
-        PreludeSymbol => pure True
+        PreludeSymbol _ => pure True
         _ => pure False
     Nothing => pure False
 isPreludeFunction _ = pure False

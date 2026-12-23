@@ -17,6 +17,7 @@ import Compiler.Frontend.TypeChecker.PreludeSignatures
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.TypeChecker.TypeError
 import Compiler.Frontend.Source
+import Compiler.Frontend.Syntax.Common
 import Compiler.Frontend.Syntax.Literal
 import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Token
@@ -54,24 +55,24 @@ usizeBinary binaryOperator leftValue rightValue =
 usizeOverflowError : Either String Integer
 usizeOverflowError = Left (show (ArithmeticOverflow (LeafPrimitiveType TypPrimUsize) numericTestSpan))
 
-mathClasses : String -> Maybe (List TypPrimName)
-mathClasses mathFunctionName =
-  case preludeSignature mathFunctionName of
-    Just (MathSignature numericClasses _) => Just (map numericClassPrimitive numericClasses)
+mathClasses : PreludeFunction -> Maybe (List TypPrimName)
+mathClasses mathFunction =
+  case preludeSignature mathFunction of
+    Just (MathSignature _ numericClasses _) => Just (map numericClassPrimitive numericClasses)
     _ => Nothing
 
 -- the numeric classes c whose overload f(c) of a one-argument prelude function is const
-constSingleArgumentClasses : String -> List TypPrimName
-constSingleArgumentClasses preludeName =
+constSingleArgumentClasses : PreludeFunction -> List TypPrimName
+constSingleArgumentClasses preludeFunction =
   map numericClassPrimitive
-    (filter (\argumentClass => isJust (constOperationOfPreludeFunCall preludeName [argumentClass]))
+    (filter (\argumentClass => isJust (constOperationOfPreludeFunCall preludeFunction [argumentClass]))
             everyNumericClass)
 
 -- the numeric classes c whose overload f(c, c) of a two-argument prelude function is const
-constSameClassPairClasses : String -> List TypPrimName
-constSameClassPairClasses preludeName =
+constSameClassPairClasses : PreludeFunction -> List TypPrimName
+constSameClassPairClasses preludeFunction =
   map numericClassPrimitive
-    (filter (\argumentClass => isJust (constOperationOfPreludeFunCall preludeName [argumentClass, argumentClass]))
+    (filter (\argumentClass => isJust (constOperationOfPreludeFunCall preludeFunction [argumentClass, argumentClass]))
             everyNumericClass)
 
 -- every list of one or two numeric argument classes, in order
@@ -165,76 +166,94 @@ runNumericTests = runTests $ Test.do
        Left (show (InvalidUnaryOperand "-" (LeafPrimitiveType TypPrimBit) numericTestSpan)))
 
   test "abs exists only for signed integers and floats" $
-    mathClasses "abs" `shouldBe`
+    mathClasses PreludeAbs `shouldBe`
       Just [TypPrimI8, TypPrimI16, TypPrimI32, TypPrimI64, TypPrimI128, TypPrimF32, TypPrimF64]
 
   test "min and max include usize" $
-    (map (elem TypPrimUsize) (mathClasses "min"), map (elem TypPrimUsize) (mathClasses "max")) `shouldBe`
+    (map (elem TypPrimUsize) (mathClasses PreludeMin), map (elem TypPrimUsize) (mathClasses PreludeMax)) `shouldBe`
       (Just True, Just True)
 
   test "the other math functions are overloaded over f32 and f64 only" $
-    all (\mathFunctionName => mathClasses mathFunctionName == Just [TypPrimF32, TypPrimF64])
-      ["sin", "cos", "tan", "asin", "acos", "atan", "exp", "ln", "log2", "log10", "sqrt", "floor", "ceil", "round"]
+    all (\mathFunction => mathClasses mathFunction == Just [TypPrimF32, TypPrimF64])
+      [ PreludeSin, PreludeCos, PreludeTan, PreludeAsin, PreludeAcos, PreludeAtan, PreludeExp, PreludeLn
+      , PreludeLog2, PreludeLog10, PreludeSqrt, PreludeFloor, PreludeCeil, PreludeRound ]
       `shouldBe` True
 
   test "turns accepts a numerator and a denominator of any integer type" $
-    (case preludeSignature "turns" of
+    (case preludeSignature PreludeTurns of
        Just (TurnsSignature numericClasses) => Just (map numericClassPrimitive numericClasses)
        _ => Nothing)
       `shouldBe` Just [ TypPrimI8, TypPrimI16, TypPrimI32, TypPrimI64, TypPrimI128
                       , TypPrimU8, TypPrimU16, TypPrimU32, TypPrimU64, TypPrimU128, TypPrimUsize ]
 
   test "every prelude name has a signature except phase, which is excluded with qstate" $
-    filter (isNothing . preludeSignature) preludeFunctionNames `shouldBe` ["phase"]
+    map preludeFunctionName (filter (isNothing . preludeSignature) everyPreludeFunction) `shouldBe` ["phase"]
+
+  test "only the gates that permute the computational basis may be called from an uncompsafe function" $
+    map preludeFunctionName
+      (filter (\preludeFunction => case preludeSignature preludeFunction of
+                                     Just (GateSignature _ _ EffectUncompsafe) => True
+                                     _ => False)
+              everyPreludeFunction) `shouldBe`
+      ["I", "X", "CNOT", "CX", "SWAP", "CCX", "CSWAP"]
+
+  test "min and max are the only math functions with two arguments, the others have one" $
+    mapMaybe (\preludeFunction => case preludeSignature preludeFunction of
+                                    Just (MathSignature argumentCount _ _) => Just (preludeFunctionName preludeFunction, argumentCount)
+                                    _ => Nothing)
+             everyPreludeFunction `shouldBe`
+      [ ("abs", 1), ("acos", 1), ("asin", 1), ("atan", 1), ("ceil", 1), ("cos", 1), ("exp", 1), ("floor", 1), ("ln", 1)
+      , ("log2", 1), ("log10", 1), ("max", 2), ("min", 2), ("round", 1), ("sin", 1), ("sqrt", 1), ("tan", 1) ]
 
   test "abs, floor, ceil and round are const for exactly the overloads they have" $
-    map (\mathFunctionName => Just (constSingleArgumentClasses mathFunctionName)) ["abs", "floor", "ceil", "round"]
-      `shouldBe` map mathClasses ["abs", "floor", "ceil", "round"]
+    map (\mathFunction => Just (constSingleArgumentClasses mathFunction)) [PreludeAbs, PreludeFloor, PreludeCeil, PreludeRound]
+      `shouldBe` map mathClasses [PreludeAbs, PreludeFloor, PreludeCeil, PreludeRound]
 
   test "min and max are const for exactly the overloads they have, both arguments of one class" $
-    map (\mathFunctionName => Just (constSameClassPairClasses mathFunctionName)) ["min", "max"]
-      `shouldBe` map mathClasses ["min", "max"]
+    map (\mathFunction => Just (constSameClassPairClasses mathFunction)) [PreludeMin, PreludeMax]
+      `shouldBe` map mathClasses [PreludeMin, PreludeMax]
 
   test "min and max of two different classes have no const overload" $
-    (constOperationOfPreludeFunCall "min" [NumericI32, NumericI64],
-     constOperationOfPreludeFunCall "max" [NumericU8, NumericF32]) `shouldBe`
+    (constOperationOfPreludeFunCall PreludeMin [NumericI32, NumericI64],
+     constOperationOfPreludeFunCall PreludeMax [NumericU8, NumericF32]) `shouldBe`
       (Nothing, Nothing)
 
   test "turns is const for a numerator and a denominator of any two integer classes" $
-    all (\argumentClasses => isJust (constOperationOfPreludeFunCall "turns" argumentClasses))
+    all (\argumentClasses => isJust (constOperationOfPreludeFunCall PreludeTurns argumentClasses))
       (concatMap (\numeratorClass => map (\denominatorClass => [numeratorClass, denominatorClass]) integerNumericClasses)
                  integerNumericClasses)
       `shouldBe` True
 
   test "turns with a float numerator or denominator has no const overload" $
-    (constOperationOfPreludeFunCall "turns" [NumericF64, NumericI32],
-     constOperationOfPreludeFunCall "turns" [NumericI32, NumericF32]) `shouldBe`
+    (constOperationOfPreludeFunCall PreludeTurns [NumericF64, NumericI32],
+     constOperationOfPreludeFunCall PreludeTurns [NumericI32, NumericF32]) `shouldBe`
       (Nothing, Nothing)
 
   test "a wrong argument count has no const overload" $
-    [ constOperationOfPreludeFunCall "abs" []
-    , constOperationOfPreludeFunCall "abs" [NumericI32, NumericI32]
-    , constOperationOfPreludeFunCall "min" [NumericI32]
-    , constOperationOfPreludeFunCall "turns" [NumericI32]
-    , constOperationOfPreludeFunCall "turns" [NumericF64]
-    , constOperationOfPreludeFunCall "turns" [NumericI32, NumericI32, NumericI32] ] `shouldBe`
+    [ constOperationOfPreludeFunCall PreludeAbs []
+    , constOperationOfPreludeFunCall PreludeAbs [NumericI32, NumericI32]
+    , constOperationOfPreludeFunCall PreludeMin [NumericI32]
+    , constOperationOfPreludeFunCall PreludeTurns [NumericI32]
+    , constOperationOfPreludeFunCall PreludeTurns [NumericF64]
+    , constOperationOfPreludeFunCall PreludeTurns [NumericI32, NumericI32, NumericI32] ] `shouldBe`
       [Nothing, Nothing, Nothing, Nothing, Nothing, Nothing]
 
   test "each const prelude function names its own operation" $
-    [ constOperationOfPreludeFunCall "abs" [NumericI32]
-    , constOperationOfPreludeFunCall "min" [NumericUsize, NumericUsize]
-    , constOperationOfPreludeFunCall "max" [NumericF32, NumericF32]
-    , constOperationOfPreludeFunCall "floor" [NumericF64]
-    , constOperationOfPreludeFunCall "ceil" [NumericF32]
-    , constOperationOfPreludeFunCall "round" [NumericF64]
-    , constOperationOfPreludeFunCall "turns" [NumericU8, NumericI64] ] `shouldBe`
+    [ constOperationOfPreludeFunCall PreludeAbs [NumericI32]
+    , constOperationOfPreludeFunCall PreludeMin [NumericUsize, NumericUsize]
+    , constOperationOfPreludeFunCall PreludeMax [NumericF32, NumericF32]
+    , constOperationOfPreludeFunCall PreludeFloor [NumericF64]
+    , constOperationOfPreludeFunCall PreludeCeil [NumericF32]
+    , constOperationOfPreludeFunCall PreludeRound [NumericF64]
+    , constOperationOfPreludeFunCall PreludeTurns [NumericU8, NumericI64] ] `shouldBe`
       [ Just ConstOperationAbs, Just ConstOperationMin, Just ConstOperationMax, Just ConstOperationFloor
       , Just ConstOperationCeil, Just ConstOperationRound, Just ConstOperationTurns ]
 
   test "the transcendental functions, Param and the gates are never const" $
-    filter (\preludeName => any (\argumentClasses => isJust (constOperationOfPreludeFunCall preludeName argumentClasses))
-                               everyOneOrTwoArgumentClasses)
-      preludeFunctionNames `shouldBe`
+    map preludeFunctionName
+      (filter (\preludeFunction => any (\argumentClasses => isJust (constOperationOfPreludeFunCall preludeFunction argumentClasses))
+                                       everyOneOrTwoArgumentClasses)
+              everyPreludeFunction) `shouldBe`
       ["abs", "ceil", "floor", "max", "min", "round", "turns"]
 
   test "len is const in its only form" $

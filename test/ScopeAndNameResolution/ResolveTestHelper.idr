@@ -243,7 +243,8 @@ isDeclarationRole _ = False
 
 originNodeId : SymbolOrigin -> Maybe NodeId
 originNodeId (SourceSymbol originInfo) = Just originInfo.nodeId
-originNodeId PreludeSymbol = Nothing
+originNodeId PreludeModuleSymbol = Nothing
+originNodeId (PreludeSymbol _) = Nothing
 originNodeId (GeneratedSymbol originInfo) = Just originInfo.nodeId
 
 scopeOriginNodeId : ScopeOrigin -> Maybe NodeId
@@ -273,7 +274,7 @@ isConstantSymbol program symbolId = case map (.symbolKind) (lookup symbolId prog
 
 isPreludeSymbol : ResolvedProgram -> SymbolId -> Bool
 isPreludeSymbol program symbolId = case map (.origin) (lookup symbolId program.resolvedModule.scopeTables.symbols) of
-  Just PreludeSymbol => True
+  Just (PreludeSymbol _) => True
   _ => False
 
 -- Whether the name declares its target. A parameter name that resolves to a
@@ -330,7 +331,7 @@ symbolDescription program symbolId =
   case lookup symbolId program.resolvedModule.scopeTables.symbols of
   Nothing => "symbol #\{show symbolId.id}, which has no symbol entry"
   Just symbolInfo => case symbolInfo.origin of
-    PreludeSymbol => "\{symbolInfo.declaredName} (prelude)"
+    PreludeSymbol _ => "\{symbolInfo.declaredName} (prelude)"
     _ => case declaringOccurrence program symbolId of
       Just declaration =>
         "\{labelledSymbolName program symbolInfo} (declared at \{writtenPositionText program.labelledSource declaration.nameInfo.span.start})"
@@ -585,7 +586,8 @@ declarationProblems program =
         isExpectedOrigin : SymbolOrigin -> Bool
         isExpectedOrigin (SourceSymbol originInfo) =
           originInfo.nodeId == (expectedOrigin occurrence).nodeId && sameSpan originInfo.span (expectedOrigin occurrence).span
-        isExpectedOrigin PreludeSymbol = False
+        isExpectedOrigin PreludeModuleSymbol = False
+        isExpectedOrigin (PreludeSymbol _) = False
         isExpectedOrigin (GeneratedSymbol _) = False
 
     -- A scope created for source code binds only names it declares: a
@@ -738,7 +740,8 @@ declarationLines program scopeInfo = mapMaybe declarationLine (scopeInfo.declare
     declarationLine symbolId = case lookup symbolId program.resolvedModule.scopeTables.symbols of
       Nothing => Just "symbol #\{show symbolId.id}, which has no symbol entry"
       Just symbolInfo => case symbolInfo.origin of
-        PreludeSymbol => Nothing
+        PreludeModuleSymbol => Nothing
+        PreludeSymbol _ => Nothing
         _ => Just (unwords (visibilityWords symbolInfo ++ [symbolKindText symbolInfo.symbolKind] ++ mutabilityWords symbolInfo ++
                             [labelledSymbolName program symbolInfo] ++ shadowedWords symbolInfo))
 
@@ -754,7 +757,7 @@ referenceLines program scopeId = map referenceLine (filter isMadeFromScope (allR
       let targetText = case lookup reference.target program.resolvedModule.scopeTables.symbols of
             Nothing => "symbol #\{show reference.target.id}"
             Just symbolInfo => case symbolInfo.origin of
-              PreludeSymbol => "\{symbolInfo.declaredName} (prelude)"
+              PreludeSymbol _ => "\{symbolInfo.declaredName} (prelude)"
               _ => labelledSymbolName program symbolInfo
       in "\{referenceRoleText reference.role} \{targetText}"
 
