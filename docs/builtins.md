@@ -57,7 +57,8 @@ Param("theta")
 ```leaf
 cos(), acos(), sin(), asin(), tan(), atan()
 ```
-These apply to `f32` and `f64`.
+
+Trigonometric functions apply to `f32` and `f64`.
 
 #### Math utility Prelude functions:
 
