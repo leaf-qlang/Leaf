@@ -40,13 +40,14 @@ for i in rev(1..6) {
 
 #### Angles and phases:
 
-The `turns(n, d)` Prelude function converts the fraction n/d of 2π into an angle. `n` and `d` are integers, `d > 0`. The expected type selects `angle32` or `angle64`, `angle32` by default. A constant `d` above 2^62 is a compile error. The angle is kept as an exact fraction of pi:
+The `turns(n, d)` Prelude function converts the fraction n/d of 2π into an angle where `n` and `d` are integers, `d > 0`. A constant `d` above 2^62 is a compile error. The angle type is either `angle32` or `angle64`, `angle32` is the default. Angles support basic operations and are represented internally by the compiler as 2π times a decimal in the [-1, 1) range:
 
 ```leaf
 turns(1, 4) = π/2;
 ```
 
-Angle parameters are serialized as circuit parameters (`input`) in OpenQasm. Declaring angle parameters via `Param()` Prelude built-in:
+Parametric angles are serialized as circuit parameters (`input`), in OpenQASM 3. Declaring angle parameters in Leaf code can be done via the `Param()` Prelude built-in:
+
 ```leaf
 Param("theta")
 ```
