@@ -38,7 +38,7 @@ for i in rev(1..6) {
 }
 ```
 
-#### Angles and phases:
+#### Angles:
 
 The `turns(n, d)` Prelude function converts the fraction n/d of 2π into an angle where `n` and `d` are integers, `d > 0`. A constant `d` above 2^62 is a compile error. The angle type is either `angle32` or `angle64`, `angle32` is the default. Angles support basic operations and are represented internally by the compiler as 2π times a decimal in the [-1, 1) range:
 
@@ -68,7 +68,11 @@ abs(), exp(), ceil(), floor(), ln(), log2(), log10(), max(), min(), round(), sqr
 Here `abs` can be applied to signed integers and floats, `min/max` apply to any numeric type, and all the other functions apply to `f32` and `f64` only. Each function is overloaded per numeric type and its result has the type of its argument(s): `sqrt(x)` is an `f32` when `x` is an `f32` and an `f64` when `x` is an `f64`, and `min(a, b)` requires `a` and `b` to have the same type. Use `as` to convert between numeric types.
 
 
-<!-- Complex-valued `phase()` Prelude function should be used as helper for quantum states specification (q):
+<!-- 
+#### Phases:
+
+
+Complex-valued `phase()` Prelude function should be used as helper for quantum states specification (q):
 
 ```leaf
 phase(1.23) = exp(i * 1.23);
