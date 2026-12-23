@@ -175,7 +175,7 @@ Param()
 phase()
 // turns(n, d) converts the fraction n/d of 2π to an angle; n and d are integers, d > 0.
 // The expected type selects angle32 or angle64, angle32 by default. turns(1, 4) gives π/2; turns(1, 1) is stored as -2π.
-// The angle is stored by the compiler as an exact decimal fraction of 2pi in [-2π, 2π) range. A constant d > 2^62 is a compile error.
+// The angle is stored exactly, as a rational multiple of π in [-2π, 2π). A constant d > 2^62 is a compile error.
 turns()
 
 //////////////////////////////////////////////////////////////
@@ -753,7 +753,7 @@ CP(1.0, &q0, &q1);
 
 // Parameterized gates rotation angle arguments can be of type param, angle32 or angle64, or be float literals.
 
-// This literal is less than half an angle32 step (4π/2^32 radians per step), so it rounds to zero.
+// This literal is less than half an angle32 step (2π/2^32 radians per step), so it rounds to zero.
 let angle: angle32 = 1.0e-12;
 let q: qbit = U1(angle, q);
 

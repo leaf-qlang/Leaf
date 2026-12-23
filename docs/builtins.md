@@ -40,7 +40,7 @@ for i in rev(1..6) {
 
 #### Angles:
 
-The `turns(n, d)` Prelude function converts the fraction n/d of 2π into an angle where `n` and `d` are integers, `d > 0`. A constant `d` above 2^62 is a compile error. The angle type is either `angle32` or `angle64`, `angle32` is the default. Angles support basic operations and are represented internally by the compiler as 2π times a decimal in the [-1, 1) range:
+The `turns(n, d)` Prelude function converts the fraction n/d of 2π into an angle where `n` and `d` are integers, `d > 0`. A constant `d` above 2^62 is a compile error. The angle type is either `angle32` or `angle64`, `angle32` is the default. Angles support basic operations and are stored exactly, as a rational multiple of π in the [-2π, 2π) range:
 
 ```leaf
 turns(1, 4) = π/2;
