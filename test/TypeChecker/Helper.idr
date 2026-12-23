@@ -338,7 +338,7 @@ enclosingBodyStateAfterArrayLengthCheck inputProgram = do
     ]
   where
     describeVariable : (Nat, InferenceVariableState) -> String
-    describeVariable (variableId, OpenTypeVariable AnyTypeDomain _) = show variableId ++ " open"
+    describeVariable (variableId, OpenTypeVariable AnyTypeDomain) = show variableId ++ " open"
     describeVariable (variableId, _) = show variableId ++ " changed"
 
 ||| How writeback classified the storage of the local bindings named `bindingName`, in

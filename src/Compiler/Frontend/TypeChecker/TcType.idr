@@ -51,15 +51,14 @@ data TypeVariableDomain
   | FloatLiteralDomain                       -- f32, f64, angle32 or angle64, defaults to f64
 
 -- Merged variables form union-find trees: each non-root variable stores its
--- parent's ID, and the root holds the shared inference state. An open root's
--- rank is an upper bound on its tree's height. Merging two roots puts the
--- lower-ranked one under the other, which keeps trees shallow; equal ranks
--- allow either root to survive and raise its rank by one.
+-- parent's ID, and the root holds the shared inference state. Merging two roots
+-- keeps the lower-numbered one, so a root is the first created variable of its
+-- tree, and a parent's ID is always lower than its child's.
 public export
 data InferenceVariableState                         -- An inference variable is a placeholder for something the type checker may not know yet. 
-  = OpenTypeVariable TypeVariableDomain Nat         -- unknown type; stores allowed types and tree rank
+  = OpenTypeVariable TypeVariableDomain             -- unknown type; stores allowed types
   | FixedTypeVariable TcType                        -- stores the inferred type
-  | OpenQuantumUsage Nat                            -- unknown linear/affine qualifier; Nat is the tree rank
+  | OpenQuantumUsage                                -- unknown linear/affine qualifier
   | FixedQuantumUsage QuantumUsageQualifier         -- stores the inferred linear/affine qualifier
   | ParentReference Nat                             -- parent variable ID; follow it to the shared inference state
                                                     -- Both variables represent types, or both quantum usage qualifiers.
@@ -196,9 +195,9 @@ resolvedTcTypeToDiagnosticLeafType inferenceVariables tcType =
     TcStringLiteralType => Just LeafStringLiteralType
     TcVariable rootId =>
       case lookup rootId inferenceVariables of
-        Just (OpenTypeVariable IntegerLiteralDomain _) => Just (LeafPrimitiveType TypPrimI32)
-        Just (OpenTypeVariable FloatLiteralDomain _) => Just (LeafPrimitiveType TypPrimF64)
-        Just (OpenTypeVariable AnyTypeDomain _) => Nothing
+        Just (OpenTypeVariable IntegerLiteralDomain) => Just (LeafPrimitiveType TypPrimI32)
+        Just (OpenTypeVariable FloatLiteralDomain) => Just (LeafPrimitiveType TypPrimF64)
+        Just (OpenTypeVariable AnyTypeDomain) => Nothing
         _ =>
           unreachable __FILE__
             {function = "resolvedTcTypeToDiagnosticLeafType"}

@@ -55,7 +55,7 @@ typeIndexing indexingSpan indexedType index indexType = do
     TcVariable rootId => do
       (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
       case rootState of
-        OpenTypeVariable AnyTypeDomain _ => reportCouldNotInferOperandType rootId
+        OpenTypeVariable AnyTypeDomain => reportCouldNotInferOperandType rootId
         _ => reportNotIndexable indexingSpan resolvedIndexedType
     _ => reportNotIndexable indexingSpan resolvedIndexedType
   resolvedIndexType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences indexType)
@@ -112,7 +112,7 @@ typeTupleIndexing tupleIndexingSpan tupleType componentIndex = do
     TcVariable rootId => do
       (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
       case rootState of
-        OpenTypeVariable AnyTypeDomain _ => reportCouldNotInferOperandType rootId
+        OpenTypeVariable AnyTypeDomain => reportCouldNotInferOperandType rootId
         _ => reportNotIndexable tupleIndexingSpan resolvedTupleType
     _ => reportNotIndexable tupleIndexingSpan resolvedTupleType
 

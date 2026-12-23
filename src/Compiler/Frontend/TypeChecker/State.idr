@@ -248,7 +248,7 @@ allocateInferenceVariable initialVariableState = do
 export
 freshTypeVariable : (creatingNodeSpan : SourceSpan) -> TypeVariableDomain -> StateT InferenceState (Either TypeError) TcType
 freshTypeVariable creatingNodeSpan variableDomain = do
-  variableId <- allocateInferenceVariable (OpenTypeVariable variableDomain 0)
+  variableId <- allocateInferenceVariable (OpenTypeVariable variableDomain)
   case variableDomain of
     AnyTypeDomain => modify $
       \currentState => { anyTypeDomainVariableSpans := insert variableId creatingNodeSpan currentState.anyTypeDomainVariableSpans } currentState
@@ -259,7 +259,7 @@ freshTypeVariable creatingNodeSpan variableDomain = do
 export
 freshQuantumUsageVariable : StateT InferenceState (Either TypeError) TcQuantumUsage
 freshQuantumUsageVariable = do
-  variableId <- allocateInferenceVariable (OpenQuantumUsage 0)
+  variableId <- allocateInferenceVariable OpenQuantumUsage
   pure (UnknownQuantumUsage variableId)
 
 followParentIdsToRoot : (fuel : Nat)
@@ -292,54 +292,22 @@ findInferenceVariableRootAndShortenPath variableId = do
   traverse_ (\visitedVariableId => recordInferenceVariableState visitedVariableId (ParentReference rootId)) visitedVariableIds
   pure (rootId, rootState)
 
-mergeOpenRootsByRank : (firstRootId : Nat)
-  -> (firstRank : Nat)
+||| Merges the groups of two distinct open roots. Variables are numbered in creation order
+||| and the lower-numbered root survives, so a group's root is its first created variable
+||| whatever the order of the merges. A CannotInferType is reported at the root's report
+||| span, so it does not depend on that order either.
+mergeOpenRootsKeepingFirstCreated : (firstRootId : Nat)
   -> (secondRootId : Nat)
-  -> (secondRank : Nat)
-  -> (buildSurvivingRootStateFromRank : Nat -> InferenceVariableState)
+  -> (mergedRootState : InferenceVariableState)
   -> StateT InferenceState (Either TypeError) ()
-mergeOpenRootsByRank firstRootId firstRank secondRootId secondRank buildSurvivingRootStateFromRank =
-  if firstRank < secondRank
+mergeOpenRootsKeepingFirstCreated firstRootId secondRootId mergedRootState =
+  if firstRootId < secondRootId
     then do
+      recordInferenceVariableState secondRootId (ParentReference firstRootId)
+      recordInferenceVariableState firstRootId mergedRootState
+    else do
       recordInferenceVariableState firstRootId (ParentReference secondRootId)
-      recordInferenceVariableState secondRootId (buildSurvivingRootStateFromRank secondRank)
-    else if secondRank < firstRank
-      then do
-        recordInferenceVariableState secondRootId (ParentReference firstRootId)
-        recordInferenceVariableState firstRootId (buildSurvivingRootStateFromRank firstRank)
-      else do
-        recordInferenceVariableState secondRootId (ParentReference firstRootId)
-        recordInferenceVariableState firstRootId (buildSurvivingRootStateFromRank (S firstRank))
-
-||| The lowest-numbered variable whose root is `rootId`, which is the first one of its
-||| group to be created, since variables are numbered in creation order.
-firstCreatedVariableInGroup : (rootId : Nat) -> InferenceState -> Nat
-firstCreatedVariableInGroup rootId inferenceState =
-  case filter variableBelongsToGroup (keys inferenceState.inferenceVariables) of
-    firstCreatedVariableId :: _ => firstCreatedVariableId
-    [] => unreachable __FILE__ {function = "firstCreatedVariableInGroup"} {reason = "the root " ++ show rootId ++ " does not belong to its own group"}
-  where
-    variableBelongsToGroup : Nat -> Bool
-    variableBelongsToGroup variableId =
-      let (variableRootId, _, _) = followParentIdsToRoot inferenceState.nextInferenceVariableId variableId inferenceState.inferenceVariables []
-      in variableRootId == rootId
-
-||| After a merge, the surviving root takes the report span of the group whose first
-||| variable was created first, together with whether a `let` already moved that span,
-||| so a CannotInferType does not depend on the order in which the groups were merged.
-keepReportSpanOfFirstCreatedGroup : (rootOfFirstCreatedGroup : Nat) -> (survivingRootId : Nat) -> StateT InferenceState (Either TypeError) ()
-keepReportSpanOfFirstCreatedGroup rootOfFirstCreatedGroup survivingRootId =
-  unless (rootOfFirstCreatedGroup == survivingRootId) $ do
-    inferenceState <- get
-    case lookup rootOfFirstCreatedGroup inferenceState.anyTypeDomainVariableSpans of
-      Nothing => pure ()
-      Just reportSpan =>
-        put $ { anyTypeDomainVariableSpans := insert survivingRootId reportSpan inferenceState.anyTypeDomainVariableSpans
-              , variablesWithLetReportSpan :=
-                  if contains rootOfFirstCreatedGroup inferenceState.variablesWithLetReportSpan
-                    then insert survivingRootId inferenceState.variablesWithLetReportSpan
-                    else delete survivingRootId inferenceState.variablesWithLetReportSpan
-              } inferenceState
+      recordInferenceVariableState secondRootId mergedRootState
 
 export
 mergeTypeVariables : SourceSpan -> (expectedVariableId : Nat) -> (actualVariableId : Nat) -> StateT InferenceState (Either TypeError) ()
@@ -350,14 +318,7 @@ mergeTypeVariables sourceSpan expectedVariableId actualVariableId = do
     then pure ()
     else
       case (expectedRootState, actualRootState) of
-        (OpenTypeVariable expectedDomain expectedRank, OpenTypeVariable actualDomain actualRank) => do
-          inferenceStateBeforeMerge <- get
-          let rootOfFirstCreatedGroup =
-                if firstCreatedVariableInGroup expectedRootId inferenceStateBeforeMerge < firstCreatedVariableInGroup actualRootId inferenceStateBeforeMerge
-                  then expectedRootId
-                  else actualRootId
-              mergeWithDomain = \sharedDomain =>
-                mergeOpenRootsByRank expectedRootId expectedRank actualRootId actualRank (OpenTypeVariable sharedDomain)
+        (OpenTypeVariable expectedDomain, OpenTypeVariable actualDomain) =>
           case (expectedDomain, actualDomain) of
             (IntegerLiteralDomain, FloatLiteralDomain) =>
               lift (Left (TypeMismatch
@@ -369,10 +330,9 @@ mergeTypeVariables sourceSpan expectedVariableId actualVariableId = do
                 (LeafPrimitiveType TypPrimF64)
                 (LeafPrimitiveType TypPrimI32)
                 sourceSpan))
-            (AnyTypeDomain, _) => mergeWithDomain actualDomain
-            _ => mergeWithDomain expectedDomain   -- the actual domain is AnyTypeDomain or equals the expected one
-          (survivingRootId, _) <- findInferenceVariableRootAndShortenPath expectedRootId
-          keepReportSpanOfFirstCreatedGroup rootOfFirstCreatedGroup survivingRootId
+            (AnyTypeDomain, _) => mergeOpenRootsKeepingFirstCreated expectedRootId actualRootId (OpenTypeVariable actualDomain)
+            -- the actual domain is AnyTypeDomain or equals the expected one
+            _ => mergeOpenRootsKeepingFirstCreated expectedRootId actualRootId (OpenTypeVariable expectedDomain)
         _ =>
           unreachable __FILE__
             {function = "mergeTypeVariables"}
@@ -388,8 +348,8 @@ mergeQuantumUsageVariables firstVariableId secondVariableId = do
     then pure ()
     else
       case (firstRootState, secondRootState) of
-        (OpenQuantumUsage firstRank, OpenQuantumUsage secondRank) =>
-          mergeOpenRootsByRank firstRootId firstRank secondRootId secondRank OpenQuantumUsage
+        (OpenQuantumUsage, OpenQuantumUsage) =>
+          mergeOpenRootsKeepingFirstCreated firstRootId secondRootId OpenQuantumUsage
         _ =>
           unreachable __FILE__
             {function = "mergeQuantumUsageVariables"}
@@ -403,9 +363,9 @@ resolveQuantumUsageThroughParentReferences (KnownQuantumUsage quantumUsageQualif
 resolveQuantumUsageThroughParentReferences (UnknownQuantumUsage variableId) = do
   (rootId, rootState) <- findInferenceVariableRootAndShortenPath variableId
   case rootState of
-    OpenQuantumUsage _ => pure (UnknownQuantumUsage rootId)
+    OpenQuantumUsage => pure (UnknownQuantumUsage rootId)
     FixedQuantumUsage quantumUsageQualifier => pure (KnownQuantumUsage quantumUsageQualifier)
-    OpenTypeVariable _ _ =>
+    OpenTypeVariable _ =>
       unreachable __FILE__
         {function = "resolveQuantumUsageThroughParentReferences"}
         {reason = "type variable " ++ show rootId ++ " is used as a quantum usage"}
@@ -439,7 +399,7 @@ resolveTcTypeWithFuel fuel tcType =
     TcVariable variableId => do
       (rootId, rootState) <- findInferenceVariableRootAndShortenPath variableId
       case rootState of
-        OpenTypeVariable _ _ => pure (TcVariable rootId)
+        OpenTypeVariable _ => pure (TcVariable rootId)
         FixedTypeVariable fixedType =>
           case fuel of
             Z =>
@@ -447,7 +407,7 @@ resolveTcTypeWithFuel fuel tcType =
                 {function = "resolveTcTypeWithFuel"}
                 {reason = "the fixed type of inference variable " ++ show rootId ++ " contains itself"}
             S remainingFuel => resolveTcTypeWithFuel remainingFuel fixedType
-        OpenQuantumUsage _ =>
+        OpenQuantumUsage =>
           unreachable __FILE__
             {function = "resolveTcTypeWithFuel"}
             {reason = "quantum usage variable " ++ show rootId ++ " is used as a type"}
@@ -543,7 +503,7 @@ moveOpenAnyTypeDomainVariableSpansToLetPattern patternSpan patternType = do
     moveReportSpanToLetPattern rootId = do
       inferenceState <- get
       case lookup rootId inferenceState.inferenceVariables of
-        Just (OpenTypeVariable AnyTypeDomain _) =>
+        Just (OpenTypeVariable AnyTypeDomain) =>
           unless (contains rootId inferenceState.variablesWithLetReportSpan) $
             put $ { anyTypeDomainVariableSpans := insert rootId patternSpan inferenceState.anyTypeDomainVariableSpans
                   , variablesWithLetReportSpan := insert rootId inferenceState.variablesWithLetReportSpan
@@ -552,32 +512,30 @@ moveOpenAnyTypeDomainVariableSpansToLetPattern patternSpan patternType = do
 
 ||| Fixes every open root that has a default: an integer literal variable to i32,
 ||| a float literal variable to f64 and a quantum usage variable to linear. A general
-||| variable has no default and stays open; the result is the root of the open group
-||| holding the lowest-numbered variable, the first one created, which writeback
-||| reports as CannotInferType, or Nothing when none is left.
+||| variable has no default and stays open; the result is the lowest-numbered root still
+||| open, the first created of all open variables, which writeback reports as
+||| CannotInferType, or Nothing when none is left.
 export
 defaultOpenVariables : StateT InferenceState (Either TypeError) (Maybe Nat)
 defaultOpenVariables = do
   inferenceState <- get
   let variableEntries = Data.SortedMap.toList inferenceState.inferenceVariables
   traverse_ defaultVariable variableEntries
-  inferenceStateAfterDefaulting <- get
-  pure (head' (mapMaybe (openGeneralRootOfVariable inferenceStateAfterDefaulting) (keys inferenceStateAfterDefaulting.inferenceVariables)))
+  pure (head' (mapMaybe openGeneralVariableId variableEntries))
   where
     defaultVariable : (Nat, InferenceVariableState) -> StateT InferenceState (Either TypeError) ()
     defaultVariable (variableId, variableState) =
       case variableState of
-        OpenTypeVariable IntegerLiteralDomain _ => recordInferenceVariableState variableId (FixedTypeVariable (TcPrimitiveType TypPrimI32))
-        OpenTypeVariable FloatLiteralDomain _ => recordInferenceVariableState variableId (FixedTypeVariable (TcPrimitiveType TypPrimF64))
-        OpenQuantumUsage _ => recordInferenceVariableState variableId (FixedQuantumUsage QuantumUsageLinear)
+        OpenTypeVariable IntegerLiteralDomain => recordInferenceVariableState variableId (FixedTypeVariable (TcPrimitiveType TypPrimI32))
+        OpenTypeVariable FloatLiteralDomain => recordInferenceVariableState variableId (FixedTypeVariable (TcPrimitiveType TypPrimF64))
+        OpenQuantumUsage => recordInferenceVariableState variableId (FixedQuantumUsage QuantumUsageLinear)
         _ => pure ()
 
-    openGeneralRootOfVariable : InferenceState -> (variableId : Nat) -> Maybe Nat
-    openGeneralRootOfVariable inferenceStateAfterDefaulting variableId =
-      let (rootId, rootState, _) = followParentIdsToRoot inferenceStateAfterDefaulting.nextInferenceVariableId variableId inferenceStateAfterDefaulting.inferenceVariables []
-      in case rootState of
-           OpenTypeVariable AnyTypeDomain _ => Just rootId
-           _ => Nothing
+    openGeneralVariableId : (Nat, InferenceVariableState) -> Maybe Nat
+    openGeneralVariableId (variableId, variableState) =
+      case variableState of
+        OpenTypeVariable AnyTypeDomain => Just variableId
+        _ => Nothing
 
 resolvedTcTypeToLeafType : TcType -> LeafType
 resolvedTcTypeToLeafType tcType =

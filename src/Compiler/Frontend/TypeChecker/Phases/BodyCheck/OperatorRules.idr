@@ -75,10 +75,10 @@ typeNegation negationSpan operandType = do
     TcVariable rootId => do
       (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
       case rootState of
-        OpenTypeVariable IntegerLiteralDomain _ => do
+        OpenTypeVariable IntegerLiteralDomain => do
           recordDeferredTypeRuleCheck (DeferredUnaryOperatorCheck negationSpan UnaryNegate resolvedOperandType)
           pure resolvedOperandType
-        OpenTypeVariable FloatLiteralDomain _ => pure resolvedOperandType
+        OpenTypeVariable FloatLiteralDomain => pure resolvedOperandType
         _ => unreachable __FILE__ {function = "typeNegation"} {reason = "type variable " ++ show rootId ++ " is not an open literal root after the operand check"}
     _ => reportInvalidUnaryOperand UnaryNegate negationSpan resolvedOperandType
 
@@ -100,8 +100,8 @@ typeLogicalNot logicalNotSpan operandType = do
     TcVariable rootId => do
       (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
       case rootState of
-        OpenTypeVariable IntegerLiteralDomain _ => pure resolvedOperandType
-        OpenTypeVariable FloatLiteralDomain _ => reportInvalidUnaryOperand UnaryLogicalNot logicalNotSpan resolvedOperandType
+        OpenTypeVariable IntegerLiteralDomain => pure resolvedOperandType
+        OpenTypeVariable FloatLiteralDomain => reportInvalidUnaryOperand UnaryLogicalNot logicalNotSpan resolvedOperandType
         _ => unreachable __FILE__ {function = "typeLogicalNot"} {reason = "type variable " ++ show rootId ++ " is not an open literal root after the operand check"}
     _ => reportInvalidUnaryOperand UnaryLogicalNot logicalNotSpan resolvedOperandType
 
@@ -149,10 +149,10 @@ typeArithmeticOperation writtenOperator arithmeticOperator operationSpan leftTyp
     TcVariable rootId => do
       (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
       case rootState of
-        OpenTypeVariable IntegerLiteralDomain _ => do
+        OpenTypeVariable IntegerLiteralDomain => do
           recordDeferredTypeRuleCheck (DeferredBinaryOperatorCheck operationSpan writtenOperator arithmeticOperator leftValueType rightValueType)
           pure resolvedOperandType
-        OpenTypeVariable FloatLiteralDomain _ => do
+        OpenTypeVariable FloatLiteralDomain => do
           unless (arithmeticOperator `elem` [BinaryAdd, BinarySubtract]) $
             recordDeferredTypeRuleCheck (DeferredBinaryOperatorCheck operationSpan writtenOperator arithmeticOperator leftValueType rightValueType)
           pure resolvedOperandType
@@ -181,8 +181,8 @@ typeBitwiseOperation writtenOperator bitwiseOperator operationSpan leftType righ
     TcVariable rootId => do
       (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
       case rootState of
-        OpenTypeVariable IntegerLiteralDomain _ => pure resolvedOperandType
-        OpenTypeVariable FloatLiteralDomain _ => reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
+        OpenTypeVariable IntegerLiteralDomain => pure resolvedOperandType
+        OpenTypeVariable FloatLiteralDomain => reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
         _ => unreachable __FILE__ {function = "typeBitwiseOperation"} {reason = "type variable " ++ show rootId ++ " is not an open literal root after the operand checks"}
     _ => reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
 
@@ -247,8 +247,8 @@ typeComparisonOperation comparisonOperator operationSpan leftType rightType = do
     TcVariable rootId => do
       (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
       case rootState of
-        OpenTypeVariable IntegerLiteralDomain _ => pure (TcPrimitiveType TypPrimBool)
-        OpenTypeVariable FloatLiteralDomain _ => pure (TcPrimitiveType TypPrimBool)
+        OpenTypeVariable IntegerLiteralDomain => pure (TcPrimitiveType TypPrimBool)
+        OpenTypeVariable FloatLiteralDomain => pure (TcPrimitiveType TypPrimBool)
         _ => unreachable __FILE__ {function = "typeComparisonOperation"} {reason = "type variable " ++ show rootId ++ " is not an open literal root after the operand checks"}
     _ => reportInvalidBinaryOperands (show comparisonOperator) operationSpan leftValueType rightValueType
 
@@ -276,8 +276,8 @@ typeShiftOperation writtenOperator shiftOperator operationSpan leftType rightTyp
           TcVariable rootId => do
             (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
             case rootState of
-              OpenTypeVariable IntegerLiteralDomain _ => pure True
-              OpenTypeVariable FloatLiteralDomain _ => reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
+              OpenTypeVariable IntegerLiteralDomain => pure True
+              OpenTypeVariable FloatLiteralDomain => reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
               _ => unreachable __FILE__ {function = "typeShiftOperation"} {reason = "type variable " ++ show rootId ++ " is not an open literal root after the operand checks"}
           _ => reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
   leftOperandIsIntegerVariable <- checkShiftOperandAndReturnWhetherItIsIntegerVariable leftValueType

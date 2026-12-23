@@ -119,7 +119,7 @@ typeCast castSpan sourceType targetLeafType = do
     (TcVariable rootId, LeafPrimitiveType targetPrimitive) => do
       (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
       case rootState of
-        OpenTypeVariable IntegerLiteralDomain _ =>
+        OpenTypeVariable IntegerLiteralDomain =>
           if isJust (integerBitWidth targetPrimitive)
             then pure (leafTypeToTcType targetLeafType)
             else if castIsPermitted TypPrimI32 targetPrimitive || targetPrimitive == TypPrimBit
@@ -127,7 +127,7 @@ typeCast castSpan sourceType targetLeafType = do
                 recordDeferredTypeRuleCheck (DeferredCastCheck castSpan sourceType targetLeafType)
                 pure (leafTypeToTcType targetLeafType)
               else reportInvalidCast castSpan sourceType targetLeafType
-        OpenTypeVariable FloatLiteralDomain _ =>
+        OpenTypeVariable FloatLiteralDomain =>
           if castIsPermitted TypPrimF64 targetPrimitive
             then do
               recordDeferredTypeRuleCheck (DeferredCastCheck castSpan sourceType targetLeafType)

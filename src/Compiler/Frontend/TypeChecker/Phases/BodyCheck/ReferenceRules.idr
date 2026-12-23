@@ -125,6 +125,6 @@ typeDereference dereferenceSpan operandType = do
     TcVariable rootId => do
       (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
       case rootState of
-        OpenTypeVariable AnyTypeDomain _ => reportCouldNotInferOperandType rootId
+        OpenTypeVariable AnyTypeDomain => reportCouldNotInferOperandType rootId
         _ => reportInvalidUnaryOperand UnaryDereference dereferenceSpan resolvedOperandType
     _ => reportInvalidUnaryOperand UnaryDereference dereferenceSpan resolvedOperandType

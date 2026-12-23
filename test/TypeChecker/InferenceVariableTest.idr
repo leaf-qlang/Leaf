@@ -36,11 +36,11 @@ secondInferenceTestSpan = MkSourceSpan "inference-test.rs" (MkSourcePos 2 5) (Mk
 describeVariableState : InferenceVariableState -> String
 describeVariableState variableState =
   case variableState of
-    OpenTypeVariable AnyTypeDomain rank => "open general, rank " ++ show rank
-    OpenTypeVariable IntegerLiteralDomain rank => "open integer, rank " ++ show rank
-    OpenTypeVariable FloatLiteralDomain rank => "open float, rank " ++ show rank
+    OpenTypeVariable AnyTypeDomain => "open general"
+    OpenTypeVariable IntegerLiteralDomain => "open integer"
+    OpenTypeVariable FloatLiteralDomain => "open float"
     FixedTypeVariable _ => "fixed type"
-    OpenQuantumUsage rank => "open quantum usage, rank " ++ show rank
+    OpenQuantumUsage => "open quantum usage"
     FixedQuantumUsage quantumUsageQualifier => "fixed quantum usage " ++ show quantumUsageQualifier
     ParentReference parentVariableId => "parent " ++ show parentVariableId
 
@@ -116,11 +116,11 @@ runInferenceVariableTests = runTests $ Test.do
 
   -- Fresh variables
 
-  test "fresh variables are open roots of rank 0, numbered in creation order" $
+  test "fresh variables are open roots, numbered in creation order" $
     variableStatesFromEmptyState (do
       freshTypeVariables [AnyTypeDomain, IntegerLiteralDomain, FloatLiteralDomain]
       freshQuantumUsageVariable) `shouldBe`
-      Right [(0, "open general, rank 0"), (1, "open integer, rank 0"), (2, "open float, rank 0"), (3, "open quantum usage, rank 0")]
+      Right [(0, "open general"), (1, "open integer"), (2, "open float"), (3, "open quantum usage")]
 
   test "only a general variable records the span of the node that created it" $
     anyTypeDomainVariableSpansFromEmptyState (do
@@ -135,7 +135,7 @@ runInferenceVariableTests = runTests $ Test.do
     checkerVariableStatesFromEmptyState (do
       liftInferenceOperationIntoTypeChecker (freshTypeVariables [AnyTypeDomain])
       unify inferenceTestSpan (TcVariable 0) (TcVariable 0)) `shouldBe`
-      Right [(0, "open general, rank 0")]
+      Right [(0, "open general")]
 
   test "unifying two type variables that already share a root changes nothing" $
     checkerVariableStatesFromEmptyState (do
@@ -143,14 +143,14 @@ runInferenceVariableTests = runTests $ Test.do
         freshTypeVariables [AnyTypeDomain, AnyTypeDomain]
         mergeTypeVariables inferenceTestSpan 0 1)
       unify inferenceTestSpan (TcVariable 1) (TcVariable 0)) `shouldBe`
-      Right [(0, "open general, rank 1"), (1, "parent 0")]
+      Right [(0, "open general"), (1, "parent 0")]
 
   test "unifying a qualified qbit with itself leaves its quantum usage variable open" $
     checkerVariableStatesFromEmptyState (do
       _ <- liftInferenceOperationIntoTypeChecker freshQuantumUsageVariable
       let qualifiedQbitType = TcQuantumQualifiedType (UnknownQuantumUsage 0) (TcPrimitiveType TypPrimQbit)
       unify inferenceTestSpan qualifiedQbitType qualifiedQbitType) `shouldBe`
-      Right [(0, "open quantum usage, rank 0")]
+      Right [(0, "open quantum usage")]
 
   -- Merging a variable with itself
 
@@ -158,20 +158,20 @@ runInferenceVariableTests = runTests $ Test.do
     variableStatesFromEmptyState (do
       freshTypeVariables [AnyTypeDomain]
       mergeTypeVariables inferenceTestSpan 0 0) `shouldBe`
-      Right [(0, "open general, rank 0")]
+      Right [(0, "open general")]
 
   test "merging two type variables that already share a root changes nothing" $
     variableStatesFromEmptyState (do
       freshTypeVariables [AnyTypeDomain, AnyTypeDomain]
       mergeTypeVariables inferenceTestSpan 0 1
       mergeTypeVariables inferenceTestSpan 1 0) `shouldBe`
-      Right [(0, "open general, rank 1"), (1, "parent 0")]
+      Right [(0, "open general"), (1, "parent 0")]
 
   test "merging a quantum usage variable with itself leaves it an open root" $
     variableStatesFromEmptyState (do
       _ <- freshQuantumUsageVariable
       mergeQuantumUsageVariables 0 0) `shouldBe`
-      Right [(0, "open quantum usage, rank 0")]
+      Right [(0, "open quantum usage")]
 
   -- A general variable merged with a literal variable
 
@@ -179,7 +179,7 @@ runInferenceVariableTests = runTests $ Test.do
     variableStatesFromEmptyState (do
       freshTypeVariables [AnyTypeDomain, IntegerLiteralDomain]
       mergeTypeVariables inferenceTestSpan 0 1) `shouldBe`
-      Right [(0, "open integer, rank 1"), (1, "parent 0")]
+      Right [(0, "open integer"), (1, "parent 0")]
 
   test "a general variable merged with an integer literal variable defaults to i32" $
     resultFromEmptyState (do
@@ -221,8 +221,8 @@ runInferenceVariableTests = runTests $ Test.do
 
   test "a general variable resolves to the integer type its root is fixed to" $
     resultFromEmptyState (do
-      put (stateWithVariables [(0, ParentReference 1), (1, FixedTypeVariable (TcPrimitiveType TypPrimU8))])
-      tcTypeToLeafType (TcArrayType (TcVariable 0) 3)) `shouldBe`
+      put (stateWithVariables [(0, FixedTypeVariable (TcPrimitiveType TypPrimU8)), (1, ParentReference 0)])
+      tcTypeToLeafType (TcArrayType (TcVariable 1) 3)) `shouldBe`
       Right (LeafArrayType u8Type 3)
 
   -- {integer} against {float}
@@ -246,20 +246,30 @@ runInferenceVariableTests = runTests $ Test.do
       mergeTypeVariables inferenceTestSpan 0 2) `shouldBe`
       Left (typeMismatchMessage i32Type f64Type)
 
-  -- Merging by rank
+  -- The root of merged variables
 
-  test "of two roots with equal ranks, the second goes under the first, whose rank grows by one" $
-    variableStatesFromEmptyState (do
-      freshTypeVariables [AnyTypeDomain, AnyTypeDomain]
-      mergeTypeVariables inferenceTestSpan 0 1) `shouldBe`
-      Right [(0, "open general, rank 1"), (1, "parent 0")]
+  test "of two merged variables, the first created one is the root in either order" $
+    ( variableStatesFromEmptyState (do
+        freshTypeVariables [AnyTypeDomain, AnyTypeDomain]
+        mergeTypeVariables inferenceTestSpan 0 1)
+    , variableStatesFromEmptyState (do
+        freshTypeVariables [AnyTypeDomain, AnyTypeDomain]
+        mergeTypeVariables inferenceTestSpan 1 0) ) `shouldBe`
+      ( Right [(0, "open general"), (1, "parent 0")]
+      , Right [(0, "open general"), (1, "parent 0")] )
 
-  test "a lower-ranked root goes under a higher-ranked root, whose rank stays the same" $
+  test "a variable created before a group becomes the root of that group" $
     variableStatesFromEmptyState (do
       freshTypeVariables [AnyTypeDomain, AnyTypeDomain, AnyTypeDomain]
-      mergeTypeVariables inferenceTestSpan 0 1
+      mergeTypeVariables inferenceTestSpan 1 2
       mergeTypeVariables inferenceTestSpan 2 0) `shouldBe`
-      Right [(0, "open general, rank 1"), (1, "parent 0"), (2, "parent 0")]
+      Right [(0, "open general"), (1, "parent 0"), (2, "parent 1")]
+
+  test "the first created variable stays the root when it takes the other variable's domain" $
+    variableStatesFromEmptyState (do
+      freshTypeVariables [AnyTypeDomain, IntegerLiteralDomain]
+      mergeTypeVariables inferenceTestSpan 1 0) `shouldBe`
+      Right [(0, "open integer"), (1, "parent 0")]
 
   test "merging through non-root variables merges their roots" $
     variableStatesFromEmptyState (do
@@ -267,25 +277,30 @@ runInferenceVariableTests = runTests $ Test.do
       mergeTypeVariables inferenceTestSpan 0 1
       mergeTypeVariables inferenceTestSpan 2 3
       mergeTypeVariables inferenceTestSpan 1 3) `shouldBe`
-      Right [(0, "open general, rank 2"), (1, "parent 0"), (2, "parent 0"), (3, "parent 2")]
+      Right [(0, "open general"), (1, "parent 0"), (2, "parent 0"), (3, "parent 2")]
 
   test "the root lookup returns the root and points every visited variable directly at it" $
     resultFromEmptyState (do
-      put (stateWithVariables [(0, OpenTypeVariable AnyTypeDomain 2), (1, ParentReference 0), (2, ParentReference 1), (3, ParentReference 2)])
+      put (stateWithVariables [(0, OpenTypeVariable AnyTypeDomain), (1, ParentReference 0), (2, ParentReference 1), (3, ParentReference 2)])
       (rootId, _) <- findInferenceVariableRootAndShortenPath 3
       finalState <- get
       pure (rootId, map (\(variableId, variableState) => (variableId, describeVariableState variableState))
                         (Data.SortedMap.toList finalState.inferenceVariables))) `shouldBe`
-      Right (0, [(0, "open general, rank 2"), (1, "parent 0"), (2, "parent 0"), (3, "parent 0")])
+      Right (0, [(0, "open general"), (1, "parent 0"), (2, "parent 0"), (3, "parent 0")])
 
   -- Merged quantum usage variables
 
-  test "merging two quantum usage variables puts the second under the first" $
-    variableStatesFromEmptyState (do
-      _ <- freshQuantumUsageVariable
-      _ <- freshQuantumUsageVariable
-      mergeQuantumUsageVariables 0 1) `shouldBe`
-      Right [(0, "open quantum usage, rank 1"), (1, "parent 0")]
+  test "of two merged quantum usage variables, the first created one is the root in either order" $
+    ( variableStatesFromEmptyState (do
+        _ <- freshQuantumUsageVariable
+        _ <- freshQuantumUsageVariable
+        mergeQuantumUsageVariables 0 1)
+    , variableStatesFromEmptyState (do
+        _ <- freshQuantumUsageVariable
+        _ <- freshQuantumUsageVariable
+        mergeQuantumUsageVariables 1 0) ) `shouldBe`
+      ( Right [(0, "open quantum usage"), (1, "parent 0")]
+      , Right [(0, "open quantum usage"), (1, "parent 0")] )
 
   test "a merged quantum usage variable resolves to the root of its group" $
     resultFromEmptyState (do
@@ -341,7 +356,7 @@ runInferenceVariableTests = runTests $ Test.do
       freshTypeVariables [IntegerLiteralDomain, AnyTypeDomain]
       _ <- freshQuantumUsageVariable
       defaultOpenVariables) `shouldBe`
-      Right [(0, "fixed type"), (1, "open general, rank 0"), (2, "fixed quantum usage linear")]
+      Right [(0, "fixed type"), (1, "open general"), (2, "fixed quantum usage linear")]
 
   -- The occurs check
 

@@ -48,9 +48,9 @@ checkConditionType constructName conditionSpan conditionNodeId conditionType = d
     TcVariable rootId => do
       (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
       case rootState of
-        OpenTypeVariable IntegerLiteralDomain _ =>
+        OpenTypeVariable IntegerLiteralDomain =>
           recordDeferredTypeRuleCheck (DeferredConditionCheck constructName conditionSpan conditionNodeId resolvedConditionType)
-        OpenTypeVariable FloatLiteralDomain _ => reportInvalidConditionType constructName conditionSpan conditionType
+        OpenTypeVariable FloatLiteralDomain => reportInvalidConditionType constructName conditionSpan conditionType
         _ => unreachable __FILE__ {function = "checkConditionType"} {reason = "type variable " ++ show rootId ++ " is not an open literal root after the operand check"}
     _ => reportInvalidConditionType constructName conditionSpan conditionType
 
@@ -104,10 +104,10 @@ checkForRangeElementType iterableSpan rangeType elementType = do
     TcVariable rootId => do
       (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
       case rootState of
-        OpenTypeVariable AnyTypeDomain _ => reportCouldNotInferOperandType rootId
-        OpenTypeVariable IntegerLiteralDomain _ =>
+        OpenTypeVariable AnyTypeDomain => reportCouldNotInferOperandType rootId
+        OpenTypeVariable IntegerLiteralDomain =>
           recordDeferredTypeRuleCheck (DeferredForRangeCheck iterableSpan rangeType elementType)
-        OpenTypeVariable FloatLiteralDomain _ => reportNotIterable iterableSpan rangeType
+        OpenTypeVariable FloatLiteralDomain => reportNotIterable iterableSpan rangeType
         _ => unreachable __FILE__ {function = "checkForRangeElementType"} {reason = "type variable " ++ show rootId ++ " is not an open root after resolution"}
     _ => reportNotIterable iterableSpan rangeType
 
@@ -143,13 +143,13 @@ forLoopElementType iterableSpan iterableType = do
         TcVariable rootId => do
           (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
           case rootState of
-            OpenTypeVariable AnyTypeDomain _ => reportCouldNotInferOperandType rootId
+            OpenTypeVariable AnyTypeDomain => reportCouldNotInferOperandType rootId
             _ => reportNotIterable iterableSpan resolvedIterableType
         _ => reportNotIterable iterableSpan resolvedIterableType
     TcVariable rootId => do
       (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
       case rootState of
-        OpenTypeVariable AnyTypeDomain _ => reportCouldNotInferOperandType rootId
+        OpenTypeVariable AnyTypeDomain => reportCouldNotInferOperandType rootId
         _ => reportNotIterable iterableSpan resolvedIterableType
     _ => reportNotIterable iterableSpan resolvedIterableType
 

@@ -203,8 +203,8 @@ unifyAndReturnWhetherTypesMatch sourceSpan comparingReferencedTypes expectedType
       (_, expectedRootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath expectedRootId)
       (_, actualRootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath actualRootId)
       case (expectedRootState, actualRootState) of
-        (OpenTypeVariable IntegerLiteralDomain _, OpenTypeVariable FloatLiteralDomain _) => pure False
-        (OpenTypeVariable FloatLiteralDomain _, OpenTypeVariable IntegerLiteralDomain _) => pure False
+        (OpenTypeVariable IntegerLiteralDomain, OpenTypeVariable FloatLiteralDomain) => pure False
+        (OpenTypeVariable FloatLiteralDomain, OpenTypeVariable IntegerLiteralDomain) => pure False
         _ => do
           liftInferenceOperationIntoTypeChecker (mergeTypeVariables sourceSpan expectedRootId actualRootId)
           pure True
@@ -214,7 +214,7 @@ unifyAndReturnWhetherTypesMatch sourceSpan comparingReferencedTypes expectedType
     fixTypeVariableIfTypeIsInItsDomain rootId candidateType = do
       (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
       case rootState of
-        OpenTypeVariable variableDomain _ =>
+        OpenTypeVariable variableDomain =>
           if typeIsInVariableDomain candidateType variableDomain
             then do
               checkGeneralVariableTypeHoldsNoSliceByValue rootId candidateType
@@ -371,7 +371,7 @@ checkOperandTypeCanBeInferred operandType = do
     reportIfGeneralVariableIsOpen rootId = do
       (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
       case rootState of
-        OpenTypeVariable AnyTypeDomain _ => reportCouldNotInferOperandType rootId
+        OpenTypeVariable AnyTypeDomain => reportCouldNotInferOperandType rootId
         _ => pure ()
 
 --------------------------------------------------------------------------------
