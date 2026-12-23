@@ -7,13 +7,15 @@ import Data.SortedMap
 
 import Control.Monad.State
 import Compiler.Frontend.TypeChecker.Data
-import Compiler.Frontend.TypeChecker.Helper
+import Compiler.Frontend.TypeChecker.EffectOrder
+import Compiler.Frontend.TypeChecker.InferenceVariables
 import Compiler.Frontend.TypeChecker.Numeric
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.Source
 import Compiler.Frontend.TypeChecker.TcType
+import Compiler.Frontend.TypeChecker.TypeError
 import Compiler.Frontend.Syntax.Common
 import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Token
@@ -244,8 +246,8 @@ unify sourceSpan expectedType actualType = do
 ||| to a slice reference. The coercions are recorded at the value's node, in the order they
 ||| apply: `&mut [T; n]` passed as `&[T]` records `MutableToSharedReference`, then `ArrayToSlice n`.
 export
-isAssignableTo : SourceSpan -> (valueNodeId : NodeId) -> (actual : TcType) -> (expected : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
-isAssignableTo sourceSpan valueNodeId actualType expectedType = do
+checkAssignabilityAndRecordCoercions : SourceSpan -> (valueNodeId : NodeId) -> (expected : TcType) -> (actual : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+checkAssignabilityAndRecordCoercions sourceSpan valueNodeId expectedType actualType = do
   let resolveAssignedValueType = resolveTcTypeThroughParentReferences actualType
   let resolveExpectedType = resolveTcTypeThroughParentReferences expectedType
   resolvedAssignedValueType <- liftInferenceOperationIntoTypeChecker resolveAssignedValueType

@@ -2,40 +2,39 @@ module TypeChecker.TypeTranslationTest
 
 import TestFramework
 
-import Compiler.Frontend.TypeChecker.Data
-import Compiler.Frontend.TypeChecker.Helper
 import Compiler.Frontend.TypeChecker.Type
+import Compiler.Frontend.TypeChecker.WrittenTypes
 import Data.List1
 import Desugarer.Helper
 import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.Syntax.Common
+import Compiler.Frontend.Syntax.Literal
 import Compiler.Frontend.Syntax.Type
 import Compiler.Frontend.Token
 
 %default total
 
+-- The value of an array length written as an integer literal.
+literalArrayLength : {astPhase : AstPhase} -> Expr astPhase -> Maybe Nat
+literalArrayLength (MkAstNode _ _ (ExprLiteral (MkAstNode _ _ (LiteralIntegerRaw rawLiteralText)))) = integerLiteralValue rawLiteralText
+literalArrayLength _ = Nothing
+
 -- The semantic type of a program's first parameter, once desugared.
-firstParameterType : String -> Maybe InferredType
+firstParameterType : String -> Maybe LeafType
 firstParameterType inputProgram = do
   MkAstNode _ _ (MkSourceFileNode _ sourceFileItems) <- lexParseThenDesugar "test-fixture.rs" inputProgram
   MkAstNode _ _ (ItemFunction functionDeclaration) :: _ <- Just sourceFileItems
     | _ => Nothing
   MkAstNode _ _ (NormalParameter _ _ _ parameterType) :: _ <- Just functionDeclaration.functionParameters
     | _ => Nothing
-  Just (toInferredType parameterType)
-
-firstParameterLeafType : String -> Maybe LeafType
-firstParameterLeafType inputProgram =
-  case firstParameterType inputProgram of
-    Just (ResolvedType leafType) => Just leafType
-    _ => Nothing
+  writtenLeafTypeM literalArrayLength parameterType
 
 -- The array length in the type of a program's first parameter.
 firstParameterArrayLength : String -> Maybe Nat
 firstParameterArrayLength inputProgram =
   case firstParameterType inputProgram of
-    Just (ResolvedType (LeafArrayType _ arrayLength)) => Just arrayLength
+    Just (LeafArrayType _ arrayLength) => Just arrayLength
     _ => Nothing
 
 -- Whether the referent of a program's first parameter, a reference, holds an
@@ -43,7 +42,7 @@ firstParameterArrayLength inputProgram =
 firstParameterReferentIsQualified : String -> Maybe Bool
 firstParameterReferentIsQualified inputProgram =
   case firstParameterType inputProgram of
-    Just (ResolvedType (LeafReferenceType _ referent)) => Just (qualified referent)
+    Just (LeafReferenceType _ referent) => Just (qualified referent)
     _ => Nothing
   where
     qualified : LeafType -> Bool
@@ -58,7 +57,7 @@ firstParameterReferentIsQualified inputProgram =
 firstParameterElementQuantumUsage : String -> Maybe QuantumUsageQualifier
 firstParameterElementQuantumUsage inputProgram =
   case firstParameterType inputProgram of
-    Just (ResolvedType (LeafArrayType (LeafQuantumQualifiedType quantumUsage (LeafPrimitiveType TypPrimQbit)) _)) =>
+    Just (LeafArrayType (LeafQuantumQualifiedType quantumUsage (LeafPrimitiveType TypPrimQbit)) _) =>
       Just quantumUsage
     _ => Nothing
 
@@ -88,13 +87,10 @@ runTypeTranslationTests = runTests $ Test.do
     firstParameterArrayLength "fn f(qs: [qbit; ((3usize))]) {}" `shouldBe` Just 3
 
   test "usize remains distinct from u64 during type translation" $
-    map show (firstParameterLeafType "fn f(n: usize) {}") `shouldBe` Just "usize"
+    map show (firstParameterType "fn f(n: usize) {}") `shouldBe` Just "usize"
 
   test "the largest usize count is preserved without narrowing to a host Int" $
     firstParameterArrayLength "fn f(xs: [(); 18446744073709551615usize]) {}" `shouldBe` Just 18446744073709551615
-
-  test "an out-of-range unsuffixed count is deferred to typing" $
-    firstParameterArrayLength "fn f(xs: [(); 18446744073709551616]) {}" `shouldBe` Nothing
 
   test "the qbit elements of an array are linear by default" $
     firstParameterElementQuantumUsage "fn f(qs: [qbit; 2]) {}" `shouldBe` Just QuantumUsageLinear

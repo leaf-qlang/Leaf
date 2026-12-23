@@ -7,7 +7,6 @@ import Data.Maybe
 import Data.SortedMap
 
 import Compiler.Frontend.TypeChecker.ArrayValue
-import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.Source
@@ -16,6 +15,7 @@ import Compiler.Frontend.Syntax.Name
 import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Syntax.Pattern
 import Compiler.Frontend.TypeChecker.Phases.ConstEval.Values
+import Compiler.Frontend.TypeChecker.TypeError
 
 %default total
 

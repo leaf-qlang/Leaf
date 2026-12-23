@@ -2,12 +2,12 @@ module Compiler.Frontend.TypeChecker.Phases.ConstEval.Evaluation
 
 import Control.Monad.State
 
-import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.TypeChecker.Phases.ConstEval.Values
 import Compiler.Frontend.TypeChecker.Phases.ConstEval.Memory
+import Compiler.Frontend.TypeChecker.TypeError
 
 %default total
 

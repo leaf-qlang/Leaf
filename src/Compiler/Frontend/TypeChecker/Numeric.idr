@@ -4,8 +4,8 @@ import Data.Bits
 import Data.Maybe
 
 import Compiler.Helper
-import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Type
+import Compiler.Frontend.TypeChecker.TypeError
 import Compiler.Frontend.Source
 import Compiler.Frontend.Syntax.Literal
 import Compiler.Frontend.Syntax.Operator

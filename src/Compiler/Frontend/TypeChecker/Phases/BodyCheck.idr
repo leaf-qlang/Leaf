@@ -11,7 +11,7 @@ import Control.Monad.State
 import Compiler.Frontend.Resolver.Data
 import Compiler.Frontend.TypeChecker.ConstEligibility
 import Compiler.Frontend.TypeChecker.Data
-import Compiler.Frontend.TypeChecker.Helper
+import Compiler.Frontend.TypeChecker.InferenceVariables
 import Compiler.Frontend.TypeChecker.Numeric
 import Compiler.Frontend.TypeChecker.Phases.ConstEval
 import Compiler.Frontend.TypeChecker.State
@@ -43,6 +43,8 @@ import Compiler.Frontend.TypeChecker.Phases.BodyCheck.BuiltinCallRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ControlFlowRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.BindingRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Writeback
+import Compiler.Frontend.TypeChecker.TypeError
+import Compiler.Frontend.TypeChecker.WrittenTypes
 
 %default total
 
@@ -77,18 +79,15 @@ isPreludeFunction _ = pure False
 ||| outside any loop and function, and ends with its own writeback, which commits its types
 ||| and defaults its open variables on the spot. This is sound because the resolver rejects a
 ||| constant expression that names a local declared outside it, so no variable is shared with
-||| the body. The body's inference state and return type are then put back.
+||| the body. The body's inference state is then put back.
 export
 checkInIsolatedConstContext : StateT TypeCheckerState (Either CheckFailure) a -> StateT TypeCheckerState (Either CheckFailure) a
 checkInIsolatedConstContext checkConstantExpression = do
   checkerStateOfEnclosingBody <- get
-  modify $ \currentState => { enclosingFunctionReturnType := Nothing, inferenceState := emptyInferenceState } currentState
+  modify $ \currentState => { inferenceState := emptyInferenceState } currentState
   checkResult <- checkConstantExpression
   writeBackInferenceResults
-  modify $ \currentState =>
-    { enclosingFunctionReturnType := checkerStateOfEnclosingBody.enclosingFunctionReturnType
-    , inferenceState := checkerStateOfEnclosingBody.inferenceState
-    } currentState
+  modify $ \currentState => { inferenceState := checkerStateOfEnclosingBody.inferenceState } currentState
   pure checkResult
 
 --------------------------------------------------------------------------------
@@ -287,7 +286,7 @@ mutual
         setCurrentPathDiverges False
         pushEnclosingLoop (ValueLoop Nothing)
         bodyType <- inferBlockType loopBody
-        isAssignableTo (blockTailSpanOrBlockSpan loopBody) (blockTailNodeIdOrBlockNodeId loopBody) bodyType TcUnitType
+        checkAssignabilityAndRecordCoercions (blockTailSpanOrBlockSpan loopBody) (blockTailNodeIdOrBlockNodeId loopBody) TcUnitType bodyType
         checkerStateAfterBody <- get
         popEnclosingLoop
         setEnclosingBlockStartedOnDivergedPath enclosingBlockStartedOnDivergedPathBeforeLoop
@@ -307,7 +306,7 @@ mutual
         let pathDivergedAfterCondition = checkerStateAfterCondition.inferenceState.currentPathDiverges
         pushEnclosingLoop UnitLoop
         bodyType <- inferBlockType whileBody
-        isAssignableTo (blockTailSpanOrBlockSpan whileBody) (blockTailNodeIdOrBlockNodeId whileBody) bodyType TcUnitType
+        checkAssignabilityAndRecordCoercions (blockTailSpanOrBlockSpan whileBody) (blockTailNodeIdOrBlockNodeId whileBody) TcUnitType bodyType
         popEnclosingLoop
         setCurrentPathDiverges pathDivergedAfterCondition
         pure TcUnitType
@@ -322,7 +321,7 @@ mutual
         recordLetPatternType forPattern elementType
         pushEnclosingLoop UnitLoop
         bodyType <- inferBlockType forBody
-        isAssignableTo (blockTailSpanOrBlockSpan forBody) (blockTailNodeIdOrBlockNodeId forBody) bodyType TcUnitType
+        checkAssignabilityAndRecordCoercions (blockTailSpanOrBlockSpan forBody) (blockTailNodeIdOrBlockNodeId forBody) TcUnitType bodyType
         popEnclosingLoop
         setCurrentPathDiverges pathDivergedAfterIterable
         pure TcUnitType
@@ -343,7 +342,7 @@ mutual
                 || checkerStateBeforeBreak.inferenceState.enclosingBlockStartedOnDivergedPath
         case checkerStateBeforeBreak.inferenceState.enclosingLoops of
           [] =>
-            case checkerStateBeforeBreak.enclosingFunctionReturnType of
+            case checkerStateBeforeBreak.inferenceState.enclosingFunctionReturnType of
               Nothing => liftTypeError (InvalidConstantControlFlow "break" expressionInfo.span)
               Just _ => unreachable __FILE__ {function = "inferExpression"} {reason = "post-parse validation rejects a break outside a loop"}
           UnitLoop :: _ =>
@@ -358,7 +357,7 @@ mutual
               else do
                 case breakValue of
                   Just value => checkBreakValueAgainstLoopTypeUnlessItNeverFinishes expectedBreakValueType value
-                  Nothing => isAssignableTo expressionInfo.span expressionInfo.nodeId TcUnitType expectedBreakValueType
+                  Nothing => checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedBreakValueType TcUnitType
                 checkerStateAfterBreakValue <- get
                 unless checkerStateAfterBreakValue.inferenceState.currentPathDiverges $ do
                   popEnclosingLoop
@@ -381,13 +380,13 @@ mutual
             pure TcNeverType
       ExprContinue => do
         checkerState <- get
-        case (checkerState.inferenceState.enclosingLoops, checkerState.enclosingFunctionReturnType) of
+        case (checkerState.inferenceState.enclosingLoops, checkerState.inferenceState.enclosingFunctionReturnType) of
           ([], Nothing) => liftTypeError (InvalidConstantControlFlow "continue" expressionInfo.span)
           ([], Just _) => unreachable __FILE__ {function = "inferExpression"} {reason = "post-parse validation rejects a continue outside a loop"}
           _ => pure TcNeverType
       ExprReturn returnValue => do
         checkerState <- get
-        case checkerState.enclosingFunctionReturnType of
+        case checkerState.inferenceState.enclosingFunctionReturnType of
           Nothing => liftTypeError (InvalidConstantControlFlow "return" expressionInfo.span)
           -- Desugaring appends `return ();` to a body without a final expression, even when
           -- the body has already returned on every path. When it is unreachable, its `()` is
@@ -399,7 +398,7 @@ mutual
                 if isUnitValueOfDesugaredReturn value && checkerState.inferenceState.currentPathDiverges
                   then ignore (inferNestedExpression value)
                   else checkNestedExpression returnType value
-              Nothing => isAssignableTo expressionInfo.span expressionInfo.nodeId TcUnitType returnType
+              Nothing => checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId returnType TcUnitType
             pure TcNeverType
       ExprCtrl control =>
         case control of
@@ -544,7 +543,7 @@ mutual
       Nothing => unreachable __FILE__ {function = "inferClassicalIfType"} {reason = "desugaring gives every if without else an else { () } block"}
       Just (ElseBlock desugaredElseBlock@(MkAstNode _ (MkProvenanceMetadata DesugaredElseBlock) _)) => do
         ignore (inferBlockType desugaredElseBlock)
-        isAssignableTo (blockTailSpanOrBlockSpan ifThenBlock) (blockTailNodeIdOrBlockNodeId ifThenBlock) thenType TcUnitType
+        checkAssignabilityAndRecordCoercions (blockTailSpanOrBlockSpan ifThenBlock) (blockTailNodeIdOrBlockNodeId ifThenBlock) TcUnitType thenType
         setCurrentPathDiverges pathDivergedAfterCondition
         pure TcUnitType
       Just elseBranch => do
@@ -579,7 +578,7 @@ mutual
         Nothing => do
           checkerStateAfterStatements <- get
           let blockTypeWithoutTail = if checkerStateAfterStatements.inferenceState.currentPathDiverges then TcNeverType else TcUnitType
-          isAssignableTo blockInfo.span blockInfo.nodeId blockTypeWithoutTail expectedType
+          checkAssignabilityAndRecordCoercions blockInfo.span blockInfo.nodeId expectedType blockTypeWithoutTail
           pure blockTypeWithoutTail
     checkerStateAfterBlock <- get
     let blockDiverged = checkerStateAfterBlock.inferenceState.currentPathDiverges
@@ -598,7 +597,7 @@ mutual
       Nothing => unreachable __FILE__ {function = "checkClassicalIfAgainstExpectedType"} {reason = "desugaring gives every if without else an else { () } block"}
       Just (ElseBlock (MkAstNode _ (MkProvenanceMetadata DesugaredElseBlock) _)) => do
         ifType <- inferClassicalIfType ifNode
-        isAssignableTo ifInfo.span ifInfo.nodeId ifType expectedType
+        checkAssignabilityAndRecordCoercions ifInfo.span ifInfo.nodeId expectedType ifType
         pure ifType
       Just elseBranch => do
         checkCondition "if" ifCondition
@@ -627,16 +626,17 @@ mutual
   ||| types are not joined. An `if` and a `loop` do so only when the expected type holds no
   ||| open general variable. A borrow of a new value checks that value against the type that
   ||| expectedTypeOfBorrowedOperand takes from the expected reference. Every other construct
-  ||| is inferred and then checked with isAssignableTo. Every caller passes the expected type
-  ||| of a coercion site (an argument, an annotated `let`, an assigned value, a returned
-  ||| value, a `break` value) or of a part of one, so, as in Rust, a place checked against
-  ||| an expected `&mut T` is implicitly reborrowed: `inc(rs[0])` borrows `&mut *rs[0]`. The
-  ||| explicit borrow's rule applies to it: with `rs: &[&mut i32]` it is
-  ||| MutableBorrowThroughSharedReference at the place, as `inc(&mut *rs[0])` is. The
-  ||| place's own reference is the `&mut` that the expected type requires, so only the
-  ||| references the place is reached through are checked. An expected type that is still
-  ||| open when the place is checked does not reborrow it, as in Rust, where the place is
-  ||| then moved; a move out of a place behind a reference is pass C's check.
+  ||| is inferred and then checked with checkAssignabilityAndRecordCoercions. Every caller
+  ||| passes the expected type of a coercion site (an argument, an annotated `let`, an
+  ||| assigned value, a returned value, a `break` value) or of a part of one, so, as in
+  ||| Rust, a place checked against an expected `&mut T` is implicitly reborrowed:
+  ||| `inc(rs[0])` borrows `&mut *rs[0]`. The explicit borrow's rule applies to it: with
+  ||| `rs: &[&mut i32]` it is MutableBorrowThroughSharedReference at the place, as
+  ||| `inc(&mut *rs[0])` is. The place's own reference is the `&mut` that the expected type
+  ||| requires, so only the references the place is reached through are checked. An
+  ||| expected type that is still open when the place is checked does not reborrow it, as
+  ||| in Rust, where the place is then moved; a move out of a place behind a reference is
+  ||| pass C's check.
   checkExpression : (expected : TcType) -> ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) ()
   checkExpression expectedType resolvedExpression@(MkAstNode expressionInfo expressionMetadata expressionNode) =
     case expressionNode of
@@ -644,24 +644,24 @@ mutual
         expectedPrimitive <- resolvedExpectedPrimitive expectedType
         literalType <- typeIntegerLiteral False expressionInfo rawLiteralText expectedPrimitive
         recordExpressionType expressionInfo.nodeId literalType
-        isAssignableTo expressionInfo.span expressionInfo.nodeId literalType expectedType
+        checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType literalType
       ExprLiteral (MkAstNode _ _ (LiteralFloatRaw rawLiteralText)) => do
         expectedPrimitive <- resolvedExpectedPrimitive expectedType
         literalType <- typeFloatLiteral expressionInfo.span rawLiteralText expectedPrimitive
         recordExpressionType expressionInfo.nodeId literalType
-        isAssignableTo expressionInfo.span expressionInfo.nodeId literalType expectedType
+        checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType literalType
       ExprUnary (MkAstNode _ _ UnaryNegate) (MkAstNode operandInfo _ (ExprLiteral (MkAstNode _ _ (LiteralIntegerRaw rawLiteralText)))) => do
         expectedPrimitive <- resolvedExpectedPrimitive expectedType
         negatedLiteralType <- typeIntegerLiteral True expressionInfo rawLiteralText expectedPrimitive
         recordExpressionType expressionInfo.nodeId negatedLiteralType
         recordExpressionType operandInfo.nodeId negatedLiteralType
-        isAssignableTo expressionInfo.span expressionInfo.nodeId negatedLiteralType expectedType
+        checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType negatedLiteralType
       ExprUnary (MkAstNode _ _ UnaryNegate) (MkAstNode operandInfo _ (ExprLiteral (MkAstNode _ _ (LiteralFloatRaw rawLiteralText)))) => do
         expectedPrimitive <- resolvedExpectedPrimitive expectedType
         negatedLiteralType <- typeFloatLiteral operandInfo.span rawLiteralText expectedPrimitive
         recordExpressionType expressionInfo.nodeId negatedLiteralType
         recordExpressionType operandInfo.nodeId negatedLiteralType
-        isAssignableTo expressionInfo.span expressionInfo.nodeId negatedLiteralType expectedType
+        checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType negatedLiteralType
       ExprTuple elements => do
         resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences expectedType)
         case resolvedExpectedType of
@@ -674,10 +674,10 @@ mutual
                 recordExpressionType expressionInfo.nodeId resolvedExpectedType
               else do
                 inferredType <- inferExpression resolvedExpression
-                isAssignableTo expressionInfo.span expressionInfo.nodeId inferredType expectedType
+                checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType inferredType
           _ => do
             inferredType <- inferExpression resolvedExpression
-            isAssignableTo expressionInfo.span expressionInfo.nodeId inferredType expectedType
+            checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType inferredType
       ExprArray elements => do
         resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences expectedType)
         case resolvedExpectedType of
@@ -688,10 +688,10 @@ mutual
                 recordExpressionType expressionInfo.nodeId resolvedExpectedType
               else do
                 inferredType <- inferExpression resolvedExpression
-                isAssignableTo expressionInfo.span expressionInfo.nodeId inferredType expectedType
+                checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType inferredType
           _ => do
             inferredType <- inferExpression resolvedExpression
-            isAssignableTo expressionInfo.span expressionInfo.nodeId inferredType expectedType
+            checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType inferredType
       ExprRepeatedArray element count => do
         resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences expectedType)
         case resolvedExpectedType of
@@ -701,10 +701,10 @@ mutual
             checkRepeatedElementTypeIsCopyable element.astInfo.span repeatCount expectedElementType
             let repeatedArrayType = TcArrayType expectedElementType repeatCount
             recordExpressionType expressionInfo.nodeId repeatedArrayType
-            isAssignableTo expressionInfo.span expressionInfo.nodeId repeatedArrayType expectedType
+            checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType repeatedArrayType
           _ => do
             inferredType <- inferExpression resolvedExpression
-            isAssignableTo expressionInfo.span expressionInfo.nodeId inferredType expectedType
+            checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType inferredType
       ExprBlock block => do
         blockType <- checkBlockAgainstExpectedType expectedType block
         recordExpressionType expressionInfo.nodeId blockType
@@ -719,7 +719,7 @@ mutual
             recordExpressionType expressionInfo.nodeId ifType
           else do
             inferredType <- inferExpression resolvedExpression
-            isAssignableTo expressionInfo.span expressionInfo.nodeId inferredType expectedType
+            checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType inferredType
       -- As without an expected type, the body must be `()` or `!`, a loop without a reachable
       -- break never finishes, so it is `!` and the path after it has diverged, and reachability
       -- is measured from the loop's start. As for an `if`, an expected type that still holds
@@ -735,7 +735,7 @@ mutual
             setCurrentPathDiverges False
             pushEnclosingLoop (ValueLoopWithExpectedType expectedType False)
             bodyType <- inferBlockType loopBody
-            isAssignableTo (blockTailSpanOrBlockSpan loopBody) (blockTailNodeIdOrBlockNodeId loopBody) bodyType TcUnitType
+            checkAssignabilityAndRecordCoercions (blockTailSpanOrBlockSpan loopBody) (blockTailNodeIdOrBlockNodeId loopBody) TcUnitType bodyType
             checkerStateAfterBody <- get
             popEnclosingLoop
             setEnclosingBlockStartedOnDivergedPath enclosingBlockStartedOnDivergedPathBeforeLoop
@@ -749,7 +749,7 @@ mutual
               _ => unreachable __FILE__ {function = "checkExpression"} {reason = "the loop's own ValueLoopWithExpectedType is not the innermost enclosing loop after its body"}
           else do
             inferredType <- inferExpression resolvedExpression
-            isAssignableTo expressionInfo.span expressionInfo.nodeId inferredType expectedType
+            checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType inferredType
       ExprUnary (MkAstNode _ _ (UnaryBorrow borrowKind)) operand => do
         maybeExpectedOperandType <- expectedTypeOfBorrowedOperand expectedType operand
         case maybeExpectedOperandType of
@@ -757,15 +757,15 @@ mutual
             checkExpression expectedOperandType (assert_smaller resolvedExpression operand)
             referenceType <- typeBorrow expressionInfo.span borrowKind expectedOperandType
             recordExpressionType expressionInfo.nodeId referenceType
-            isAssignableTo expressionInfo.span expressionInfo.nodeId referenceType expectedType
+            checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType referenceType
           Nothing => do
             inferredType <- inferExpression resolvedExpression
-            isAssignableTo expressionInfo.span expressionInfo.nodeId inferredType expectedType
+            checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType inferredType
       -- Only this arm types a place, so it alone can reborrow one. A local's name or a call
       -- is reached through no reference, so the reborrow check accepts it.
       _ => do
         inferredType <- inferExpression resolvedExpression
-        isAssignableTo expressionInfo.span expressionInfo.nodeId inferredType expectedType
+        checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType inferredType
         resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences expectedType)
         case resolvedExpectedType of
           TcReferenceType MutableBorrow _ => do
@@ -1038,7 +1038,7 @@ checkFunctionBody
   checkerState <- get
   case map (.symbolType) (lookup functionSymbolId checkerState.typeTables.symbols) of
     Just (ResolvedType (LeafFunctionType _ _ parameterTypes functionResultType)) => do
-      modify $ \currentState => { enclosingFunctionReturnType := Just functionResultType, inferenceState := emptyInferenceState } currentState
+      modify $ \currentState => { inferenceState := { enclosingFunctionReturnType := Just functionResultType } emptyInferenceState } currentState
       traverse_ checkConstantNamedParameter (zip functionParameters parameterTypes)
       checkBlock functionBody
       writeBackInferenceResults
@@ -1075,7 +1075,7 @@ checkConstInitializer (MkConstDeclarationNode constDocs constVisibility constNam
   checkerState <- get
   case map (.symbolType) (lookup constSymbolId checkerState.typeTables.symbols) of
     Just (ResolvedType constLeafType) => do
-      modify $ \currentState => { enclosingFunctionReturnType := Nothing, inferenceState := emptyInferenceState } currentState
+      modify $ \currentState => { inferenceState := emptyInferenceState } currentState
       checkExpression (leafTypeToTcType constLeafType) constValue
       writeBackInferenceResults
       checkerStateAfterWriteback <- get

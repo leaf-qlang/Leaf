@@ -5,6 +5,7 @@ import Data.SortedMap
 
 import Control.Monad.State
 import Compiler.Frontend.TypeChecker.Data
+import Compiler.Frontend.TypeChecker.InferenceVariables
 import Compiler.Frontend.TypeChecker.Numeric
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.Type
@@ -19,6 +20,7 @@ import Compiler.Frontend.TypeChecker.Phases.BodyCheck.AggregateRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ReferenceRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.AssignmentRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ControlFlowRules
+import Compiler.Frontend.TypeChecker.TypeError
 
 %default total
 
@@ -32,7 +34,7 @@ import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ControlFlowRules
 ||| each deferred type rule check's rule to its operands' final types, and range-check the
 ||| integer literals typed by a variable, now that their types are final; commit
 ||| expression, pattern and binder types, and classify the storage of each binder; then
-||| reset the inference state and the enclosing return type.
+||| reset the inference state.
 export
 writeBackInferenceResults : StateT TypeCheckerState (Either CheckFailure) ()
 writeBackInferenceResults = do
@@ -59,7 +61,7 @@ writeBackInferenceResults = do
   for_ binderLeafTypes $ \(binderSymbolId, binderLeafType) => do
     recordSymbolType binderSymbolId binderLeafType
     recordLocalStorage binderSymbolId binderLeafType
-  modify $ \currentState => { inferenceState := emptyInferenceState, enclosingFunctionReturnType := Nothing } currentState
+  modify $ \currentState => { inferenceState := emptyInferenceState } currentState
   where
     convertEntryToLeafType : (key, TcType) -> StateT TypeCheckerState (Either CheckFailure) (key, LeafType)
     convertEntryToLeafType (entryKey, entryType) = (entryKey,) <$> liftInferenceOperationIntoTypeChecker (tcTypeToLeafType entryType)

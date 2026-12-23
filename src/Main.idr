@@ -11,6 +11,7 @@ import Compiler.Frontend.Resolver.Data
 import Compiler.Frontend.Resolver.ResolveScopesAndNames
 import Compiler.Frontend.Resolver.Validate
 import Compiler.Frontend.TypeChecker.Data
+import Compiler.Frontend.TypeChecker.TypeError
 import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.Token
 import Compiler.Frontend.Lexer.Error

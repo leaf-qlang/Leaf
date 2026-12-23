@@ -7,7 +7,7 @@ import Control.Monad.State
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.Syntax.AST
-import Compiler.Frontend.TypeChecker.Data
+import Compiler.Frontend.TypeChecker.InferenceVariables
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.Source
@@ -15,6 +15,7 @@ import Compiler.Frontend.TypeChecker.TcType
 import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Unification
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.OperatorRules
+import Compiler.Frontend.TypeChecker.TypeError
 
 %default total
 

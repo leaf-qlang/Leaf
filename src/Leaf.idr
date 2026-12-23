@@ -13,7 +13,9 @@ import Compiler.Frontend.Resolver.ResolveScopesAndNames
 import Compiler.Frontend.Resolver.Validate
 import Compiler.Frontend.TypeChecker.ConstEligibility
 import Compiler.Frontend.TypeChecker.Data
+import Compiler.Frontend.TypeChecker.EffectOrder
 import Compiler.Frontend.TypeChecker.Helper
+import Compiler.Frontend.TypeChecker.InferenceVariables
 import Compiler.Frontend.TypeChecker.Numeric
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck
 import Compiler.Frontend.TypeChecker.Phases.ConstEval
@@ -27,7 +29,9 @@ import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.TcType
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.TypeChecker.TypeCheck
+import Compiler.Frontend.TypeChecker.TypeError
 import Compiler.Frontend.TypeChecker.Validate
+import Compiler.Frontend.TypeChecker.WrittenTypes
 import Compiler.Frontend.Validator.PostParseValidation
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.ASTPhases

@@ -15,6 +15,7 @@ import Compiler.Frontend.TypeChecker.Phases.ConstEval.Operations
 import Compiler.Frontend.TypeChecker.Phases.ConstEval.Values
 import Compiler.Frontend.TypeChecker.PreludeSignatures
 import Compiler.Frontend.TypeChecker.Type
+import Compiler.Frontend.TypeChecker.TypeError
 import Compiler.Frontend.Source
 import Compiler.Frontend.Syntax.Literal
 import Compiler.Frontend.Syntax.Operator

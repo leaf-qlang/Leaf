@@ -5,7 +5,7 @@ import Data.Maybe
 import Data.SortedMap
 
 import Control.Monad.State
-import Compiler.Frontend.TypeChecker.Data
+import Compiler.Frontend.TypeChecker.InferenceVariables
 import Compiler.Frontend.TypeChecker.Numeric
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.Type
@@ -14,6 +14,7 @@ import Compiler.Frontend.TypeChecker.TcType
 import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Token
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Unification
+import Compiler.Frontend.TypeChecker.TypeError
 
 %default total
 

@@ -9,11 +9,13 @@ import TestFramework
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.TypeChecker.Data
+import Compiler.Frontend.TypeChecker.InferenceVariables
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Unification
 import Compiler.Frontend.TypeChecker.Phases.ConstEval.Values
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.TcType
 import Compiler.Frontend.TypeChecker.Type
+import Compiler.Frontend.TypeChecker.TypeError
 import Compiler.Frontend.Source
 import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.Syntax.Common
@@ -74,7 +76,7 @@ emptyTypeTables = MkTypeTables empty empty empty empty empty empty empty empty e
 -- inference state with the result.
 runCheckerOperationFromEmptyState : StateT TypeCheckerState (Either CheckFailure) a -> Either String (InferenceState, a)
 runCheckerOperationFromEmptyState checkerOperation =
-  case runStateT (MkTypeCheckerState emptyTypeTables Nothing emptyInferenceState empty Data.SortedSet.empty empty empty) checkerOperation of
+  case runStateT (MkTypeCheckerState emptyTypeTables emptyInferenceState empty Data.SortedSet.empty empty empty) checkerOperation of
     Left (Failed typeError) => Left (show typeError)
     Left (Blocked (MkSymbolId symbolNumber)) => Left ("blocked on symbol " ++ show symbolNumber)
     Right (finalCheckerState, operationResult) => Right (finalCheckerState.inferenceState, operationResult)

@@ -6,6 +6,7 @@ import TestFramework
 
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Type
+import Compiler.Frontend.TypeChecker.TypeError
 import Compiler.Frontend.Syntax.Common
 import TypeChecker.Helper
 
@@ -310,6 +311,10 @@ signatureLengthTests : List TestResult
 signatureLengthTests = Test.do
   test "a literal length in a signature type-checks" $
     signaturesAndBodiesOutcome "fn f(qs: [qbit; 2]) -> [qbit; 2] { qs }" `shouldBe` accepted
+
+  test "a literal length above the largest usize is out of range" $
+    signaturesAndBodiesOutcome "fn f(xs: [(); 18446744073709551616]) {}"
+      `shouldBe` rejectedWith (IntegerLiteralOutOfRange 18446744073709551616 usize (spanAt 1 15))
 
   test "a constant-expression length is evaluated" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 2 + 2]) {} fn g() { let a: [i32; 4] = [0; 4]; f(a); }" `shouldBe` accepted

@@ -5,6 +5,7 @@ import Data.SortedMap
 
 import Control.Monad.State
 import Compiler.Frontend.TypeChecker.Data
+import Compiler.Frontend.TypeChecker.InferenceVariables
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.ASTData
@@ -15,6 +16,7 @@ import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.Syntax.Name
 import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Unification
+import Compiler.Frontend.TypeChecker.TypeError
 
 %default total
 

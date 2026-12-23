@@ -2,7 +2,7 @@ module TypeChecker.Phases.OwnershipEventsTest
 
 import TestFramework
 
-import Compiler.Frontend.TypeChecker.Data
+import Compiler.Frontend.TypeChecker.TypeError
 import TypeChecker.Helper
 
 %default total

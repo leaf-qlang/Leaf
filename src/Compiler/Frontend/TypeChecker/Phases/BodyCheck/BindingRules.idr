@@ -4,7 +4,7 @@ import Compiler.Helper
 import Data.List1
 
 import Control.Monad.State
-import Compiler.Frontend.TypeChecker.Data
+import Compiler.Frontend.TypeChecker.InferenceVariables
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.ASTData
@@ -18,6 +18,7 @@ import Compiler.Frontend.Syntax.Name
 import Compiler.Frontend.Syntax.Pattern
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Unification
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.LiteralAndNameRules
+import Compiler.Frontend.TypeChecker.TypeError
 
 %default total
 

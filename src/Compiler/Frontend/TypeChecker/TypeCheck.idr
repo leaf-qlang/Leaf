@@ -16,6 +16,7 @@ import Compiler.Frontend.TypeChecker.PreludeSignatures
 import Compiler.Frontend.TypeChecker.Phases.ConstEval.Values
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.Type
+import Compiler.Frontend.TypeChecker.TypeError
 import Compiler.Frontend.TypeChecker.Phases.TypedAstTranslation      -- phase T
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.ASTPhases
@@ -92,7 +93,6 @@ seedTypeCheckerState : ResolvedModule -> List ResolvedItem -> TypeCheckerState
 seedTypeCheckerState resolvedModule resolvedCodeItems =
   MkTypeCheckerState
     (seedPresetSymbolTypes (seedTypeTables resolvedModule.scopeTables))
-    Nothing
     emptyInferenceState
     (fromList (map (\sourceFileItem => (getItemSymbolId sourceFileItem, sourceFileItem)) resolvedCodeItems))
     empty

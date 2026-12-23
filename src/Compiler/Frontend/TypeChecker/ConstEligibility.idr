@@ -14,6 +14,7 @@ import Compiler.Frontend.Syntax.Literal
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.PreludeSignatures
 import Compiler.Frontend.TypeChecker.Type
+import Compiler.Frontend.TypeChecker.TypeError
 
 %default total
 

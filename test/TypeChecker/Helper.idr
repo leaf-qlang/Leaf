@@ -14,12 +14,14 @@ import Compiler.Frontend.Resolver.ResolveScopesAndNames
 import Compiler.Frontend.Resolver.Validate
 import Compiler.Frontend.TypeChecker.ArrayValue
 import Compiler.Frontend.TypeChecker.Data
+import Compiler.Frontend.TypeChecker.InferenceVariables
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck
 import Compiler.Frontend.TypeChecker.Phases.TypedAstTranslation
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.TcType
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.TypeChecker.TypeCheck
+import Compiler.Frontend.TypeChecker.TypeError
 import Compiler.Frontend.Validator.PostParseValidation
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.ASTPhases
@@ -250,7 +252,7 @@ qallocCountsInItem (MkAstNode _ _ itemNode) =
 ||| loop and a function that returns i32, on a diverged path, with an open general variable.
 enterLoopInFunctionBody : StateT TypeCheckerState (Either CheckFailure) ()
 enterLoopInFunctionBody = do
-  modify $ \currentState => { enclosingFunctionReturnType := Just (LeafPrimitiveType TypPrimI32) } currentState
+  modify $ \currentState => { inferenceState.enclosingFunctionReturnType := Just (LeafPrimitiveType TypPrimI32) } currentState
   ignore (liftInferenceOperationIntoTypeChecker (freshTypeVariable (MkSourceSpan "test-fixture.rs" (MkSourcePos 1 1) (MkSourcePos 1 1)) AnyTypeDomain))
   pushEnclosingLoop UnitLoop
   setCurrentPathDiverges True
@@ -331,7 +333,7 @@ enclosingBodyStateAfterArrayLengthCheck inputProgram = do
   (_, finalState) <- mapFst show (checkQallocCountInsideLoopInFunctionBody inputProgram)
   let inferenceState = finalState.inferenceState
   Right
-    [ "return type " ++ maybe "none" show finalState.enclosingFunctionReturnType
+    [ "return type " ++ maybe "none" show inferenceState.enclosingFunctionReturnType
     , "enclosing loops " ++ show (length inferenceState.enclosingLoops)
     , "path diverges " ++ show inferenceState.currentPathDiverges
     , "variables " ++ joinBy ", " (map describeVariable (SortedMap.toList inferenceState.inferenceVariables))

@@ -4,7 +4,7 @@ import Data.List
 import TestFramework
 
 import Compiler.Frontend.Syntax.Common
-import Compiler.Frontend.TypeChecker.Helper
+import Compiler.Frontend.TypeChecker.EffectOrder
 
 %default total
 

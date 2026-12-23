@@ -2,7 +2,7 @@ module TypeChecker.Phases.EffectsCheckTest
 
 import TestFramework
 
-import Compiler.Frontend.TypeChecker.Data
+import Compiler.Frontend.TypeChecker.TypeError
 import Compiler.Frontend.Syntax.Common
 import TypeChecker.Helper
 

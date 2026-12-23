@@ -17,6 +17,7 @@ import Compiler.Frontend.TypeChecker.Phases.ConstEval.Values
 import Compiler.Frontend.TypeChecker.Phases.ConstEval.Memory
 import Compiler.Frontend.TypeChecker.Phases.ConstEval.Evaluation
 import Compiler.Frontend.TypeChecker.Phases.ConstEval.Interpreter
+import Compiler.Frontend.TypeChecker.TypeError
 
 %default total
 

@@ -18,6 +18,7 @@ import Compiler.Frontend.TypeChecker.Phases.ConstEval
 import Compiler.Frontend.TypeChecker.Phases.ConstEval.Values
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.Type
+import Compiler.Frontend.TypeChecker.TypeError
 import TypeChecker.Helper
 
 %default total
@@ -935,7 +936,7 @@ blockOfUnitStatements statementCount finalExpression =
 ||| The value of a hand-built expression, or the first error, shown.
 handBuiltExpressionOutcome : ResolvedExpr -> Either String TestConstValue
 handBuiltExpressionOutcome expression =
-  let checkerState = MkTypeCheckerState emptyTypeTables Nothing emptyInferenceState empty empty empty empty
+  let checkerState = MkTypeCheckerState emptyTypeTables emptyInferenceState empty empty empty empty
   in case evaluateConstantExpression checkerState expression of
        Left (Failed typeError) => Left (show typeError)
        Left (Blocked (MkSymbolId symbolNumber)) => Left ("blocked on symbol " ++ show symbolNumber)

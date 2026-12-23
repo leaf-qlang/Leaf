@@ -11,6 +11,7 @@ import Compiler.Frontend.Source
 import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Token
 import Compiler.Frontend.TypeChecker.Phases.ConstEval.Values
+import Compiler.Frontend.TypeChecker.TypeError
 
 %default total
 

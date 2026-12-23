@@ -2,8 +2,8 @@ module Compiler.Frontend.TypeChecker.Phases.BodyCheck.BuiltinCallRules
 
 import Compiler.Helper
 import Control.Monad.State
-import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.State
+import Compiler.Frontend.TypeChecker.TypeError
 import Compiler.Frontend.Source
 import Compiler.Frontend.Token
 

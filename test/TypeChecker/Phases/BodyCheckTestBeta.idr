@@ -2,8 +2,8 @@ module TypeChecker.Phases.BodyCheckTestBeta
 
 import TestFramework
 
-import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Type
+import Compiler.Frontend.TypeChecker.TypeError
 import Compiler.Frontend.Syntax.Common
 import TypeChecker.Helper
 

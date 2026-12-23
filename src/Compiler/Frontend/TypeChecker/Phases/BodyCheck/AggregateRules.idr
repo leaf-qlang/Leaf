@@ -3,8 +3,8 @@ module Compiler.Frontend.TypeChecker.Phases.BodyCheck.AggregateRules
 import Data.List1
 
 import Control.Monad.State
-import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Helper
+import Compiler.Frontend.TypeChecker.InferenceVariables
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.ASTData
@@ -16,6 +16,7 @@ import Compiler.Frontend.Syntax.Literal
 import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Token
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Unification
+import Compiler.Frontend.TypeChecker.TypeError
 
 %default total
 
@@ -61,10 +62,10 @@ typeIndexing indexingSpan indexedType index indexType = do
   resolvedIndexType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences indexType)
   case resolvedIndexType of
     TcRangeType (ReversedRange _) _ => do
-      isAssignableTo index.astInfo.span index.astInfo.nodeId resolvedIndexType (TcPrimitiveType TypPrimUsize)
+      checkAssignabilityAndRecordCoercions index.astInfo.span index.astInfo.nodeId (TcPrimitiveType TypPrimUsize) resolvedIndexType
       pure elementType
     TcRangeType rangeShape _ => do
-      isAssignableTo index.astInfo.span index.astInfo.nodeId resolvedIndexType (TcRangeType rangeShape (TcPrimitiveType TypPrimUsize))
+      checkAssignabilityAndRecordCoercions index.astInfo.span index.astInfo.nodeId (TcRangeType rangeShape (TcPrimitiveType TypPrimUsize)) resolvedIndexType
       case (knownArrayLength, index.nodeValue) of
         (Just arrayLength, ExprRange maybeStart (MkAstNode _ _ rangeOperator) maybeEnd) =>
           case checkSliceRangeBounds indexingSpan index.astInfo.span arrayLength
@@ -74,7 +75,7 @@ typeIndexing indexingSpan indexedType index indexType = do
         _ => pure ()
       pure (TcSliceType elementType)
     _ => do
-      isAssignableTo index.astInfo.span index.astInfo.nodeId resolvedIndexType (TcPrimitiveType TypPrimUsize)
+      checkAssignabilityAndRecordCoercions index.astInfo.span index.astInfo.nodeId (TcPrimitiveType TypPrimUsize) resolvedIndexType
       case (knownArrayLength, integerLiteralIndexValue index) of
         (Just arrayLength, Just indexValue) =>
           when (indexValue >= arrayLength) $
