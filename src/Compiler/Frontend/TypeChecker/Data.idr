@@ -224,6 +224,7 @@ data TypeError
   | IndexOutOfBounds Integer Nat SourceSpan                    -- index, length
   | UnsizedValue LeafType SourceSpan                           -- unsized type used by value, ex: let s = a[1..3];
   | RepeatedElementNotCopyable LeafType SourceSpan             -- element type, ex: [q; 3] with q: qbit
+  | NotARange LeafType SourceSpan                              -- type of a rev operand that is not a range, ex: rev(5)
   | MissingRangeEndpoint String SourceSpan                     -- construct needing the endpoint (rev or for), ex: rev(1..)
   | BackwardsRange Integer RangeOperator Integer SourceSpan    -- start, operator, end, ex: &a[3..=1]
   | WrongPatternArity Nat Nat SourceSpan                       -- value's element count, pattern's element count
@@ -325,6 +326,8 @@ showTypeError typeError =
       at sourceSpan $ "A value of unsized type '" ++ show unsizedType ++ "' must be used through a reference."
     RepeatedElementNotCopyable elementType sourceSpan =>
       at sourceSpan $ "A value of type '" ++ show elementType ++ "' cannot be copied into each element of a repeat expression."
+    NotARange operandType sourceSpan =>
+      at sourceSpan $ "Expected a range, but found a value of type '" ++ show operandType ++ "'."
     MissingRangeEndpoint constructName sourceSpan =>
       at sourceSpan $ "The range is missing an endpoint that '" ++ constructName ++ "' needs."
     BackwardsRange rangeStart rangeOperator rangeEnd sourceSpan =>
