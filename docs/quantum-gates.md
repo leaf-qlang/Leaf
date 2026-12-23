@@ -191,7 +191,7 @@ A barrier cannot consume qubits, so its qubit arguments must be borrowed. With n
 
 ### Handling Parameterized Gates
 
-The angle arguments of parameterized gates can be of type `angle32`, `angle64` or `param` for parametric angles.
+The angle arguments of parameterized gates can be of type `angle32`, `angle64` or `param` for parametric angles. Angles support basic operations.
 
 (i) an angle is stored exactly, as a rational multiple of 2π in the [-2π, 2π) range, with a denominator of at most 2^62. The angle type `angle32` or `angle64` set the width of the OpenQASM 3 angle it is written as, e.g. `angle[32](3*pi/7)`; 
 
@@ -210,7 +210,7 @@ let x: f64 = 0.25;
 let q: qbit = U1(x as angle64, q);
 ```
 
-(iii) use turns(n, d) to write the fraction n/d of 2π; n and d are integers, d > 0. The expected type selects `angle32` or `angle64`, `angle32` by default.  A constant d above 2^62 is a compile error. The angle is kept by the compiler internally as 2π times n/d in the [-2π, 2π).
+(iii) use turns(n, d) to write the fraction n/d of 2π; n and d are integers, d > 0. The expected type selects `angle32` or `angle64`, `angle32` by default.  A constant d above 2^62 is a compile error. The angle is kept by the compiler internally as 2π times n/d in the [-2π, 2π) range.
 
 ```leaf
 turns(1, 4) = π/2;
