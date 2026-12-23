@@ -67,8 +67,9 @@ abs(), exp(), ceil(), floor(), ln(), log2(), log10(), max(), min(), round(), sqr
 ```
 Here `abs` can be applied to signed integers and floats, `min/max` apply to any numeric type, and all the other functions apply to `f32` and `f64` only. Each function is overloaded per numeric type and its result has the type of its argument(s): `sqrt(x)` is an `f32` when `x` is an `f32` and an `f64` when `x` is an `f64`, and `min(a, b)` requires `a` and `b` to have the same type. Use `as` to convert between numeric types.
 
-Complex-valued `phase()` Prelude function is often used as helper for quantum states specification:
+
+<!-- Complex-valued `phase()` Prelude function is often used as helper for quantum states specification:
 
 ```leaf
 phase(1.23) = exp(i * 1.23);
-```
+``` -->
