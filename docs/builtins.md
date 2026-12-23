@@ -46,7 +46,7 @@ The `turns(n, d)` Prelude function converts the fraction n/d of 2π into an angl
 turns(1, 4) = π/2;
 ```
 
-Parametric angles are serialized as circuit parameters (`input`), in OpenQASM 3. Declaring angle parameters in Leaf code can be done via the `Param()` Prelude built-in:
+Parametric angles are serialized as circuit parameters (`input`) in OpenQASM 3. Declaring angle parameters in Leaf code can be done via the `Param()` Prelude built-in:
 
 ```leaf
 Param("theta")
