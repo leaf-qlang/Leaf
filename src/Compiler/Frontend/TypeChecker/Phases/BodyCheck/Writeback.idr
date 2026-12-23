@@ -97,7 +97,7 @@ writeBackInferenceResults = do
       ignore (typeCast castSpan sourceType targetLeafType)
     -- The literal's variable has the {float} domain, so its final type is f32, f64 or an angle.
     checkDeferredTypeRuleCheck (DeferredFloatLiteralRangeCheck literalSpan rawLiteralText literalType) = do
-      resolvedLiteralType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences literalType)
+      resolvedLiteralType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables literalType)
       case resolvedLiteralType of
         TcPrimitiveType literalPrimitive =>
           case checkFloatLiteralRange literalPrimitive rawLiteralText literalSpan of
@@ -124,7 +124,7 @@ writeBackInferenceResults = do
       case lookup literalNodeId checkerState.inferenceState.expressionTypes of
         Nothing => unreachable __FILE__ {function = "writeBackInferenceResults"} {reason = "a recorded integer literal has no expression type"}
         Just literalType => do
-          resolvedLiteralType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences literalType)
+          resolvedLiteralType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables literalType)
           case resolvedLiteralType of
             TcPrimitiveType literalPrimitive =>
               case checkIntegerLiteralRange literalPrimitive literalValue literalSpan of

@@ -1,8 +1,6 @@
 module Compiler.Frontend.TypeChecker.TcType
 
-import Compiler.Helper
 import Data.List1
-import Data.SortedMap
 
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.ASTData
@@ -27,6 +25,13 @@ data TcQuantumUsage
   = KnownQuantumUsage QuantumUsageQualifier
   | UnknownQuantumUsage Nat                  -- Nat identifies an entry in InferenceState.inferenceVariables.
 
+-- The set of types that an unknown type (TcVariable) may still turn out to be.
+public export
+data TypeVariableDomain
+  = AnyTypeDomain                            -- any type: type of the elements of an empty array or of an unannotated, uninitialized local; has no default
+  | IntegerLiteralDomain                     -- any integer type or bit, defaults to i32
+  | FloatLiteralDomain                       -- f32, f64, angle32 or angle64, defaults to f64
+
 public export
 data TcType
   = TcPrimitiveType TypPrimName
@@ -41,33 +46,25 @@ data TcType
   | TcQuantumQualifiedType TcQuantumUsage TcType
   | TcNeverType
   | TcStringLiteralType
-  | TcVariable Nat                           -- an unknown type; Nat identifies an entry in InferenceState.inferenceVariables
+  | TcVariable TypeVariableDomain Nat        -- an unknown type, with the types it may still turn out to be; Nat identifies an entry in InferenceState.inferenceVariables
 
--- The set of types that an unknown type (TcVariable) may still turn out to be.
+-- An inference variable is a placeholder for something the type checker may not know yet.
+-- A variable is open until it is fixed. Merging two open variables, which records that
+-- they stand for the same unknown, fixes one of them to the other. A general type variable
+-- is fixed to the literal variable it meets, never the other way round, so the domain in a
+-- TcVariable never changes.
 public export
-data TypeVariableDomain
-  = AnyTypeDomain                            -- any type: type of the elements of an empty array or of an unannotated, uninitialized local; has no default
-  | IntegerLiteralDomain                     -- any integer type or bit, defaults to i32
-  | FloatLiteralDomain                       -- f32, f64, angle32 or angle64, defaults to f64
-
--- Merged variables form union-find trees: each non-root variable stores its
--- parent's ID, and the root holds the shared inference state. Merging two roots
--- keeps the lower-numbered one, so a root is the first created variable of its
--- tree, and a parent's ID is always lower than its child's.
-public export
-data InferenceVariableState                         -- An inference variable is a placeholder for something the type checker may not know yet. 
-  = OpenTypeVariable TypeVariableDomain             -- unknown type; stores allowed types
-  | FixedTypeVariable TcType                        -- stores the inferred type
+data InferenceVariableState
+  = OpenTypeVariable TypeVariableDomain             -- unknown type; the same domain as in the variable's TcVariable
+  | FixedTypeVariable TcType                        -- stores the inferred type, which may be or hold other variables
   | OpenQuantumUsage                                -- unknown linear/affine qualifier
-  | FixedQuantumUsage QuantumUsageQualifier         -- stores the inferred linear/affine qualifier
-  | ParentReference Nat                             -- parent variable ID; follow it to the shared inference state
-                                                    -- Both variables represent types, or both quantum usage qualifiers.
+  | FixedQuantumUsage TcQuantumUsage                -- stores the inferred linear/affine qualifier, or the unknown one it was merged with
 
 --------------------------------------------------------------------------------
 -- Functions over resolved checker-internal types
 --------------------------------------------------------------------------------
 -- Pure functions over a TcType already resolved with
--- resolveTcTypeThroughParentReferences. removeQuantumUsageFromResolvedType and
+-- resolveTcTypeThroughFixedVariables. removeQuantumUsageFromResolvedType and
 -- resolvedTypeHoldsOwnedQbit are the TcType counterparts of removeQuantumUsage and
 -- hasOwnedQbit in Compiler.Frontend.TypeChecker.Type. resolvedTcTypeToDiagnosticLeafType
 -- gives the LeafType a diagnostic shows: an open {integer} variable shows as i32 and an
@@ -174,8 +171,8 @@ referenceTypesAround resolvedType =
     _ => []
 
 export
-resolvedTcTypeToDiagnosticLeafType : SortedMap Nat InferenceVariableState -> TcType -> Maybe LeafType
-resolvedTcTypeToDiagnosticLeafType inferenceVariables tcType =
+resolvedTcTypeToDiagnosticLeafType : TcType -> Maybe LeafType
+resolvedTcTypeToDiagnosticLeafType tcType =
   case tcType of
     TcPrimitiveType primitiveName => Just (LeafPrimitiveType primitiveName)
     TcNamedType symbolId => Just (LeafNamedType symbolId)
@@ -193,15 +190,9 @@ resolvedTcTypeToDiagnosticLeafType inferenceVariables tcType =
       LeafQuantumQualifiedType QuantumUsageLinear <$> recur qualifiedType
     TcNeverType => Just LeafNeverType
     TcStringLiteralType => Just LeafStringLiteralType
-    TcVariable rootId =>
-      case lookup rootId inferenceVariables of
-        Just (OpenTypeVariable IntegerLiteralDomain) => Just (LeafPrimitiveType TypPrimI32)
-        Just (OpenTypeVariable FloatLiteralDomain) => Just (LeafPrimitiveType TypPrimF64)
-        Just (OpenTypeVariable AnyTypeDomain) => Nothing
-        _ =>
-          unreachable __FILE__
-            {function = "resolvedTcTypeToDiagnosticLeafType"}
-            {reason = "type variable " ++ show rootId ++ " is not an open root after resolution"}
+    TcVariable IntegerLiteralDomain _ => Just (LeafPrimitiveType TypPrimI32)
+    TcVariable FloatLiteralDomain _ => Just (LeafPrimitiveType TypPrimF64)
+    TcVariable AnyTypeDomain _ => Nothing
   where
     recur : TcType -> Maybe LeafType
-    recur componentType = resolvedTcTypeToDiagnosticLeafType inferenceVariables (assert_smaller tcType componentType)
+    recur componentType = resolvedTcTypeToDiagnosticLeafType (assert_smaller tcType componentType)

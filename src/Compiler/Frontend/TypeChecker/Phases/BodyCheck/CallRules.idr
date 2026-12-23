@@ -32,13 +32,12 @@ import Compiler.Frontend.TypeChecker.TypeError
 export
 calledFunctionParameterAndResultTypes : (callSpan : SourceSpan) -> (calleeType : TcType) -> StateT TypeCheckerState (Either CheckFailure) (List TcType, TcType)
 calledFunctionParameterAndResultTypes callSpan calleeType = do
-  resolvedCalleeType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences calleeType)
+  resolvedCalleeType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables calleeType)
   case typeBehindAllReferences resolvedCalleeType of
     TcFunctionType _ _ parameterTypes resultType => pure (parameterTypes, resultType)
     calledTypeBehindReferences => do
       checkOperandTypeCanBeInferred calledTypeBehindReferences
-      checkerState <- get
-      case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables resolvedCalleeType of
+      case resolvedTcTypeToDiagnosticLeafType resolvedCalleeType of
         Just calleeLeafType => liftTypeError (NotCallable calleeLeafType callSpan)
         Nothing => liftTypeError (CannotInferType callSpan)
 

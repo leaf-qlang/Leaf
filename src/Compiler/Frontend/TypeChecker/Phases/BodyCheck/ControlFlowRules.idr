@@ -1,6 +1,5 @@
 module Compiler.Frontend.TypeChecker.Phases.BodyCheck.ControlFlowRules
 
-import Compiler.Helper
 import Data.Maybe
 
 import Control.Monad.State
@@ -28,9 +27,8 @@ import Compiler.Frontend.TypeChecker.TypeError
 
 reportInvalidConditionType : (constructName : String) -> (conditionSpan : SourceSpan) -> (conditionType : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
 reportInvalidConditionType constructName conditionSpan conditionType = do
-  resolvedConditionType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences conditionType)
-  checkerState <- get
-  case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables resolvedConditionType of
+  resolvedConditionType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables conditionType)
+  case resolvedTcTypeToDiagnosticLeafType resolvedConditionType of
     Just conditionLeafType => liftTypeError (InvalidConditionType constructName conditionLeafType conditionSpan)
     Nothing => liftTypeError (CannotInferType conditionSpan)
 
@@ -42,18 +40,14 @@ checkConditionType : (constructName : String) ->
                      StateT TypeCheckerState (Either CheckFailure) ()
 checkConditionType constructName conditionSpan conditionNodeId conditionType = do
   checkOperandTypeCanBeInferred conditionType
-  resolvedConditionType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences conditionType)
+  resolvedConditionType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables conditionType)
   case resolvedConditionType of
     TcPrimitiveType TypPrimBool => pure ()
     TcPrimitiveType TypPrimBit => recordCoercion conditionNodeId BitToBool
     TcNeverType => pure ()
-    TcVariable rootId => do
-      (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
-      case rootState of
-        OpenTypeVariable IntegerLiteralDomain =>
-          recordDeferredTypeRuleCheck (DeferredConditionCheck constructName conditionSpan conditionNodeId resolvedConditionType)
-        OpenTypeVariable FloatLiteralDomain => reportInvalidConditionType constructName conditionSpan conditionType
-        _ => unreachable __FILE__ {function = "checkConditionType"} {reason = "type variable " ++ show rootId ++ " is not an open literal root after the operand check"}
+    TcVariable IntegerLiteralDomain _ =>
+      recordDeferredTypeRuleCheck (DeferredConditionCheck constructName conditionSpan conditionNodeId resolvedConditionType)
+    TcVariable FloatLiteralDomain _ => reportInvalidConditionType constructName conditionSpan conditionType
     _ => reportInvalidConditionType constructName conditionSpan conditionType
 
 ||| Where a block's value comes from, for a diagnostic about that value: its tail expression, or the whole block when it has no tail.
@@ -86,9 +80,8 @@ elseBranchValueSpan elseBranch =
 
 reportNotIterable : (iterableSpan : SourceSpan) -> (iterableType : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
 reportNotIterable iterableSpan iterableType = do
-  resolvedIterableType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences iterableType)
-  checkerState <- get
-  case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables resolvedIterableType of
+  resolvedIterableType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables iterableType)
+  case resolvedTcTypeToDiagnosticLeafType resolvedIterableType of
     Just iterableLeafType => liftTypeError (NotIterable iterableLeafType iterableSpan)
     Nothing => liftTypeError (CannotInferType iterableSpan)
 
@@ -98,19 +91,15 @@ reportNotIterable iterableSpan iterableType = do
 export
 checkForRangeElementType : (iterableSpan : SourceSpan) -> (rangeType : TcType) -> (elementType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkForRangeElementType iterableSpan rangeType elementType = do
-  resolvedElementType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences elementType)
+  resolvedElementType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables elementType)
   case resolvedElementType of
     TcPrimitiveType elementPrimitive =>
       unless (isJust (integerBitWidth elementPrimitive)) $ reportNotIterable iterableSpan rangeType
     TcNeverType => pure ()
-    TcVariable rootId => do
-      (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
-      case rootState of
-        OpenTypeVariable AnyTypeDomain => reportCouldNotInferOperandType rootId
-        OpenTypeVariable IntegerLiteralDomain =>
-          recordDeferredTypeRuleCheck (DeferredForRangeCheck iterableSpan rangeType elementType)
-        OpenTypeVariable FloatLiteralDomain => reportNotIterable iterableSpan rangeType
-        _ => unreachable __FILE__ {function = "checkForRangeElementType"} {reason = "type variable " ++ show rootId ++ " is not an open root after resolution"}
+    TcVariable AnyTypeDomain variableId => reportCouldNotInferOperandType variableId
+    TcVariable IntegerLiteralDomain _ =>
+      recordDeferredTypeRuleCheck (DeferredForRangeCheck iterableSpan rangeType elementType)
+    TcVariable FloatLiteralDomain _ => reportNotIterable iterableSpan rangeType
     _ => reportNotIterable iterableSpan rangeType
 
 ||| The type a `for` binder takes from the value it iterates. A range with a start gives its
@@ -123,7 +112,7 @@ checkForRangeElementType iterableSpan rangeType elementType = do
 export
 forLoopElementType : (iterableSpan : SourceSpan) -> (iterableType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
 forLoopElementType iterableSpan iterableType = do
-  resolvedIterableType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences iterableType)
+  resolvedIterableType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables iterableType)
   case resolvedIterableType of
     TcRangeType (BoundedRange _) elementType => do
       checkForRangeElementType iterableSpan resolvedIterableType elementType
@@ -142,17 +131,9 @@ forLoopElementType iterableSpan iterableType = do
       case referencedType of
         TcArrayType elementType _ => pure (TcReferenceType borrowKind (removeQuantumUsageFromResolvedType elementType))
         TcSliceType elementType => pure (TcReferenceType borrowKind (removeQuantumUsageFromResolvedType elementType))
-        TcVariable rootId => do
-          (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
-          case rootState of
-            OpenTypeVariable AnyTypeDomain => reportCouldNotInferOperandType rootId
-            _ => reportNotIterable iterableSpan resolvedIterableType
+        TcVariable AnyTypeDomain variableId => reportCouldNotInferOperandType variableId
         _ => reportNotIterable iterableSpan resolvedIterableType
-    TcVariable rootId => do
-      (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
-      case rootState of
-        OpenTypeVariable AnyTypeDomain => reportCouldNotInferOperandType rootId
-        _ => reportNotIterable iterableSpan resolvedIterableType
+    TcVariable AnyTypeDomain variableId => reportCouldNotInferOperandType variableId
     _ => reportNotIterable iterableSpan resolvedIterableType
 
 --------------------------------------------------------------------------------

@@ -44,25 +44,21 @@ supportKindListsAreEqualAsSets firstSupportKinds secondSupportKinds =
 export
 typeHoldsNoOpenGeneralVariable : TcType -> StateT TypeCheckerState (Either CheckFailure) Bool
 typeHoldsNoOpenGeneralVariable tcType = do
-  resolvedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences tcType)
-  checkerState <- get
-  pure (isJust (resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables resolvedType))
+  resolvedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables tcType)
+  pure (isJust (resolvedTcTypeToDiagnosticLeafType resolvedType))
 
 reportTypeMismatch : SourceSpan -> (expected : TcType) -> (actual : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
 reportTypeMismatch sourceSpan expectedType actualType = do
-  resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences expectedType)
-  resolvedActualType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences actualType)
-  checkerState <- get
-  let inferenceVariables = checkerState.inferenceState.inferenceVariables
-  case (resolvedTcTypeToDiagnosticLeafType inferenceVariables resolvedExpectedType,
-        resolvedTcTypeToDiagnosticLeafType inferenceVariables resolvedActualType) of
+  resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables expectedType)
+  resolvedActualType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables actualType)
+  case (resolvedTcTypeToDiagnosticLeafType resolvedExpectedType,
+        resolvedTcTypeToDiagnosticLeafType resolvedActualType) of
     (Just expectedLeafType, Just actualLeafType) => liftTypeError (TypeMismatch expectedLeafType actualLeafType sourceSpan)
     _ => liftTypeError (CannotInferType sourceSpan)
 
 reportUnsizedValue : (valueSpan : SourceSpan) -> (resolvedSliceType : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
-reportUnsizedValue valueSpan resolvedSliceType = do
-  checkerState <- get
-  case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables resolvedSliceType of
+reportUnsizedValue valueSpan resolvedSliceType =
+  case resolvedTcTypeToDiagnosticLeafType resolvedSliceType of
     Just sliceLeafType => liftTypeError (UnsizedValue sliceLeafType valueSpan)
     Nothing => liftTypeError (CannotInferType valueSpan)
 
@@ -70,30 +66,31 @@ reportUnsizedValue valueSpan resolvedSliceType = do
 ||| component or a local without a written type. A value is held by value, so its type may
 ||| not be or hold a slice, which a reference annotation could otherwise give it: in `let x;
 ||| let r: &[i32] = &x;` the variable would make `x` a `[i32]`.
-checkGeneralVariableTypeHoldsNoSliceByValue : (rootId : Nat) -> (candidateType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
-checkGeneralVariableTypeHoldsNoSliceByValue rootId candidateType =
+checkGeneralVariableTypeHoldsNoSliceByValue : (variableId : Nat) -> (candidateType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+checkGeneralVariableTypeHoldsNoSliceByValue variableId candidateType =
   case firstSliceTypeHeldByValue candidateType of
     Nothing => pure ()
     Just sliceType => do
       checkerState <- get
-      case lookup rootId checkerState.inferenceState.anyTypeDomainVariableSpans of
+      case lookup variableId checkerState.inferenceState.anyTypeDomainVariableSpans of
         Just reportSpan => reportUnsizedValue reportSpan sliceType
-        Nothing => unreachable __FILE__ {function = "checkGeneralVariableTypeHoldsNoSliceByValue"} {reason = "general variable " ++ show rootId ++ " has no report span"}
+        Nothing => unreachable __FILE__ {function = "checkGeneralVariableTypeHoldsNoSliceByValue"} {reason = "general variable " ++ show variableId ++ " has no report span"}
 
 export
-unifyQuantumUsagesAndReturnWhetherTheyMatch : (expected : TcQuantumUsage) -> (actual : TcQuantumUsage) -> StateT TypeCheckerState (Either CheckFailure) Bool
+unifyQuantumUsagesAndReturnWhetherTheyMatch : (resolvedExpected : TcQuantumUsage) -> (resolvedActual : TcQuantumUsage) -> StateT TypeCheckerState (Either CheckFailure) Bool
 unifyQuantumUsagesAndReturnWhetherTheyMatch expectedQuantumUsage actualQuantumUsage =
   case (expectedQuantumUsage, actualQuantumUsage) of
     (KnownQuantumUsage expectedQualifier, KnownQuantumUsage actualQualifier) =>
       pure (expectedQualifier == actualQualifier)
-    (UnknownQuantumUsage expectedRootId, KnownQuantumUsage actualQualifier) => do
-      liftInferenceOperationIntoTypeChecker (recordInferenceVariableState expectedRootId (FixedQuantumUsage actualQualifier))
+    (UnknownQuantumUsage expectedVariableId, KnownQuantumUsage _) => do
+      liftInferenceOperationIntoTypeChecker (recordInferenceVariableState expectedVariableId (FixedQuantumUsage actualQuantumUsage))
       pure True
-    (KnownQuantumUsage expectedQualifier, UnknownQuantumUsage actualRootId) => do
-      liftInferenceOperationIntoTypeChecker (recordInferenceVariableState actualRootId (FixedQuantumUsage expectedQualifier))
+    (KnownQuantumUsage _, UnknownQuantumUsage actualVariableId) => do
+      liftInferenceOperationIntoTypeChecker (recordInferenceVariableState actualVariableId (FixedQuantumUsage expectedQuantumUsage))
       pure True
-    (UnknownQuantumUsage expectedRootId, UnknownQuantumUsage actualRootId) => do
-      liftInferenceOperationIntoTypeChecker (mergeQuantumUsageVariables expectedRootId actualRootId)
+    (UnknownQuantumUsage expectedVariableId, UnknownQuantumUsage actualVariableId) => do
+      unless (expectedVariableId == actualVariableId) $
+        liftInferenceOperationIntoTypeChecker (recordInferenceVariableState actualVariableId (FixedQuantumUsage expectedQuantumUsage))
       pure True
 
 ||| Gives every bare qubit, one without a quantum usage qualifier, in an owned position of
@@ -124,13 +121,27 @@ addUnknownQuantumUsageToBareOwnedQbits resolvedType =
 export
 unifyAndReturnWhetherTypesMatch : SourceSpan -> (comparingReferencedTypes : Bool) -> (expected : TcType) -> (actual : TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
 unifyAndReturnWhetherTypesMatch sourceSpan comparingReferencedTypes expectedType actualType = do
-  resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences expectedType)
-  resolvedActualType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences actualType)
+  resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables expectedType)
+  resolvedActualType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables actualType)
   case (resolvedExpectedType, resolvedActualType) of
-    (TcVariable expectedRootId, TcVariable actualRootId) =>
-      mergeTypeVariablesUnlessLiteralDomainsClash expectedRootId actualRootId
-    (TcVariable expectedRootId, _) => fixTypeVariableIfTypeIsInItsDomain expectedRootId resolvedActualType
-    (_, TcVariable actualRootId) => fixTypeVariableIfTypeIsInItsDomain actualRootId resolvedExpectedType
+    (TcVariable expectedDomain expectedVariableId, TcVariable actualDomain actualVariableId) =>
+      case (expectedDomain, actualDomain) of
+        (IntegerLiteralDomain, FloatLiteralDomain) => pure False
+        (FloatLiteralDomain, IntegerLiteralDomain) => pure False
+        (AnyTypeDomain, IntegerLiteralDomain) => mergeTypeVariableInto resolvedActualType expectedVariableId
+        (AnyTypeDomain, FloatLiteralDomain) => mergeTypeVariableInto resolvedActualType expectedVariableId
+        (IntegerLiteralDomain, AnyTypeDomain) => mergeTypeVariableInto resolvedExpectedType actualVariableId
+        (FloatLiteralDomain, AnyTypeDomain) => mergeTypeVariableInto resolvedExpectedType actualVariableId
+        -- Both have the same domain. Variables are numbered in creation order, and the first
+        -- created one stays open whatever the order of the merges. A CannotInferType is
+        -- reported at its report span, so it does not depend on that order either.
+        _ =>
+          case compare expectedVariableId actualVariableId of
+            LT => mergeTypeVariableInto resolvedExpectedType actualVariableId
+            GT => mergeTypeVariableInto resolvedActualType expectedVariableId
+            EQ => pure True
+    (TcVariable expectedDomain expectedVariableId, _) => fixTypeVariableIfTypeIsInItsDomain expectedDomain expectedVariableId resolvedActualType
+    (_, TcVariable actualDomain actualVariableId) => fixTypeVariableIfTypeIsInItsDomain actualDomain actualVariableId resolvedExpectedType
     (TcPrimitiveType expectedPrimitive, TcPrimitiveType actualPrimitive) => pure (expectedPrimitive == actualPrimitive)
     (TcNamedType expectedSymbolId, TcNamedType actualSymbolId) => pure (expectedSymbolId == actualSymbolId)
     (TcUnitType, TcUnitType) => pure True
@@ -198,40 +209,25 @@ unifyAndReturnWhetherTypesMatch sourceSpan comparingReferencedTypes expectedType
         else pure False
     unifyComponentLists _ _ _ = pure False
 
-    -- An {integer} and a {float} variable share no type. Checking it here, rather than
-    -- letting mergeTypeVariables report it, keeps the report on the whole types.
-    mergeTypeVariablesUnlessLiteralDomainsClash : (expectedRootId : Nat) -> (actualRootId : Nat) -> StateT TypeCheckerState (Either CheckFailure) Bool
-    mergeTypeVariablesUnlessLiteralDomainsClash expectedRootId actualRootId = do
-      (_, expectedRootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath expectedRootId)
-      (_, actualRootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath actualRootId)
-      case (expectedRootState, actualRootState) of
-        (OpenTypeVariable IntegerLiteralDomain, OpenTypeVariable FloatLiteralDomain) => pure False
-        (OpenTypeVariable FloatLiteralDomain, OpenTypeVariable IntegerLiteralDomain) => pure False
-        _ => do
-          liftInferenceOperationIntoTypeChecker (mergeTypeVariables sourceSpan expectedRootId actualRootId)
-          pure True
+    mergeTypeVariableInto : (variableThatStaysOpen : TcType) -> (mergedVariableId : Nat) -> StateT TypeCheckerState (Either CheckFailure) Bool
+    mergeTypeVariableInto variableThatStaysOpen mergedVariableId = do
+      liftInferenceOperationIntoTypeChecker (recordInferenceVariableState mergedVariableId (FixedTypeVariable variableThatStaysOpen))
+      pure True
 
-    -- The occurs check runs before the root is fixed, so no variable stands for an infinite type.
-    fixTypeVariableIfTypeIsInItsDomain : (rootId : Nat) -> (candidateType : TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
-    fixTypeVariableIfTypeIsInItsDomain rootId candidateType = do
-      (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
-      case rootState of
-        OpenTypeVariable variableDomain =>
-          if typeIsInVariableDomain candidateType variableDomain
-            then do
-              checkGeneralVariableTypeHoldsNoSliceByValue rootId candidateType
-              fixedType <-
-                if comparingReferencedTypes
-                  then liftInferenceOperationIntoTypeChecker (addUnknownQuantumUsageToBareOwnedQbits candidateType)
-                  else pure candidateType
-              liftInferenceOperationIntoTypeChecker (checkVariableDoesNotOccurInType sourceSpan rootId fixedType)
-              liftInferenceOperationIntoTypeChecker (recordInferenceVariableState rootId (FixedTypeVariable fixedType))
-              pure True
-            else pure False
-        _ =>
-          unreachable __FILE__
-            {function = "unifyAndReturnWhetherTypesMatch"}
-            {reason = "type variable " ++ show rootId ++ " is not an open root after resolution"}
+    -- The occurs check runs before the variable is fixed, so no variable stands for an infinite type.
+    fixTypeVariableIfTypeIsInItsDomain : TypeVariableDomain -> (variableId : Nat) -> (candidateType : TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
+    fixTypeVariableIfTypeIsInItsDomain variableDomain variableId candidateType =
+      if typeIsInVariableDomain candidateType variableDomain
+        then do
+          checkGeneralVariableTypeHoldsNoSliceByValue variableId candidateType
+          fixedType <-
+            if comparingReferencedTypes
+              then liftInferenceOperationIntoTypeChecker (addUnknownQuantumUsageToBareOwnedQbits candidateType)
+              else pure candidateType
+          liftInferenceOperationIntoTypeChecker (checkVariableDoesNotOccurInType sourceSpan variableId fixedType)
+          liftInferenceOperationIntoTypeChecker (recordInferenceVariableState variableId (FixedTypeVariable fixedType))
+          pure True
+        else pure False
 
 export
 unify : SourceSpan -> (expected : TcType) -> (actual : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
@@ -248,8 +244,8 @@ unify sourceSpan expectedType actualType = do
 export
 checkAssignabilityAndRecordCoercions : SourceSpan -> (valueNodeId : NodeId) -> (expected : TcType) -> (actual : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkAssignabilityAndRecordCoercions sourceSpan valueNodeId expectedType actualType = do
-  let resolveAssignedValueType = resolveTcTypeThroughParentReferences actualType
-  let resolveExpectedType = resolveTcTypeThroughParentReferences expectedType
+  let resolveAssignedValueType = resolveTcTypeThroughFixedVariables actualType
+  let resolveExpectedType = resolveTcTypeThroughFixedVariables expectedType
   resolvedAssignedValueType <- liftInferenceOperationIntoTypeChecker resolveAssignedValueType
   resolvedExpectedType <- liftInferenceOperationIntoTypeChecker resolveExpectedType
   case (resolvedAssignedValueType, resolvedExpectedType) of
@@ -290,8 +286,8 @@ checkAssignabilityAndRecordCoercions sourceSpan valueNodeId expectedType actualT
 
 joinTypesAndReturnNothingIfIncompatible : SourceSpan -> (firstAlternative : TcType) -> (secondAlternative : TcType) -> StateT TypeCheckerState (Either CheckFailure) (Maybe TcType)
 joinTypesAndReturnNothingIfIncompatible sourceSpan firstAlternativeType secondAlternativeType = do
-  resolvedFirstAlternativeType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences firstAlternativeType)
-  resolvedSecondAlternativeType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences secondAlternativeType)
+  resolvedFirstAlternativeType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables firstAlternativeType)
+  resolvedSecondAlternativeType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables secondAlternativeType)
   case (resolvedFirstAlternativeType, resolvedSecondAlternativeType) of
     (TcNeverType, _) => pure (Just resolvedSecondAlternativeType)
     (_, TcNeverType) => pure (Just resolvedFirstAlternativeType)
@@ -348,12 +344,12 @@ joinTypes sourceSpan firstAlternativeType secondAlternativeType = do
 --------------------------------------------------------------------------------
 
 export
-reportCouldNotInferOperandType : (rootId : Nat) -> StateT TypeCheckerState (Either CheckFailure) a
-reportCouldNotInferOperandType rootId = do
+reportCouldNotInferOperandType : (variableId : Nat) -> StateT TypeCheckerState (Either CheckFailure) a
+reportCouldNotInferOperandType variableId = do
   checkerState <- get
-  case lookup rootId checkerState.inferenceState.anyTypeDomainVariableSpans of
+  case lookup variableId checkerState.inferenceState.anyTypeDomainVariableSpans of
     Just reportSpan => liftTypeError (CannotInferType reportSpan)
-    Nothing => unreachable __FILE__ {function = "reportCouldNotInferOperandType"} {reason = "general variable " ++ show rootId ++ " has no report span"}
+    Nothing => unreachable __FILE__ {function = "reportCouldNotInferOperandType"} {reason = "general variable " ++ show variableId ++ " has no report span"}
 
 ||| An operand typed by a general variable that is still open, or by a reference to one,
 ||| is CannotInferType at that variable's report span, the binding whose type needs an
@@ -363,18 +359,11 @@ reportCouldNotInferOperandType rootId = do
 export
 checkOperandTypeCanBeInferred : (operandType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkOperandTypeCanBeInferred operandType = do
-  resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences operandType)
+  resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables operandType)
   case resolvedOperandType of
-    TcVariable rootId => reportIfGeneralVariableIsOpen rootId
-    TcReferenceType _ (TcVariable rootId) => reportIfGeneralVariableIsOpen rootId
+    TcVariable AnyTypeDomain variableId => reportCouldNotInferOperandType variableId
+    TcReferenceType _ (TcVariable AnyTypeDomain variableId) => reportCouldNotInferOperandType variableId
     _ => pure ()
-  where
-    reportIfGeneralVariableIsOpen : (rootId : Nat) -> StateT TypeCheckerState (Either CheckFailure) ()
-    reportIfGeneralVariableIsOpen rootId = do
-      (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
-      case rootState of
-        OpenTypeVariable AnyTypeDomain => reportCouldNotInferOperandType rootId
-        _ => pure ()
 
 --------------------------------------------------------------------------------
 -- Pass B: values held by value
@@ -391,12 +380,11 @@ checkOperandTypeCanBeInferred operandType = do
 export
 checkValueTypeHoldsNoSliceByValue : (valueSpan : SourceSpan) -> (valueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkValueTypeHoldsNoSliceByValue valueSpan valueType = do
-  resolvedValueType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences valueType)
+  resolvedValueType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables valueType)
   case firstSliceTypeHeldByValue resolvedValueType of
-    Just sliceType => do
-      checkerState <- get
+    Just sliceType =>
       -- The conversion fails exactly when the type still holds an open general variable.
-      case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables sliceType of
+      case resolvedTcTypeToDiagnosticLeafType sliceType of
         Just sliceLeafType => liftTypeError (UnsizedValue sliceLeafType valueSpan)
         Nothing => recordDeferredTypeRuleCheck (DeferredUnsizedValueCheck valueSpan valueType)
     Nothing => pure ()

@@ -21,9 +21,8 @@ import Compiler.Frontend.Token
 -- Inference variables
 --------------------------------------------------------------------------------
 -- Tracks unknown types and quantum usage qualifiers during type checking.
--- Creates inference variables, merges them (records that they represent the same
--- unknown), resolves them, checks for infinite types, applies defaults, and
--- converts resolved types to LeafType.
+-- Creates inference variables, resolves them, checks for infinite types, applies
+-- defaults, and converts resolved types to LeafType. Unification fixes and merges them.
 --------------------------------------------------------------------------------
 
 export
@@ -58,7 +57,7 @@ freshTypeVariable creatingNodeSpan variableDomain = do
       \currentState => { anyTypeDomainVariableSpans := insert variableId creatingNodeSpan currentState.anyTypeDomainVariableSpans } currentState
     IntegerLiteralDomain => pure ()
     FloatLiteralDomain => pure ()
-  pure (TcVariable variableId)
+  pure (TcVariable variableDomain variableId)
 
 export
 freshQuantumUsageVariable : StateT InferenceState (Either TypeError) TcQuantumUsage
@@ -66,121 +65,27 @@ freshQuantumUsageVariable = do
   variableId <- allocateInferenceVariable OpenQuantumUsage
   pure (UnknownQuantumUsage variableId)
 
-followParentIdsToRoot : (fuel : Nat)
-  -> (variableId : Nat)
-  -> SortedMap Nat InferenceVariableState
-  -> (visitedVariableIds : List Nat)
-  -> (Nat, InferenceVariableState, List Nat)
-followParentIdsToRoot fuel variableId inferenceVariables visitedVariableIds =
-  case lookup variableId inferenceVariables of
-    Nothing =>
-      unreachable __FILE__
-        {function = "followParentIdsToRoot"}
-        {reason = "inference variable " ++ show variableId ++ " does not exist"}
-    Just (ParentReference parentVariableId) =>
-      case fuel of
-        Z =>
-          unreachable __FILE__
-            {function = "followParentIdsToRoot"}
-            {reason = "the parent references from inference variable " ++
-                      show variableId ++ " form a cycle"}
-        S remainingFuel =>
-          followParentIdsToRoot remainingFuel parentVariableId inferenceVariables (variableId :: visitedVariableIds)
-    Just rootInferenceVariableState => (variableId, rootInferenceVariableState, visitedVariableIds)
+-- Resolving follows fixed variables, and following one takes one unit of fuel. No variable's
+-- fixed type contains the variable itself, so as many units as there are variables always
+-- suffice. Merging can build a long chain of variables, each fixed to the next, such as the
+-- one that `x2 = x1; x1 = x0;` leaves. So that later resolutions do not walk the chain
+-- again, a variable found fixed to another one is fixed directly to what that one resolves to.
 
-export
-findInferenceVariableRootAndShortenPath : (variableId : Nat) -> StateT InferenceState (Either TypeError) (Nat, InferenceVariableState)
-findInferenceVariableRootAndShortenPath variableId = do
+resolveQuantumUsageWithFuel : (fuel : Nat) -> TcQuantumUsage -> StateT InferenceState (Either TypeError) TcQuantumUsage
+resolveQuantumUsageWithFuel _ (KnownQuantumUsage quantumUsageQualifier) = pure (KnownQuantumUsage quantumUsageQualifier)
+resolveQuantumUsageWithFuel fuel (UnknownQuantumUsage variableId) = do
   inferenceState <- get
-  let (rootId, rootState, visitedVariableIds) = followParentIdsToRoot inferenceState.nextInferenceVariableId variableId inferenceState.inferenceVariables []
-  traverse_ (\visitedVariableId => recordInferenceVariableState visitedVariableId (ParentReference rootId)) visitedVariableIds
-  pure (rootId, rootState)
-
-||| Merges the groups of two distinct open roots. Variables are numbered in creation order
-||| and the lower-numbered root survives, so a group's root is its first created variable
-||| whatever the order of the merges. A CannotInferType is reported at the root's report
-||| span, so it does not depend on that order either.
-mergeOpenRootsKeepingFirstCreated : (firstRootId : Nat)
-  -> (secondRootId : Nat)
-  -> (mergedRootState : InferenceVariableState)
-  -> StateT InferenceState (Either TypeError) ()
-mergeOpenRootsKeepingFirstCreated firstRootId secondRootId mergedRootState =
-  if firstRootId < secondRootId
-    then do
-      recordInferenceVariableState secondRootId (ParentReference firstRootId)
-      recordInferenceVariableState firstRootId mergedRootState
-    else do
-      recordInferenceVariableState firstRootId (ParentReference secondRootId)
-      recordInferenceVariableState secondRootId mergedRootState
-
-export
-mergeTypeVariables : SourceSpan -> (expectedVariableId : Nat) -> (actualVariableId : Nat) -> StateT InferenceState (Either TypeError) ()
-mergeTypeVariables sourceSpan expectedVariableId actualVariableId = do
-  (expectedRootId, expectedRootState) <- findInferenceVariableRootAndShortenPath expectedVariableId
-  (actualRootId, actualRootState) <- findInferenceVariableRootAndShortenPath actualVariableId
-  if expectedRootId == actualRootId
-    then pure ()
-    else
-      case (expectedRootState, actualRootState) of
-        (OpenTypeVariable expectedDomain, OpenTypeVariable actualDomain) =>
-          case (expectedDomain, actualDomain) of
-            (IntegerLiteralDomain, FloatLiteralDomain) =>
-              lift (Left (TypeMismatch
-                (LeafPrimitiveType TypPrimI32)
-                (LeafPrimitiveType TypPrimF64)
-                sourceSpan))
-            (FloatLiteralDomain, IntegerLiteralDomain) =>
-              lift (Left (TypeMismatch
-                (LeafPrimitiveType TypPrimF64)
-                (LeafPrimitiveType TypPrimI32)
-                sourceSpan))
-            (AnyTypeDomain, _) => mergeOpenRootsKeepingFirstCreated expectedRootId actualRootId (OpenTypeVariable actualDomain)
-            -- the actual domain is AnyTypeDomain or equals the expected one
-            _ => mergeOpenRootsKeepingFirstCreated expectedRootId actualRootId (OpenTypeVariable expectedDomain)
-        _ =>
-          unreachable __FILE__
-            {function = "mergeTypeVariables"}
-            {reason = "only two open type variables can be merged, not " ++
-                      show expectedVariableId ++ " and " ++ show actualVariableId}
-
-export
-mergeQuantumUsageVariables : (firstVariableId : Nat) -> (secondVariableId : Nat) -> StateT InferenceState (Either TypeError) ()
-mergeQuantumUsageVariables firstVariableId secondVariableId = do
-  (firstRootId, firstRootState) <- findInferenceVariableRootAndShortenPath firstVariableId
-  (secondRootId, secondRootState) <- findInferenceVariableRootAndShortenPath secondVariableId
-  if firstRootId == secondRootId
-    then pure ()
-    else
-      case (firstRootState, secondRootState) of
-        (OpenQuantumUsage, OpenQuantumUsage) =>
-          mergeOpenRootsKeepingFirstCreated firstRootId secondRootId OpenQuantumUsage
-        _ =>
-          unreachable __FILE__
-            {function = "mergeQuantumUsageVariables"}
-            {reason = "only two open quantum usage variables can be merged, not " ++
-                      show firstVariableId ++ " and " ++ show secondVariableId}
-
-export
-resolveQuantumUsageThroughParentReferences : TcQuantumUsage -> StateT InferenceState (Either TypeError) TcQuantumUsage
-resolveQuantumUsageThroughParentReferences (KnownQuantumUsage quantumUsageQualifier) =
-  pure (KnownQuantumUsage quantumUsageQualifier)
-resolveQuantumUsageThroughParentReferences (UnknownQuantumUsage variableId) = do
-  (rootId, rootState) <- findInferenceVariableRootAndShortenPath variableId
-  case rootState of
-    OpenQuantumUsage => pure (UnknownQuantumUsage rootId)
-    FixedQuantumUsage quantumUsageQualifier => pure (KnownQuantumUsage quantumUsageQualifier)
-    OpenTypeVariable _ =>
-      unreachable __FILE__
-        {function = "resolveQuantumUsageThroughParentReferences"}
-        {reason = "type variable " ++ show rootId ++ " is used as a quantum usage"}
-    FixedTypeVariable _ =>
-      unreachable __FILE__
-        {function = "resolveQuantumUsageThroughParentReferences"}
-        {reason = "type variable " ++ show rootId ++ " is used as a quantum usage"}
-    ParentReference _ =>
-      unreachable __FILE__
-        {function = "resolveQuantumUsageThroughParentReferences"}
-        {reason = "the root lookup returned a parent reference for variable " ++ show rootId}
+  case lookup variableId inferenceState.inferenceVariables of
+    Just OpenQuantumUsage => pure (UnknownQuantumUsage variableId)
+    Just (FixedQuantumUsage (KnownQuantumUsage quantumUsageQualifier)) => pure (KnownQuantumUsage quantumUsageQualifier)
+    Just (FixedQuantumUsage (UnknownQuantumUsage otherVariableId)) =>
+      case fuel of
+        Z => unreachable __FILE__ {function = "resolveQuantumUsageWithFuel"} {reason = "quantum usage variable " ++ show variableId ++ " is fixed to itself"}
+        S remainingFuel => do
+          resolvedQuantumUsage <- resolveQuantumUsageWithFuel remainingFuel (UnknownQuantumUsage otherVariableId)
+          recordInferenceVariableState variableId (FixedQuantumUsage resolvedQuantumUsage)
+          pure resolvedQuantumUsage
+    _ => unreachable __FILE__ {function = "resolveQuantumUsageWithFuel"} {reason = "quantum usage variable " ++ show variableId ++ " does not exist"}
 
 resolveTcTypeWithFuel : (fuel : Nat) -> TcType -> StateT InferenceState (Either TypeError) TcType
 resolveTcTypeWithFuel fuel tcType =
@@ -196,42 +101,32 @@ resolveTcTypeWithFuel fuel tcType =
     TcFunctionType functionEffect supportKinds parameterTypes resultType =>
       TcFunctionType functionEffect supportKinds <$> traverse resolveComponent parameterTypes <*> resolveComponent resultType
     TcQuantumQualifiedType quantumUsage qualifiedType =>
-      TcQuantumQualifiedType <$> resolveQuantumUsageThroughParentReferences quantumUsage
-                             <*> resolveComponent qualifiedType
+      TcQuantumQualifiedType <$> resolveQuantumUsageWithFuel fuel quantumUsage <*> resolveComponent qualifiedType
     TcNeverType => pure tcType
     TcStringLiteralType => pure tcType
-    TcVariable variableId => do
-      (rootId, rootState) <- findInferenceVariableRootAndShortenPath variableId
-      case rootState of
-        OpenTypeVariable _ => pure (TcVariable rootId)
-        FixedTypeVariable fixedType =>
+    TcVariable _ variableId => do
+      inferenceState <- get
+      case lookup variableId inferenceState.inferenceVariables of
+        Just (OpenTypeVariable _) => pure tcType
+        Just (FixedTypeVariable fixedType) =>
           case fuel of
-            Z =>
-              unreachable __FILE__
-                {function = "resolveTcTypeWithFuel"}
-                {reason = "the fixed type of inference variable " ++ show rootId ++ " contains itself"}
-            S remainingFuel => resolveTcTypeWithFuel remainingFuel fixedType
-        OpenQuantumUsage =>
-          unreachable __FILE__
-            {function = "resolveTcTypeWithFuel"}
-            {reason = "quantum usage variable " ++ show rootId ++ " is used as a type"}
-        FixedQuantumUsage _ =>
-          unreachable __FILE__
-            {function = "resolveTcTypeWithFuel"}
-            {reason = "quantum usage variable " ++ show rootId ++ " is used as a type"}
-        ParentReference _ =>
-          unreachable __FILE__
-            {function = "resolveTcTypeWithFuel"}
-            {reason = "the root lookup returned a parent reference for variable " ++ show rootId}
+            Z => unreachable __FILE__ {function = "resolveTcTypeWithFuel"} {reason = "the fixed type of type variable " ++ show variableId ++ " contains itself"}
+            S remainingFuel => do
+              resolvedFixedType <- resolveTcTypeWithFuel remainingFuel fixedType
+              case fixedType of
+                TcVariable _ _ => recordInferenceVariableState variableId (FixedTypeVariable resolvedFixedType)
+                _ => pure ()
+              pure resolvedFixedType
+        _ => unreachable __FILE__ {function = "resolveTcTypeWithFuel"} {reason = "type variable " ++ show variableId ++ " does not exist"}
   where
     resolveComponent : TcType -> StateT InferenceState (Either TypeError) TcType
     resolveComponent componentType = resolveTcTypeWithFuel fuel (assert_smaller tcType componentType)
 
-||| Replaces every fixed variable in the type by its resolved fixed type, and
-||| every open variable by its root, so the result holds only open roots.
+||| Replaces every fixed variable in the type by its resolved fixed type, so the result
+||| holds only open variables.
 export
-resolveTcTypeThroughParentReferences : TcType -> StateT InferenceState (Either TypeError) TcType
-resolveTcTypeThroughParentReferences tcType = do
+resolveTcTypeThroughFixedVariables : TcType -> StateT InferenceState (Either TypeError) TcType
+resolveTcTypeThroughFixedVariables tcType = do
   inferenceState <- get
   resolveTcTypeWithFuel inferenceState.nextInferenceVariableId tcType
 
@@ -250,7 +145,7 @@ typeContainsVariable variableId tcType =
     TcQuantumQualifiedType _ qualifiedType => recur qualifiedType
     TcNeverType => False
     TcStringLiteralType => False
-    TcVariable candidateVariableId => variableId == candidateVariableId
+    TcVariable _ candidateVariableId => variableId == candidateVariableId
   where
     recur : TcType -> Bool
     recur componentType = typeContainsVariable variableId (assert_smaller tcType componentType)
@@ -266,17 +161,16 @@ checkVariableDoesNotOccurInType : SourceSpan
   -> (candidateType : TcType)
   -> StateT InferenceState (Either TypeError) ()
 checkVariableDoesNotOccurInType sourceSpan variableId candidateType = do
-  (rootId, _) <- findInferenceVariableRootAndShortenPath variableId
-  resolvedCandidateType <- resolveTcTypeThroughParentReferences candidateType
+  resolvedCandidateType <- resolveTcTypeThroughFixedVariables candidateType
   case resolvedCandidateType of
-    TcVariable _ => pure ()
+    TcVariable _ _ => pure ()
     _ =>
-      when (typeContainsVariable rootId resolvedCandidateType) $
+      when (typeContainsVariable variableId resolvedCandidateType) $
         lift (Left (CannotInferType sourceSpan))
 
-variableIdsInType : TcType -> List Nat
-variableIdsInType tcType =
-  case tcType of
+openGeneralVariableIdsInType : (resolvedType : TcType) -> List Nat
+openGeneralVariableIdsInType resolvedType =
+  case resolvedType of
     TcPrimitiveType _ => []
     TcNamedType _ => []
     TcUnitType => []
@@ -289,10 +183,12 @@ variableIdsInType tcType =
     TcQuantumQualifiedType _ qualifiedType => recur qualifiedType
     TcNeverType => []
     TcStringLiteralType => []
-    TcVariable variableId => [variableId]
+    TcVariable AnyTypeDomain variableId => [variableId]
+    TcVariable IntegerLiteralDomain _ => []
+    TcVariable FloatLiteralDomain _ => []
   where
     recur : TcType -> List Nat
-    recur componentType = variableIdsInType (assert_smaller tcType componentType)
+    recur componentType = openGeneralVariableIdsInType (assert_smaller resolvedType componentType)
 
 ||| After a let pattern's type is recorded, every AnyTypeDomain variable still open in
 ||| it is reported at the pattern if it stays open, as Rust reports `let a = [];` at
@@ -300,25 +196,22 @@ variableIdsInType tcType =
 export
 moveOpenAnyTypeDomainVariableSpansToLetPattern : (patternSpan : SourceSpan) -> (patternType : TcType) -> StateT InferenceState (Either TypeError) ()
 moveOpenAnyTypeDomainVariableSpansToLetPattern patternSpan patternType = do
-  resolvedPatternType <- resolveTcTypeThroughParentReferences patternType
-  traverse_ moveReportSpanToLetPattern (variableIdsInType resolvedPatternType)
+  resolvedPatternType <- resolveTcTypeThroughFixedVariables patternType
+  traverse_ moveReportSpanToLetPattern (openGeneralVariableIdsInType resolvedPatternType)
   where
     moveReportSpanToLetPattern : Nat -> StateT InferenceState (Either TypeError) ()
-    moveReportSpanToLetPattern rootId = do
+    moveReportSpanToLetPattern variableId = do
       inferenceState <- get
-      case lookup rootId inferenceState.inferenceVariables of
-        Just (OpenTypeVariable AnyTypeDomain) =>
-          unless (contains rootId inferenceState.variablesWithLetReportSpan) $
-            put $ { anyTypeDomainVariableSpans := insert rootId patternSpan inferenceState.anyTypeDomainVariableSpans
-                  , variablesWithLetReportSpan := insert rootId inferenceState.variablesWithLetReportSpan
-                  } inferenceState
-        _ => pure ()
+      unless (contains variableId inferenceState.variablesWithLetReportSpan) $
+        put $ { anyTypeDomainVariableSpans := insert variableId patternSpan inferenceState.anyTypeDomainVariableSpans
+              , variablesWithLetReportSpan := insert variableId inferenceState.variablesWithLetReportSpan
+              } inferenceState
 
-||| Fixes every open root that has a default: an integer literal variable to i32,
+||| Fixes every open variable that has a default: an integer literal variable to i32,
 ||| a float literal variable to f64 and a quantum usage variable to linear. A general
-||| variable has no default and stays open; the result is the lowest-numbered root still
-||| open, the first created of all open variables, which writeback reports as
-||| CannotInferType, or Nothing when none is left.
+||| variable has no default and stays open; the result is the lowest-numbered variable
+||| still open, the first created of them, which writeback reports as CannotInferType,
+||| or Nothing when none is left.
 export
 defaultOpenVariables : StateT InferenceState (Either TypeError) (Maybe Nat)
 defaultOpenVariables = do
@@ -332,7 +225,7 @@ defaultOpenVariables = do
       case variableState of
         OpenTypeVariable IntegerLiteralDomain => recordInferenceVariableState variableId (FixedTypeVariable (TcPrimitiveType TypPrimI32))
         OpenTypeVariable FloatLiteralDomain => recordInferenceVariableState variableId (FixedTypeVariable (TcPrimitiveType TypPrimF64))
-        OpenQuantumUsage => recordInferenceVariableState variableId (FixedQuantumUsage QuantumUsageLinear)
+        OpenQuantumUsage => recordInferenceVariableState variableId (FixedQuantumUsage (KnownQuantumUsage QuantumUsageLinear))
         _ => pure ()
 
     openGeneralVariableId : (Nat, InferenceVariableState) -> Maybe Nat
@@ -367,7 +260,7 @@ resolvedTcTypeToLeafType tcType =
                   " is still open; writeback defaults every variable before converting"}
     TcNeverType => LeafNeverType
     TcStringLiteralType => LeafStringLiteralType
-    TcVariable variableId =>
+    TcVariable _ variableId =>
       unreachable __FILE__
         {function = "resolvedTcTypeToLeafType"}
         {reason = "type variable " ++ show variableId ++
@@ -380,7 +273,7 @@ resolvedTcTypeToLeafType tcType =
 ||| A variable still open at this point is an internal error.
 export
 tcTypeToLeafType : TcType -> StateT InferenceState (Either TypeError) LeafType
-tcTypeToLeafType tcType = resolvedTcTypeToLeafType <$> resolveTcTypeThroughParentReferences tcType
+tcTypeToLeafType tcType = resolvedTcTypeToLeafType <$> resolveTcTypeThroughFixedVariables tcType
 
 export
 leafTypeToTcType : LeafType -> TcType

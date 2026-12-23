@@ -28,7 +28,7 @@ import Compiler.Frontend.TypeChecker.TypeError
 export
 resolvedExpectedPrimitive : (expected : TcType) -> StateT TypeCheckerState (Either CheckFailure) (Maybe TypPrimName)
 resolvedExpectedPrimitive expectedType = do
-  resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences expectedType)
+  resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables expectedType)
   pure $ case resolvedExpectedType of
     TcPrimitiveType primitiveName => Just primitiveName
     _ => Nothing

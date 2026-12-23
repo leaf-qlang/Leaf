@@ -1,6 +1,5 @@
 module Compiler.Frontend.TypeChecker.Phases.BodyCheck.CastRules
 
-import Compiler.Helper
 import Data.Maybe
 
 import Control.Monad.State
@@ -39,9 +38,8 @@ castIsPermitted sourcePrimitive targetPrimitive =
 
 reportInvalidCast : (castSpan : SourceSpan) -> (sourceType : TcType) -> (targetType : LeafType) -> StateT TypeCheckerState (Either CheckFailure) a
 reportInvalidCast castSpan sourceType targetLeafType = do
-  resolvedSourceType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences sourceType)
-  checkerState <- get
-  case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables resolvedSourceType of
+  resolvedSourceType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables sourceType)
+  case resolvedTcTypeToDiagnosticLeafType resolvedSourceType of
     Just sourceLeafType => liftTypeError (InvalidCast sourceLeafType targetLeafType castSpan)
     Nothing => liftTypeError (CannotInferType castSpan)
 
@@ -106,7 +104,7 @@ export
 typeCast : (castSpan : SourceSpan) -> (sourceType : TcType) -> (targetType : LeafType) -> StateT TypeCheckerState (Either CheckFailure) TcType
 typeCast castSpan sourceType targetLeafType = do
   checkOperandTypeCanBeInferred sourceType
-  resolvedSourceType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences sourceType)
+  resolvedSourceType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables sourceType)
   case (resolvedSourceType, targetLeafType) of
     (TcPrimitiveType sourcePrimitive, LeafPrimitiveType targetPrimitive) =>
       if castIsPermitted sourcePrimitive targetPrimitive
@@ -117,24 +115,20 @@ typeCast castSpan sourceType targetLeafType = do
       if quantumUsagesMatch
         then pure (leafTypeToTcType targetLeafType)
         else reportInvalidCast castSpan sourceType targetLeafType
-    (TcVariable rootId, LeafPrimitiveType targetPrimitive) => do
-      (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
-      case rootState of
-        OpenTypeVariable IntegerLiteralDomain =>
-          if isJust (integerBitWidth targetPrimitive)
-            then pure (leafTypeToTcType targetLeafType)
-            else if castIsPermitted TypPrimI32 targetPrimitive || targetPrimitive == TypPrimBit
-              then do
-                recordDeferredTypeRuleCheck (DeferredCastCheck castSpan sourceType targetLeafType)
-                pure (leafTypeToTcType targetLeafType)
-              else reportInvalidCast castSpan sourceType targetLeafType
-        OpenTypeVariable FloatLiteralDomain =>
-          if castIsPermitted TypPrimF64 targetPrimitive
-            then do
-              recordDeferredTypeRuleCheck (DeferredCastCheck castSpan sourceType targetLeafType)
-              pure (leafTypeToTcType targetLeafType)
-            else reportInvalidCast castSpan sourceType targetLeafType
-        _ => unreachable __FILE__ {function = "typeCast"} {reason = "type variable " ++ show rootId ++ " is not an open literal root after the operand check"}
+    (TcVariable IntegerLiteralDomain _, LeafPrimitiveType targetPrimitive) =>
+      if isJust (integerBitWidth targetPrimitive)
+        then pure (leafTypeToTcType targetLeafType)
+        else if castIsPermitted TypPrimI32 targetPrimitive || targetPrimitive == TypPrimBit
+          then do
+            recordDeferredTypeRuleCheck (DeferredCastCheck castSpan sourceType targetLeafType)
+            pure (leafTypeToTcType targetLeafType)
+          else reportInvalidCast castSpan sourceType targetLeafType
+    (TcVariable FloatLiteralDomain _, LeafPrimitiveType targetPrimitive) =>
+      if castIsPermitted TypPrimF64 targetPrimitive
+        then do
+          recordDeferredTypeRuleCheck (DeferredCastCheck castSpan sourceType targetLeafType)
+          pure (leafTypeToTcType targetLeafType)
+        else reportInvalidCast castSpan sourceType targetLeafType
     (TcNeverType, LeafPrimitiveType _) => pure (leafTypeToTcType targetLeafType)
     (TcNeverType, LeafQuantumQualifiedType _ (LeafPrimitiveType TypPrimQbit)) => pure (leafTypeToTcType targetLeafType)
     _ => reportInvalidCast castSpan sourceType targetLeafType

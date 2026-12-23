@@ -28,9 +28,8 @@ import Compiler.Frontend.TypeChecker.TypeError
 
 reportPatternShapeMismatch : (patternKind : String) -> SourceSpan -> (valueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
 reportPatternShapeMismatch patternKind sourceSpan valueType = do
-  resolvedValueType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences valueType)
-  checkerState <- get
-  case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables resolvedValueType of
+  resolvedValueType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables valueType)
+  case resolvedTcTypeToDiagnosticLeafType resolvedValueType of
     Just valueLeafType => liftTypeError (PatternShapeMismatch patternKind valueLeafType sourceSpan)
     Nothing => liftTypeError (CannotInferType sourceSpan)
 
@@ -44,7 +43,7 @@ export
 checkConstantPattern : (patternSpan : SourceSpan) -> (constantSymbolId : SymbolId) -> (valueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkConstantPattern patternSpan constantSymbolId valueType = do
   constantType <- inferNameType patternSpan constantSymbolId
-  resolvedValueType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences valueType)
+  resolvedValueType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables valueType)
   case resolvedValueType of
     TcNeverType => pure ()
     _ => unify patternSpan valueType constantType
@@ -72,7 +71,7 @@ recordLetPatternType (MkAstNode patternInfo patternMetadata patternNode) binding
       checkConstantPattern patternInfo.span constantPath.referencedSymbolId bindingType
     PatternLiteral (MkAstNode _ _ LiteralUnit) => do
       recordPatternType patternInfo.nodeId bindingType
-      resolvedBindingType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences bindingType)
+      resolvedBindingType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables bindingType)
       case resolvedBindingType of
         TcNeverType => pure ()
         _ => unify patternInfo.span bindingType TcUnitType
@@ -80,7 +79,7 @@ recordLetPatternType (MkAstNode patternInfo patternMetadata patternNode) binding
     PatternParenthesized innerPattern => unreachable __FILE__ {function = "recordLetPatternType"} {reason = "parenthesized patterns should have been removed during the desugaring phase"}
     PatternTuple elementPatterns => do
       recordPatternType patternInfo.nodeId bindingType
-      resolvedBindingType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences bindingType)
+      resolvedBindingType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables bindingType)
       case resolvedBindingType of
         TcTupleType componentTypes =>
           if length componentTypes == length elementPatterns
@@ -94,7 +93,7 @@ recordLetPatternType (MkAstNode patternInfo patternMetadata patternNode) binding
           traverse_ recordElementPatternType (zip elementPatterns componentTypes)
     PatternArray elementPatterns => do
       recordPatternType patternInfo.nodeId bindingType
-      resolvedBindingType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences bindingType)
+      resolvedBindingType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables bindingType)
       case resolvedBindingType of
         TcArrayType elementType arrayLength =>
           if arrayLength == length elementPatterns

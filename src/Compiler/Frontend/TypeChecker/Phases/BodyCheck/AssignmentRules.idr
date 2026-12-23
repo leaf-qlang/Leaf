@@ -28,7 +28,7 @@ recordedResolvedExpressionType : (typedExpression : ResolvedExpr) -> StateT Type
 recordedResolvedExpressionType typedExpression = do
   checkerState <- get
   case lookup typedExpression.astInfo.nodeId checkerState.inferenceState.expressionTypes of
-    Just expressionType => liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences expressionType)
+    Just expressionType => liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables expressionType)
     Nothing => unreachable __FILE__ {function = "recordedResolvedExpressionType"} {reason = "an expression on the path to a place was not typed before the path"}
 
 mutual
@@ -163,7 +163,7 @@ isSharedReference resolvedReferenceType =
 export
 checkWriteThroughReferencesBeforeValue : (targetSpan : SourceSpan) -> (referenceTypesWrittenThrough : List TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
 checkWriteThroughReferencesBeforeValue targetSpan referenceTypesWrittenThrough = do
-  resolvedReferenceTypes <- liftInferenceOperationIntoTypeChecker (traverse resolveTcTypeThroughParentReferences referenceTypesWrittenThrough)
+  resolvedReferenceTypes <- liftInferenceOperationIntoTypeChecker (traverse resolveTcTypeThroughFixedVariables referenceTypesWrittenThrough)
   if any isQbitReference resolvedReferenceTypes
     then liftTypeError (AssignmentThroughQbitReference targetSpan)
     else do
@@ -183,7 +183,7 @@ checkWriteThroughReferencesBeforeValue targetSpan referenceTypesWrittenThrough =
 export
 checkWriteThroughReferences : (targetSpan : SourceSpan) -> (referenceTypesWrittenThrough : List TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkWriteThroughReferences targetSpan referenceTypesWrittenThrough = do
-  resolvedReferenceTypes <- liftInferenceOperationIntoTypeChecker (traverse resolveTcTypeThroughParentReferences referenceTypesWrittenThrough)
+  resolvedReferenceTypes <- liftInferenceOperationIntoTypeChecker (traverse resolveTcTypeThroughFixedVariables referenceTypesWrittenThrough)
   if any isQbitReference resolvedReferenceTypes
     then liftTypeError (AssignmentThroughQbitReference targetSpan)
     else when (any isSharedReference resolvedReferenceTypes) $
@@ -204,7 +204,7 @@ checkWriteThroughReferences targetSpan referenceTypesWrittenThrough = do
 export
 checkMutableBorrowThroughReferences : (borrowSpan : SourceSpan) -> (referenceTypesBorrowedThrough : List TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkMutableBorrowThroughReferences borrowSpan referenceTypesBorrowedThrough = do
-  resolvedReferenceTypes <- liftInferenceOperationIntoTypeChecker (traverse resolveTcTypeThroughParentReferences referenceTypesBorrowedThrough)
+  resolvedReferenceTypes <- liftInferenceOperationIntoTypeChecker (traverse resolveTcTypeThroughFixedVariables referenceTypesBorrowedThrough)
   if any isQbitReference resolvedReferenceTypes
     then liftTypeError (AssignmentThroughQbitReference borrowSpan)
     else do

@@ -1,8 +1,6 @@
 module Compiler.Frontend.TypeChecker.Phases.BodyCheck.OperatorRules
 
-import Compiler.Helper
 import Data.Maybe
-import Data.SortedMap
 
 import Control.Monad.State
 import Compiler.Frontend.TypeChecker.InferenceVariables
@@ -24,9 +22,8 @@ import Compiler.Frontend.TypeChecker.TypeError
 
 export
 reportInvalidUnaryOperand : UnaryOperator -> (operationSpan : SourceSpan) -> (resolvedOperandType : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
-reportInvalidUnaryOperand unaryOperator operationSpan resolvedOperandType = do
-  checkerState <- get
-  case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables resolvedOperandType of
+reportInvalidUnaryOperand unaryOperator operationSpan resolvedOperandType =
+  case resolvedTcTypeToDiagnosticLeafType resolvedOperandType of
     Just operandLeafType => liftTypeError (InvalidUnaryOperand (show unaryOperator) operandLeafType operationSpan)
     Nothing => liftTypeError (CannotInferType operationSpan)
 
@@ -41,7 +38,7 @@ primitiveReadThroughReference resolvedReferencedType =
   case resolvedReferencedType of
     TcPrimitiveType TypPrimQbit => Nothing
     TcPrimitiveType _ => Just resolvedReferencedType
-    TcVariable _ => Just resolvedReferencedType
+    TcVariable _ _ => Just resolvedReferencedType
     _ => Nothing
 
 ||| Following Rust's operator implementations for references to primitives, an arithmetic,
@@ -52,7 +49,7 @@ primitiveReadThroughReference resolvedReferencedType =
 ||| through, as in Rust.
 operandTypeReadThroughSharedReference : (operandType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
 operandTypeReadThroughSharedReference operandType = do
-  resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences operandType)
+  resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables operandType)
   case resolvedOperandType of
     TcReferenceType SharedBorrow referencedType => pure (fromMaybe operandType (primitiveReadThroughReference referencedType))
     _ => pure operandType
@@ -67,20 +64,16 @@ typeNegation : (negationSpan : SourceSpan) -> (operandType : TcType) -> StateT T
 typeNegation negationSpan operandType = do
   checkOperandTypeCanBeInferred operandType
   operandValueType <- operandTypeReadThroughSharedReference operandType
-  resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences operandValueType)
+  resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables operandValueType)
   case resolvedOperandType of
     TcPrimitiveType operandPrimitive =>
       if isSignedInteger operandPrimitive || (operandPrimitive `elem` [TypPrimF32, TypPrimF64, TypPrimAngle32, TypPrimAngle64])
         then pure resolvedOperandType
         else reportInvalidUnaryOperand UnaryNegate negationSpan resolvedOperandType
-    TcVariable rootId => do
-      (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
-      case rootState of
-        OpenTypeVariable IntegerLiteralDomain => do
-          recordDeferredTypeRuleCheck (DeferredUnaryOperatorCheck negationSpan UnaryNegate resolvedOperandType)
-          pure resolvedOperandType
-        OpenTypeVariable FloatLiteralDomain => pure resolvedOperandType
-        _ => unreachable __FILE__ {function = "typeNegation"} {reason = "type variable " ++ show rootId ++ " is not an open literal root after the operand check"}
+    TcVariable IntegerLiteralDomain _ => do
+      recordDeferredTypeRuleCheck (DeferredUnaryOperatorCheck negationSpan UnaryNegate resolvedOperandType)
+      pure resolvedOperandType
+    TcVariable FloatLiteralDomain _ => pure resolvedOperandType
     _ => reportInvalidUnaryOperand UnaryNegate negationSpan resolvedOperandType
 
 ||| `!e` has the type of `e`: it negates a bool, flips a bit (`!0` is `1`, a bit) and
@@ -92,18 +85,14 @@ typeLogicalNot : (logicalNotSpan : SourceSpan) -> (operandType : TcType) -> Stat
 typeLogicalNot logicalNotSpan operandType = do
   checkOperandTypeCanBeInferred operandType
   operandValueType <- operandTypeReadThroughSharedReference operandType
-  resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences operandValueType)
+  resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables operandValueType)
   case resolvedOperandType of
     TcPrimitiveType operandPrimitive =>
       if operandPrimitive == TypPrimBool || operandPrimitive == TypPrimBit || isJust (integerBitWidth operandPrimitive)
         then pure resolvedOperandType
         else reportInvalidUnaryOperand UnaryLogicalNot logicalNotSpan resolvedOperandType
-    TcVariable rootId => do
-      (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
-      case rootState of
-        OpenTypeVariable IntegerLiteralDomain => pure resolvedOperandType
-        OpenTypeVariable FloatLiteralDomain => reportInvalidUnaryOperand UnaryLogicalNot logicalNotSpan resolvedOperandType
-        _ => unreachable __FILE__ {function = "typeLogicalNot"} {reason = "type variable " ++ show rootId ++ " is not an open literal root after the operand check"}
+    TcVariable IntegerLiteralDomain _ => pure resolvedOperandType
+    TcVariable FloatLiteralDomain _ => reportInvalidUnaryOperand UnaryLogicalNot logicalNotSpan resolvedOperandType
     _ => reportInvalidUnaryOperand UnaryLogicalNot logicalNotSpan resolvedOperandType
 
 --------------------------------------------------------------------------------
@@ -114,12 +103,10 @@ typeLogicalNot logicalNotSpan operandType = do
 export
 reportInvalidBinaryOperands : (writtenOperator : String) -> (operationSpan : SourceSpan) -> (leftType : TcType) -> (rightType : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
 reportInvalidBinaryOperands writtenOperator operationSpan leftType rightType = do
-  resolvedLeftType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences leftType)
-  resolvedRightType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences rightType)
-  checkerState <- get
-  let inferenceVariables = checkerState.inferenceState.inferenceVariables
-  case (resolvedTcTypeToDiagnosticLeafType inferenceVariables resolvedLeftType,
-        resolvedTcTypeToDiagnosticLeafType inferenceVariables resolvedRightType) of
+  resolvedLeftType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables leftType)
+  resolvedRightType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables rightType)
+  case (resolvedTcTypeToDiagnosticLeafType resolvedLeftType,
+        resolvedTcTypeToDiagnosticLeafType resolvedRightType) of
     (Just leftLeafType, Just rightLeafType) => liftTypeError (InvalidBinaryOperands writtenOperator leftLeafType rightLeafType operationSpan)
     _ => liftTypeError (CannotInferType operationSpan)
 
@@ -139,7 +126,7 @@ typeArithmeticOperation writtenOperator arithmeticOperator operationSpan leftTyp
   rightValueType <- operandTypeReadThroughSharedReference rightType
   operandTypesMatch <- unifyAndReturnWhetherTypesMatch operationSpan False leftValueType rightValueType
   unless operandTypesMatch $ reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
-  resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences leftValueType)
+  resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables leftValueType)
   case resolvedOperandType of
     TcPrimitiveType operandPrimitive =>
       if isJust (integerBitWidth operandPrimitive)
@@ -147,17 +134,13 @@ typeArithmeticOperation writtenOperator arithmeticOperator operationSpan leftTyp
            || ((operandPrimitive `elem` [TypPrimAngle32, TypPrimAngle64]) && (arithmeticOperator `elem` [BinaryAdd, BinarySubtract]))
         then pure resolvedOperandType
         else reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
-    TcVariable rootId => do
-      (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
-      case rootState of
-        OpenTypeVariable IntegerLiteralDomain => do
-          recordDeferredTypeRuleCheck (DeferredBinaryOperatorCheck operationSpan writtenOperator arithmeticOperator leftValueType rightValueType)
-          pure resolvedOperandType
-        OpenTypeVariable FloatLiteralDomain => do
-          unless (arithmeticOperator `elem` [BinaryAdd, BinarySubtract]) $
-            recordDeferredTypeRuleCheck (DeferredBinaryOperatorCheck operationSpan writtenOperator arithmeticOperator leftValueType rightValueType)
-          pure resolvedOperandType
-        _ => unreachable __FILE__ {function = "typeArithmeticOperation"} {reason = "type variable " ++ show rootId ++ " is not an open literal root after the operand checks"}
+    TcVariable IntegerLiteralDomain _ => do
+      recordDeferredTypeRuleCheck (DeferredBinaryOperatorCheck operationSpan writtenOperator arithmeticOperator leftValueType rightValueType)
+      pure resolvedOperandType
+    TcVariable FloatLiteralDomain _ => do
+      unless (arithmeticOperator `elem` [BinaryAdd, BinarySubtract]) $
+        recordDeferredTypeRuleCheck (DeferredBinaryOperatorCheck operationSpan writtenOperator arithmeticOperator leftValueType rightValueType)
+      pure resolvedOperandType
     _ => reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
 
 ||| `a & b`, `a | b` and `a ^ b` need operands of one type, the result's type, which must
@@ -173,18 +156,14 @@ typeBitwiseOperation writtenOperator bitwiseOperator operationSpan leftType righ
   rightValueType <- operandTypeReadThroughSharedReference rightType
   operandTypesMatch <- unifyAndReturnWhetherTypesMatch operationSpan False leftValueType rightValueType
   unless operandTypesMatch $ reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
-  resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences leftValueType)
+  resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables leftValueType)
   case resolvedOperandType of
     TcPrimitiveType operandPrimitive =>
       if isJust (integerBitWidth operandPrimitive) || (operandPrimitive `elem` [TypPrimBool, TypPrimBit])
         then pure resolvedOperandType
         else reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
-    TcVariable rootId => do
-      (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
-      case rootState of
-        OpenTypeVariable IntegerLiteralDomain => pure resolvedOperandType
-        OpenTypeVariable FloatLiteralDomain => reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
-        _ => unreachable __FILE__ {function = "typeBitwiseOperation"} {reason = "type variable " ++ show rootId ++ " is not an open literal root after the operand checks"}
+    TcVariable IntegerLiteralDomain _ => pure resolvedOperandType
+    TcVariable FloatLiteralDomain _ => reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
     _ => reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
 
 ||| `a && b` and `a || b` need two `bool` operands and are `bool`; `bit` is not accepted.
@@ -195,8 +174,8 @@ typeLogicalOperation : BinaryOperator -> (operationSpan : SourceSpan) -> (leftTy
 typeLogicalOperation logicalOperator operationSpan leftType rightType = do
   checkOperandTypeCanBeInferred leftType
   checkOperandTypeCanBeInferred rightType
-  resolvedLeftType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences leftType)
-  resolvedRightType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences rightType)
+  resolvedLeftType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables leftType)
+  resolvedRightType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables rightType)
   let isBoolOrNever : TcType -> Bool
       isBoolOrNever resolvedOperandType =
         case resolvedOperandType of
@@ -213,8 +192,8 @@ typeLogicalOperation logicalOperator operationSpan leftType rightType = do
 ||| reference and a value, or references of different borrow kinds, are not read through.
 comparisonOperandTypesReadThroughReferences : (leftType : TcType) -> (rightType : TcType) -> StateT TypeCheckerState (Either CheckFailure) (TcType, TcType)
 comparisonOperandTypesReadThroughReferences leftType rightType = do
-  resolvedLeftType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences leftType)
-  resolvedRightType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences rightType)
+  resolvedLeftType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables leftType)
+  resolvedRightType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables rightType)
   case (resolvedLeftType, resolvedRightType) of
     (TcReferenceType leftBorrowKind leftReferencedType, TcReferenceType rightBorrowKind rightReferencedType) =>
       if leftBorrowKind == rightBorrowKind
@@ -238,19 +217,15 @@ typeComparisonOperation comparisonOperator operationSpan leftType rightType = do
   (leftValueType, rightValueType) <- comparisonOperandTypesReadThroughReferences leftType rightType
   operandTypesMatch <- unifyAndReturnWhetherTypesMatch operationSpan False leftValueType rightValueType
   unless operandTypesMatch $ reportInvalidBinaryOperands (show comparisonOperator) operationSpan leftValueType rightValueType
-  resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences leftValueType)
+  resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables leftValueType)
   case resolvedOperandType of
     TcPrimitiveType operandPrimitive =>
       if isJust (integerBitWidth operandPrimitive)
            || (operandPrimitive `elem` [TypPrimF32, TypPrimF64, TypPrimAngle32, TypPrimAngle64, TypPrimBool, TypPrimBit])
         then pure (TcPrimitiveType TypPrimBool)
         else reportInvalidBinaryOperands (show comparisonOperator) operationSpan leftValueType rightValueType
-    TcVariable rootId => do
-      (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
-      case rootState of
-        OpenTypeVariable IntegerLiteralDomain => pure (TcPrimitiveType TypPrimBool)
-        OpenTypeVariable FloatLiteralDomain => pure (TcPrimitiveType TypPrimBool)
-        _ => unreachable __FILE__ {function = "typeComparisonOperation"} {reason = "type variable " ++ show rootId ++ " is not an open literal root after the operand checks"}
+    TcVariable IntegerLiteralDomain _ => pure (TcPrimitiveType TypPrimBool)
+    TcVariable FloatLiteralDomain _ => pure (TcPrimitiveType TypPrimBool)
     _ => reportInvalidBinaryOperands (show comparisonOperator) operationSpan leftValueType rightValueType
 
 ||| `a << b` and `a >> b` take integer operands whose widths and signedness may differ, and
@@ -268,21 +243,17 @@ typeShiftOperation writtenOperator shiftOperator operationSpan leftType rightTyp
   -- An integer primitive passes; an {integer} variable passes for now and returns True.
   let checkShiftOperandAndReturnWhetherItIsIntegerVariable : (operandValueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
       checkShiftOperandAndReturnWhetherItIsIntegerVariable operandValueType = do
-        resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences operandValueType)
+        resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables operandValueType)
         case resolvedOperandType of
           TcPrimitiveType operandPrimitive =>
             if isJust (integerBitWidth operandPrimitive)
               then pure False
               else reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
-          TcVariable rootId => do
-            (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
-            case rootState of
-              OpenTypeVariable IntegerLiteralDomain => pure True
-              OpenTypeVariable FloatLiteralDomain => reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
-              _ => unreachable __FILE__ {function = "typeShiftOperation"} {reason = "type variable " ++ show rootId ++ " is not an open literal root after the operand checks"}
+          TcVariable IntegerLiteralDomain _ => pure True
+          TcVariable FloatLiteralDomain _ => reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
           _ => reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
   leftOperandIsIntegerVariable <- checkShiftOperandAndReturnWhetherItIsIntegerVariable leftValueType
   rightOperandIsIntegerVariable <- checkShiftOperandAndReturnWhetherItIsIntegerVariable rightValueType
   when (leftOperandIsIntegerVariable || rightOperandIsIntegerVariable) $
     recordDeferredTypeRuleCheck (DeferredBinaryOperatorCheck operationSpan writtenOperator shiftOperator leftValueType rightValueType)
-  liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences leftValueType)
+  liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables leftValueType)

@@ -25,9 +25,8 @@ import Compiler.Frontend.TypeChecker.TypeError
 --------------------------------------------------------------------------------
 
 reportNotIndexable : (indexingSpan : SourceSpan) -> (resolvedIndexedType : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
-reportNotIndexable indexingSpan resolvedIndexedType = do
-  checkerState <- get
-  case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables resolvedIndexedType of
+reportNotIndexable indexingSpan resolvedIndexedType =
+  case resolvedTcTypeToDiagnosticLeafType resolvedIndexedType of
     Just indexedLeafType => liftTypeError (NotIndexable indexedLeafType indexingSpan)
     Nothing => liftTypeError (CannotInferType indexingSpan)
 
@@ -49,17 +48,13 @@ integerLiteralIndexValue _ = Nothing
 export
 typeIndexing : (indexingSpan : SourceSpan) -> (indexedType : TcType) -> (index : ResolvedExpr) -> (indexType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
 typeIndexing indexingSpan indexedType index indexType = do
-  resolvedIndexedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences indexedType)
+  resolvedIndexedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables indexedType)
   (elementType, knownArrayLength) <- case typeBehindAllReferences resolvedIndexedType of
     TcArrayType elementType arrayLength => pure (elementType, Just arrayLength)
     TcSliceType elementType => pure (elementType, Nothing)
-    TcVariable rootId => do
-      (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
-      case rootState of
-        OpenTypeVariable AnyTypeDomain => reportCouldNotInferOperandType rootId
-        _ => reportNotIndexable indexingSpan resolvedIndexedType
+    TcVariable AnyTypeDomain variableId => reportCouldNotInferOperandType variableId
     _ => reportNotIndexable indexingSpan resolvedIndexedType
-  resolvedIndexType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences indexType)
+  resolvedIndexType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables indexType)
   case resolvedIndexType of
     TcRangeType (ReversedRange _) _ => do
       checkAssignabilityAndRecordCoercions index.astInfo.span index.astInfo.nodeId (TcPrimitiveType TypPrimUsize) resolvedIndexType
@@ -104,17 +99,13 @@ tupleComponentIndex tupleSpan indexText =
 export
 typeTupleIndexing : (tupleIndexingSpan : SourceSpan) -> (tupleType : TcType) -> (componentIndex : Nat) -> StateT TypeCheckerState (Either CheckFailure) TcType
 typeTupleIndexing tupleIndexingSpan tupleType componentIndex = do
-  resolvedTupleType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences tupleType)
+  resolvedTupleType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables tupleType)
   case typeBehindAllReferences resolvedTupleType of
     TcTupleType componentTypes =>
       case getAt componentIndex (forget componentTypes) of
         Just componentType => pure componentType
         Nothing => liftTypeError (IndexOutOfBounds (cast componentIndex) (length componentTypes) tupleIndexingSpan)
-    TcVariable rootId => do
-      (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
-      case rootState of
-        OpenTypeVariable AnyTypeDomain => reportCouldNotInferOperandType rootId
-        _ => reportNotIndexable tupleIndexingSpan resolvedTupleType
+    TcVariable AnyTypeDomain variableId => reportCouldNotInferOperandType variableId
     _ => reportNotIndexable tupleIndexingSpan resolvedTupleType
 
 --------------------------------------------------------------------------------
@@ -122,9 +113,8 @@ typeTupleIndexing tupleIndexingSpan tupleType componentIndex = do
 --------------------------------------------------------------------------------
 
 reportIncorrectArrayLengthType : (lengthSpan : SourceSpan) -> (resolvedLengthType : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
-reportIncorrectArrayLengthType lengthSpan resolvedLengthType = do
-  checkerState <- get
-  case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables resolvedLengthType of
+reportIncorrectArrayLengthType lengthSpan resolvedLengthType =
+  case resolvedTcTypeToDiagnosticLeafType resolvedLengthType of
     Just lengthLeafType => liftTypeError (IncorrectArrayLengthType lengthLeafType lengthSpan)
     Nothing => liftTypeError (CannotInferType lengthSpan)
 
@@ -135,7 +125,7 @@ reportIncorrectArrayLengthType lengthSpan resolvedLengthType = do
 export
 checkArrayLengthType : (lengthSpan : SourceSpan) -> (lengthType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkArrayLengthType lengthSpan lengthType = do
-  resolvedLengthType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences lengthType)
+  resolvedLengthType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables lengthType)
   case resolvedLengthType of
     TcNeverType => pure ()
     _ => do
@@ -157,10 +147,9 @@ export
 checkRepeatedElementTypeIsCopyable : (elementSpan : SourceSpan) -> (repeatCount : Nat) -> (elementType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkRepeatedElementTypeIsCopyable elementSpan repeatCount elementType =
   when (repeatCount > 1) $ do
-    resolvedElementType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences elementType)
-    checkerState <- get
+    resolvedElementType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables elementType)
     -- The conversion fails exactly when the type still holds an open general variable.
-    case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables resolvedElementType of
+    case resolvedTcTypeToDiagnosticLeafType resolvedElementType of
       Just elementLeafType =>
         when (resolvedTypeHoldsOwnedQbit resolvedElementType || resolvedTypeHoldsExclusiveReference resolvedElementType) $
           liftTypeError (RepeatedElementNotCopyable elementLeafType elementSpan)

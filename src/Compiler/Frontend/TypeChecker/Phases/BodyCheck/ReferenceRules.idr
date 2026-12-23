@@ -32,13 +32,12 @@ import Compiler.Frontend.TypeChecker.TypeError
 export
 checkMutablyBorrowedTypeHoldsNoOwnedQbit : (borrowSpan : SourceSpan) -> (borrowedType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkMutablyBorrowedTypeHoldsNoOwnedQbit borrowSpan borrowedType = do
-  resolvedBorrowedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences borrowedType)
+  resolvedBorrowedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables borrowedType)
   if resolvedTypeHoldsQbitEvenBehindReferences resolvedBorrowedType
     then liftTypeError (InvalidQbitReference borrowSpan)
-    else do
-      checkerState <- get
+    else
       -- The conversion fails exactly when the type still holds an open general variable.
-      case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables resolvedBorrowedType of
+      case resolvedTcTypeToDiagnosticLeafType resolvedBorrowedType of
         Just _ => pure ()
         Nothing => recordDeferredTypeRuleCheck (DeferredUnaryOperatorCheck borrowSpan (UnaryBorrow MutableBorrow) borrowedType)
 
@@ -49,7 +48,7 @@ export
 typeBorrow : (borrowSpan : SourceSpan) -> BorrowKind -> (borrowedType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
 typeBorrow borrowSpan borrowKind borrowedType = do
   when (borrowKind == MutableBorrow) $ checkMutablyBorrowedTypeHoldsNoOwnedQbit borrowSpan borrowedType
-  resolvedBorrowedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences borrowedType)
+  resolvedBorrowedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables borrowedType)
   pure (TcReferenceType borrowKind (removeQuantumUsageFromResolvedType resolvedBorrowedType))
 
 -- What expectedTypeOfBorrowedOperand returns once it knows the expected referenced type.
@@ -86,7 +85,7 @@ operandTypeFromExpectedReferencedType resolvedReferencedType operand@(MkAstNode 
 export
 expectedTypeOfBorrowedOperand : (expectedType : TcType) -> (operand : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) (Maybe TcType)
 expectedTypeOfBorrowedOperand expectedType operand = do
-  resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences expectedType)
+  resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables expectedType)
   expectedTypeIsKnown <- typeHoldsNoOpenGeneralVariable resolvedExpectedType
   case resolvedExpectedType of
     TcReferenceType _ resolvedReferencedType =>
@@ -111,21 +110,16 @@ expectedTypeOfBorrowedOperand expectedType operand = do
 export
 typeDereference : (dereferenceSpan : SourceSpan) -> (operandType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
 typeDereference dereferenceSpan operandType = do
-  resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences operandType)
+  resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables operandType)
   case resolvedOperandType of
     TcReferenceType _ referencedType =>
       if resolvedTypeHoldsQbitEvenBehindReferences referencedType
         then liftTypeError (DereferenceOfQbitReference dereferenceSpan)
         else do
-          checkerState <- get
           -- The conversion fails exactly when the type still holds an open general variable.
-          case resolvedTcTypeToDiagnosticLeafType checkerState.inferenceState.inferenceVariables referencedType of
+          case resolvedTcTypeToDiagnosticLeafType referencedType of
             Just _ => pure ()
             Nothing => recordDeferredTypeRuleCheck (DeferredUnaryOperatorCheck dereferenceSpan UnaryDereference operandType)
           pure referencedType
-    TcVariable rootId => do
-      (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
-      case rootState of
-        OpenTypeVariable AnyTypeDomain => reportCouldNotInferOperandType rootId
-        _ => reportInvalidUnaryOperand UnaryDereference dereferenceSpan resolvedOperandType
+    TcVariable AnyTypeDomain variableId => reportCouldNotInferOperandType variableId
     _ => reportInvalidUnaryOperand UnaryDereference dereferenceSpan resolvedOperandType

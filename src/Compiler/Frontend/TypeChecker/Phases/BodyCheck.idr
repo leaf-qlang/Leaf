@@ -240,7 +240,7 @@ mutual
         case (maybeStart, maybeEnd) of
           (Just start, Just end) => do
             startType <- inferSizedNestedExpression start
-            resolvedStartType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences startType)
+            resolvedStartType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables startType)
             case resolvedStartType of
               -- A start of type `!` never produces a value, so, as in Rust, the end alone
               -- gives the element type: `(return 1)..5` has the type of `5`.
@@ -641,7 +641,7 @@ mutual
         recordExpressionType operandInfo.nodeId negatedLiteralType
         checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType negatedLiteralType
       ExprTuple elements => do
-        resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences expectedType)
+        resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables expectedType)
         case resolvedExpectedType of
           TcTupleType expectedComponentTypes =>
             if length expectedComponentTypes == length elements
@@ -657,7 +657,7 @@ mutual
             inferredType <- inferExpression resolvedExpression
             checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType inferredType
       ExprArray elements => do
-        resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences expectedType)
+        resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables expectedType)
         case resolvedExpectedType of
           TcArrayType expectedElementType expectedLength =>
             if expectedLength == length elements
@@ -671,7 +671,7 @@ mutual
             inferredType <- inferExpression resolvedExpression
             checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType inferredType
       ExprRepeatedArray element count => do
-        resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences expectedType)
+        resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables expectedType)
         case resolvedExpectedType of
           TcArrayType expectedElementType _ => do
             checkExpression expectedElementType (assert_smaller resolvedExpression element)
@@ -744,7 +744,7 @@ mutual
       _ => do
         inferredType <- inferExpression resolvedExpression
         checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType inferredType
-        resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences expectedType)
+        resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables expectedType)
         case resolvedExpectedType of
           TcReferenceType MutableBorrow _ => do
             referenceTypesReborrowedThrough <- referenceTypesWrittenThroughToReachPlace resolvedExpression
@@ -953,14 +953,14 @@ mutual
         valueType <- inferExpression assignmentValue
         checkOperandTypeCanBeInferred placeType
         checkOperandTypeCanBeInferred valueType
-        resolvedPlaceType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences placeType)
+        resolvedPlaceType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables placeType)
         case resolvedPlaceType of
           TcReferenceType SharedBorrow referencedType =>
             when (isJust (primitiveReadThroughReference referencedType)) $
               reportInvalidBinaryOperands (show assignmentOperator) statementSpan placeType valueType
           _ => pure ()
         ignore (operatorRule (show assignmentOperator) binaryOperator statementSpan placeType valueType)
-        resolvedValueType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences valueType)
+        resolvedValueType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables valueType)
         case resolvedValueType of
           TcReferenceType _ _ => pure True
           _ => pure False
