@@ -40,7 +40,8 @@ integerLiteralIndexValue _ = Nothing
 ||| `a[i]` indexes an array or a slice, behind any number of references. The index is
 ||| decided by its type, not its syntax, since a range may be stored in a local first: a
 ||| range index must have `usize` endpoints and yields the unsized slice `[T]`; any other
-||| index is an element index that must be `usize` and yields `T`. An integer-literal
+||| index is an element index that must be `usize` and yields `T`. A range that `rev`
+||| reversed selects no slice, so it is a TypeMismatch with `usize`. An integer-literal
 ||| index or slice endpoint outside a known array length is IndexOutOfBounds at the whole
 ||| indexing expression, where rustc reports a failed index; every other index is checked
 ||| at run time.
@@ -48,18 +49,20 @@ export
 typeIndexing : (indexingSpan : SourceSpan) -> (indexedType : TcType) -> (index : ResolvedExpr) -> (indexType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
 typeIndexing indexingSpan indexedType index indexType = do
   resolvedIndexedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences indexedType)
-  (elementType, knownArrayLength) <-
-    case typeBehindAllReferences resolvedIndexedType of
-      TcArrayType elementType arrayLength => pure (elementType, Just arrayLength)
-      TcSliceType elementType => pure (elementType, Nothing)
-      TcVariable rootId => do
-        (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
-        case rootState of
-          OpenTypeVariable AnyTypeDomain _ => reportCouldNotInferOperandType rootId
-          _ => reportNotIndexable indexingSpan resolvedIndexedType
-      _ => reportNotIndexable indexingSpan resolvedIndexedType
+  (elementType, knownArrayLength) <- case typeBehindAllReferences resolvedIndexedType of
+    TcArrayType elementType arrayLength => pure (elementType, Just arrayLength)
+    TcSliceType elementType => pure (elementType, Nothing)
+    TcVariable rootId => do
+      (_, rootState) <- liftInferenceOperationIntoTypeChecker (findInferenceVariableRootAndShortenPath rootId)
+      case rootState of
+        OpenTypeVariable AnyTypeDomain _ => reportCouldNotInferOperandType rootId
+        _ => reportNotIndexable indexingSpan resolvedIndexedType
+    _ => reportNotIndexable indexingSpan resolvedIndexedType
   resolvedIndexType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences indexType)
   case resolvedIndexType of
+    TcRangeType (ReversedRange _) _ => do
+      isAssignableTo index.astInfo.span index.astInfo.nodeId resolvedIndexType (TcPrimitiveType TypPrimUsize)
+      pure elementType
     TcRangeType rangeShape _ => do
       isAssignableTo index.astInfo.span index.astInfo.nodeId resolvedIndexType (TcRangeType rangeShape (TcPrimitiveType TypPrimUsize))
       case (knownArrayLength, index.nodeValue) of

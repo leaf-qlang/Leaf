@@ -280,6 +280,7 @@ implementation Show RangeOperator where
 
 public export
 data RangeShape = BoundedRange RangeOperator   -- a..b, a..=b
+                | ReversedRange RangeOperator  -- rev(a..b), rev(a..=b)
                 | FromRange                    -- a..
                 | ToRange RangeOperator        -- ..b, ..=b
                 | FullRange
@@ -291,6 +292,7 @@ showRangeShape : RangeShape -> String
 showRangeShape rangeShape =
   case rangeShape of
     BoundedRange rangeOperator => "a" ++ showRangeOperatorLeaf rangeOperator ++ "b"
+    ReversedRange rangeOperator => "rev(a" ++ showRangeOperatorLeaf rangeOperator ++ "b)"
     FromRange => "a.."
     ToRange rangeOperator => showRangeOperatorLeaf rangeOperator ++ "b"
     FullRange => ".."

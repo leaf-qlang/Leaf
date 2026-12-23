@@ -112,18 +112,21 @@ checkForRangeElementType iterableSpan rangeType elementType = do
     _ => reportNotIterable iterableSpan rangeType
 
 ||| The type a `for` binder takes from the value it iterates. A range with a start gives its
-||| integer elements, and an owned array its elements, which the loop takes over. A reference
-||| to an array or a slice gives references of the same kind to its elements: `&T`, or
-||| `&mut T` through a mutable reference, which is always classical; qbit elements give
-||| Leaf's exclusive `&qbit`. A range without a start is MissingRangeEndpoint "for", and any
-||| other type is NotIterable at the iterable expression. A value of type `!` never exists,
-||| so the binder gets `!`.
+||| integer elements, and so does a range that `rev` reversed. An owned array gives its
+||| elements, which the loop takes over. A reference to an array or a slice gives references
+||| of the same kind to its elements: `&T`, or `&mut T` through a mutable reference, which is
+||| always classical; qbit elements give Leaf's exclusive `&qbit`. A range without a start is
+||| MissingRangeEndpoint "for", and any other type is NotIterable at the iterable expression.
+||| A value of type `!` never exists, so the binder gets `!`.
 export
 forLoopElementType : (iterableSpan : SourceSpan) -> (iterableType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
 forLoopElementType iterableSpan iterableType = do
   resolvedIterableType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughParentReferences iterableType)
   case resolvedIterableType of
     TcRangeType (BoundedRange _) elementType => do
+      checkForRangeElementType iterableSpan resolvedIterableType elementType
+      pure elementType
+    TcRangeType (ReversedRange _) elementType => do
       checkForRangeElementType iterableSpan resolvedIterableType elementType
       pure elementType
     TcRangeType FromRange elementType => do

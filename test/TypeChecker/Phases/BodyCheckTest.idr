@@ -2563,6 +2563,11 @@ forLoopTests = Test.do
     signaturesAndBodiesOutcome "fn f() { for x in 0.5..2.5 { } }"
       `shouldBe` rejectedWith (NotIterable (LeafRangeType (BoundedRange RangeExclusive) f64) (spanAt 1 19))
 
+  -- Waits for step 11 (rev).
+  -- test "a reversed range of floats cannot be iterated" $
+  --   signaturesAndBodiesOutcome "fn f() { for x in rev(0.5..2.5) { } }"
+  --     `shouldBe` rejectedWith (NotIterable (LeafRangeType (ReversedRange RangeExclusive) f64) (spanAt 1 19))
+
   test "a range of bools cannot be iterated" $
     signaturesAndBodiesOutcome "fn f(a: bool, b: bool) { for x in a..=b { } }"
       `shouldBe` rejectedWith (NotIterable (LeafRangeType (BoundedRange RangeInclusive) bool) (spanAt 1 35))

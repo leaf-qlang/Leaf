@@ -1222,7 +1222,11 @@ rev(0..n)
 
 // rev() is a reserved built-in function, NOT a method: write rev(0..n), never
 // (0..n).rev(). It requires a range with both endpoints, so rev(1..) and
-// rev(..6) are invalid.
+// rev(..6) are invalid. Its argument must be a range, so rev(5) is invalid.
+
+// A reversed range can be iterated by a for loop, but it cannot index an array
+// or a slice, not even when it is stored in a variable first: a[rev(0..2)] is
+// invalid.
 
 /////////////////////////
 // (32) For loop syntax:
