@@ -1,5 +1,6 @@
 module TypeChecker.Phases.BodyCheckTest
 
+import Data.List
 import Data.SortedMap
 import Compiler.Frontend.ASTData
 import TestFramework
@@ -3598,64 +3599,167 @@ aliasedAngleTests = Test.do
     signaturesAndBodiesOutcome "fn f(q: &qbit, a: angle32, p: param) { let rotate = U3; rotate(a, 0.5f64, p, q); rotate(p, a, 0.5f32, q); }"
       `shouldBe` accepted
 
--- Only reachable breaks contribute to a loop's result, but all source
--- expressions must still be checked.
+-- As in Rust, every break takes part in its loop's type, whether or not it is
+-- reachable. Only a reachable break lets the loop finish: a body that ends in a
+-- loop without one needs no result value, and is accepted. Rust also counts a
+-- break after an earlier statement that diverges, and one in the target of an
+-- assignment whose value diverges, and rejects such a body.
 unreachableBreakTests : List TestResult
 unreachableBreakTests = Test.do
-  test "a break after return does not determine the loop result" $
+  test "a break after return is checked against the loop's expected type" $
     signaturesAndBodiesOutcome "fn f() -> i32 { loop { return 1; break true; } }"
-      `shouldBe` accepted
+      `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 40))
 
-  test "a break after continue does not make a diverging loop produce a value" $
+  test "a break after continue is checked against the loop's expected type" $
     signaturesAndBodiesOutcome "fn f() -> i32 { loop { continue; break true; } }"
-      `shouldBe` accepted
+      `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 40))
 
-  test "a second unreachable break does not join with a reachable break value" $
+  test "a break after a break is checked against the loop's expected type" $
     signaturesAndBodiesOutcome "fn f() -> i32 { loop { break 1; break true; } }"
-      `shouldBe` accepted
+      `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 39))
 
   test "an unreachable break still checks its operand's operators" $
     signaturesAndBodiesOutcome "fn f() -> i32 { loop { return 1; break true + false; } }"
       `shouldBe` rejectedWith (InvalidBinaryOperands "+" bool bool (spanAt 1 40))
 
-  test "a break whose value never finishes does not determine an expected loop result" $
-    signaturesAndBodiesOutcome "fn f() -> i32 { loop { break (break 1, true); } }" `shouldBe` accepted
+  test "a break whose value never finishes is checked against the loop's expected type" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { loop { break (break 1, true); } }"
+      `shouldBe` rejectedWith (TypeMismatch i32 (tuple [LeafNeverType, bool]) (spanAt 1 30))
 
-  -- The value does not fit the expected type, and whether it finishes is not
-  -- known until N has a value.
-  test "a break whose value never finishes may wait for a constant declared later" $
-    signaturesAndBodiesOutcome "fn f() -> i32 { let x: (i32, i32) = loop { break (5u8, { let a: [i32; N] = [0; N]; return 1 }); }; 0 } const N: usize = 2;"
-      `shouldBe` accepted
-
-  test "a break value that finishes is a mismatch also when it waits for a constant declared later" $
-    signaturesAndBodiesOutcome "fn f() -> i32 { let x: (i32, i32) = loop { break (5u8, { let a: [i32; N] = [0; N]; 1 }); }; 0 } const N: usize = 2;"
+  -- The constant in this test and the next is cyclic, so waiting for it would be
+  -- reported as CyclicDeclaration instead of the mismatch.
+  test "a break value that never finishes is a mismatch before it waits for a constant declared later" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let x: (i32, i32) = loop { break (5u8, { let a: [i32; N] = [0; N]; return 1 }); }; 0 } const N: usize = N;"
       `shouldBe` rejectedWith (TypeMismatch i32 u8 (spanAt 1 51))
 
-  test "a break in a block after continue does not determine the loop result" $
-    signaturesAndBodiesOutcome "fn f() -> i32 { let r = loop { continue; { break false; }; }; r }" `shouldBe` accepted
+  test "a break value that finishes is a mismatch before it waits for a constant declared later" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let x: (i32, i32) = loop { break (5u8, { let a: [i32; N] = [0; N]; 1 }); }; 0 } const N: usize = N;"
+      `shouldBe` rejectedWith (TypeMismatch i32 u8 (spanAt 1 51))
 
-  test "a break in a block after continue does not determine an expected loop result" $
-    signaturesAndBodiesOutcome "fn f() -> i32 { loop { continue; let x: () = { break false; }; } }" `shouldBe` accepted
+  test "a break in a block after continue determines the loop's type" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let r = loop { continue; { break false; }; }; r }"
+      `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 63))
+
+  test "a break in a block after continue is checked against the loop's expected type" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { loop { continue; let x: () = { break false; }; } }"
+      `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 54))
 
   test "an assigned value runs before its target, so its break is reached" $
-    signaturesAndBodiesOutcome "fn f() -> i32 { let mut a = [0]; loop { a[return 0] = break true; } }"
-      `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 61))
+    signaturesAndBodiesOutcome "fn f() -> i32 { let mut a = [0]; let x = loop { a[return 0] = { break 1; }; }; }"
+      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 15))
 
   test "a compound assigned value runs before its target, so its break is reached" $
-    signaturesAndBodiesOutcome "fn f() -> i32 { let mut a = [0]; loop { a[return 0] += { break true; 0 }; } }"
-      `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 64))
+    signaturesAndBodiesOutcome "fn f() -> i32 { let mut a = [0]; let x = loop { a[return 0] += { break 1; 0 }; }; }"
+      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 15))
 
-  test "a reference compound-assigned runs after its target, so its break after a return is not reached" $
+  test "an assigned value that returns runs before its target, so a break in the target is not reached" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let mut a = [0]; let x = loop { a[{ break 1; 0 }] = { return 2; 1 }; }; }" `shouldBe` accepted
+
+  test "a compound-assigned value that returns runs before its target, so a break in the target is not reached" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let mut a = [0]; let x = loop { a[{ break 1; 0 }] += { return 2; 1 }; }; }" `shouldBe` accepted
+
+  test "a break in the target of an assigned value that returns does not let a loop with an expected type finish" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let mut a = [0]; let x: i32 = loop { a[{ break 1; 0 }] = { return 2; 1 }; }; }" `shouldBe` accepted
+
+  test "a reference compound-assigned runs after its target, so a break in the target is reached although the reference returns" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let mut a = [0]; let x = loop { a[{ break 1; 0 }] += &{ return 2; 1 }; }; }"
+      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 15))
+
+  test "a break in the target of an assigned value that may finish is reached" $
+    signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { let mut a = [0]; let x = loop { a[{ break 1; 0 }] = { if c { return 2; } 1 }; }; }"
+      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 22))
+
+  test "a break in the target of an assigned value that returns leaves an earlier break reachable" $
+    signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { let mut a = [0]; let x = loop { if c { break 1; } a[{ break 2; 0 }] = { return 3; 1 }; }; }"
+      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 22))
+
+  test "a break in the target of an assigned value that returns still takes part in its loop's type" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let mut a = [0]; let x = loop { break 1; a[{ break true; 0 }] = { return 2; 1 }; }; }"
+      `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 68))
+
+  test "a reachable break of an inner loop does not let the outer loop finish" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let x = loop { let y = loop { break 1; }; return 2; break 3; }; }" `shouldBe` accepted
+
+  test "a reachable break of an inner loop with an expected type does not let the outer loop finish" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let x = loop { let y: i32 = loop { break 1; }; return 2; break 3; }; }" `shouldBe` accepted
+
+  test "an inner loop that never finishes leaves an earlier break of the outer loop reachable" $
+    signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { let x = loop { if c { break 1; } let y = loop { return 2; }; }; }"
+      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 22))
+
+  test "an inner loop with an expected type that never finishes leaves an earlier break of the outer loop reachable" $
+    signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { let x = loop { if c { break 1; } let y: i32 = loop { return 2; }; }; }"
+      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 22))
+
+  test "a break in a reference compound-assigned after a target that diverges is checked against the loop's expected type" $
     signaturesAndBodiesOutcome "fn f() -> i32 { let mut a = [0]; loop { a[return 0] += &{ break true; 0 }; } }"
-      `shouldBe` accepted
+      `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 65))
 
   test "a break in a reference compound-assigned to a target that finishes is reached" $
-    signaturesAndBodiesOutcome "fn f() -> i32 { let mut a = [0]; loop { a[0] += &{ break true; 0 }; } }"
-      `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 58))
+    signaturesAndBodiesOutcome "fn f() -> i32 { let mut a = [0]; let x = loop { a[0] += &{ break 1; 0 }; }; }"
+      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 15))
+
+  -- The constant is cyclic, so waiting for it would be reported as CyclicDeclaration.
+  test "a break in a reference compound-assigned after a target that diverges is a mismatch before its value waits for a constant declared later" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let mut a = [0]; loop { a[return 0] += &{ break true; let b: [i32; N] = [0; N]; 0 }; } } const N: usize = N;"
+      `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 65))
+
+  test "an unreachable break gives its loop the type of its value" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let x = loop { return 1; break 2u8; }; let y: bool = x; 3 }"
+      `shouldBe` rejectedWith (TypeMismatch bool u8 (spanAt 1 70))
+
+  test "an unreachable bare break contributes unit to its loop's type" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { loop { return 1; break; } }"
+      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 34))
+
+  test "an unreachable break value may be coerced to the loop's expected type" $
+    signaturesAndBodiesOutcome "fn f(a: &[i32; 2]) -> i32 { let s: &[i32] = loop { return 1; break a; }; 2 }" `shouldBe` accepted
+
+  test "an unreachable break does not let its loop finish" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let x = loop { return 1; break 2; }; }" `shouldBe` accepted
+
+  test "an unreachable break does not let a loop with an expected type finish" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let x: i32 = loop { return 1; break 2; }; }" `shouldBe` accepted
+
+  test "a loop with an expected type and only unreachable breaks is recorded with that type" $
+    bimap show (\typeTables => length (filter (== u8) (values typeTables.expressionTypes)))
+      (signaturesAndBodiesTables "fn f() -> i32 { let x: u8 = loop { return 1; break 2; }; 3 }")
+      `shouldBe` Right 2
+
+  test "a reference compound-assigned runs after its target, so its break after a return is not reached" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let mut a = [0]; let x = loop { a[return 0] += &{ break 1; 0 }; }; }" `shouldBe` accepted
+
+  test "a break in a reference compound-assigned after a target that diverges does not let a loop with an expected type finish" $
+    signaturesAndBodiesOutcome "fn f() -> i32 { let mut a = [0]; let x: i32 = loop { a[return 0] += &{ break 1; 0 }; }; }" `shouldBe` accepted
+
+  test "a break in a reference compound-assigned after a target that diverges leaves an earlier break reachable" $
+    signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { let mut a = [0]; let x = loop { if c { break 1; } a[return 0] += &{ break 2; 0 }; }; }"
+      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 22))
 
   test "a reference compound-assigned after a target that diverges may wait for a constant declared later" $
-    signaturesAndBodiesOutcome "fn f() -> i32 { let mut a = [0]; loop { a[return 0] += &{ break true; let b: [i32; N] = [0; N]; 0 }; } } const N: usize = 2;"
+    signaturesAndBodiesOutcome "fn f() -> i32 { let mut a = [0]; loop { a[return 0] += &{ break 1; let b: [i32; N] = [0; N]; 0 }; } } const N: usize = 2;"
       `shouldBe` accepted
+
+  test "a loop whose only break follows a compound assignment that diverges has the break's type" $
+    signaturesAndBodiesOutcome "fn f() { let mut a = [0]; a[{ return; 0 }] += loop { a[{ return; 0 }] += 1; break 1; }; }" `shouldBe` accepted
+
+  -- Each value is typed once. Typing it twice at every level would not finish at this depth.
+  test "compound assignments nested in their own values are checked in one pass" $
+    signaturesAndBodiesOutcome
+      ("fn f(c: bool) { let mut a = [0]; let x = loop { "
+        ++ concat (replicate 40 "a[{ return; 0 }] += { if c { break 1; } loop { ")
+        ++ concat (replicate 40 "break 1; } }; ")
+        ++ "break 1; }; }")
+      `shouldBe` accepted
+
+  test "a mismatch in loops nested in their own break values is found in one pass" $
+    signaturesAndBodiesOutcome
+      ("fn f(y: i32) { "
+        ++ concat (replicate 40 "let x: i32 = loop { break { ")
+        ++ "let z: i32 = true; "
+        ++ concat (replicate 40 "y }; }; ")
+        ++ "}")
+      `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 1149))
 
 -- Indexing uses a range value, not only the range expression's syntax, and
 -- an exclusive slice endpoint may equal the array length (spec §9).
