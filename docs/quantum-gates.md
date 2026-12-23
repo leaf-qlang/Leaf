@@ -210,7 +210,7 @@ let x: f64 = 0.25;
 let q: qbit = U1(x as angle64, q);
 ```
 
-(iii) use turns(n, d) to write the fraction n/d of 2π; n and d are integers, d > 0. The expected type selects angle32 or angle64, angle32 by default. The result is exact for d up to 2^62; a constant d above 2^62 is a compile error, and otherwise the result is rounded like a floating-point value.
+(iii) use turns(n, d) to write the fraction n/d of 2π; n and d are integers, d > 0. The expected type selects angle32 or angle64, angle32 by default. The angle is kept as an exact fraction of pi. A constant d above 2^62 is a compile error.
 
 ```leaf
 turns(1, 4) = π/2;

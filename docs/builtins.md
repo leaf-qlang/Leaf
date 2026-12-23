@@ -1,43 +1,52 @@
 ### Built-in Functions
 
 
-[Qubit operations](quantum-data-operations.md#operations-on-qubits):
+#### [Qubit operations](quantum-data-operations.md#operations-on-qubits):
 ```leaf
 qalloc(), measr(), discard(), reset(), uncompute(), weaken(), tensor()
 ```
 
-[Quantum contracts](quantum-contracts.md#quantum-contracts):
+#### [Quantum contracts](quantum-contracts.md#quantum-contracts):
 ```leaf
 clean(), basis(), isolated(), product(), separable(), stabilized()
 ```
 
-[Circuit operations](quantum-gates.md#barrier):
+#### [Circuit operations](quantum-gates.md#barrier):
 ```leaf
 barrier()
 ```
 
-[Adjoint operations](adjoint-operator.md):
+#### [Adjoint operations](adjoint-operator.md):
 ```leaf
 adjoint()
 ```
 
-[Control operations](control-modifiers.md):
+#### [Control operations](control-modifiers.md):
 ```leaf
 ctrl().on().apply()
 ```
 
-Array, slice and range operations:
+####  Array, slice and range operations:
 
 `len()` returns the number of elements of an array, a slice, or a reference to either, as a `usize`.
 
-`rev()` reverses a range, which is how a `for` loop counts down. It requires a range with both endpoints, so `rev(1..)` and `rev(..6)` are invalid:
+`rev()` reverses a range, which is how a `for` loop counts down. It requires a range with both endpoints, so `rev(1..)` and `rev(..6)` are invalid.
+
+```leaf
+for i in rev(1..6) {
+  // 5, 4, 3, 2, 1
+}
+```
+
+#### Angles and phases:
 
 Complex-valued phase() Prelude function is often used as helper for quantum states specification:
 ```leaf
 phase(1.23) = exp(i * 1.23);
 ```
 
-The turns(n, d) Prelude function converts the fraction n/d of 2π into an angle. `n` and `d` are integers, `d > 0`. The expected type selects `angle32` or `angle64`, `angle32` by default. The result is exact for `d` up to 2^62; a constant `d` above 2^62 is a compile error, and otherwise the result is rounded like a floating-point value:
+The turns(n, d) Prelude function converts the fraction n/d of 2π into an angle. `n` and `d` are integers, `d > 0`. The expected type selects `angle32` or `angle64`, `angle32` by default. A constant `d` above 2^62 is a compile error. The angle is kept as an exact fraction of pi:
+
 ```leaf
 turns(1, 4) = π/2;
 ```
@@ -47,12 +56,15 @@ Declaring angle parameters via Param() Prelude built-in:
 Param("theta")
 ```
 
-Trigonometric Prelude functions, which apply to `f32` and `f64`:
+#### Trigonometric Prelude functions:
+
 ```leaf
 cos(), acos(), sin(), asin(), tan(), atan()
 ```
+These apply to `f32` and `f64`.
 
-Math utility Prelude functions:
+#### Math utility Prelude functions:
+
 ```leaf
 abs(), exp(), ceil(), floor(), ln(), log2(), log10(), max(), min(), round(), sqrt()
 ```

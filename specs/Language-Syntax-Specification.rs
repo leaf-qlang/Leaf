@@ -175,7 +175,7 @@ Param()
 phase()
 // turns(n, d) converts the fraction n/d of 2π to an angle; n and d are integers, d > 0.
 // The expected type selects angle32 or angle64, angle32 by default. turns(1, 4) gives π/2; turns(1, 1) is stored as -2π.
-// The result is exact for d <= 2^62. A constant d > 2^62 is a compile error; otherwise the result is rounded as a floating-point value is.
+// The angle is kept as an exact fraction of pi. A constant d > 2^62 is a compile error.
 turns()
 
 //////////////////////////////////////////////////////////////
