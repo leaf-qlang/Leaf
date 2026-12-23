@@ -201,7 +201,7 @@ let angle: angle64 = 1.07;
 let q: qbit = U1(angle, q);
 ```
 
-(ii) a float literal can be read as an angle, just as in `let a: angle32 = 1.12;`. A floating-point value is reduced modulo 4π and rounded to the nearest multiple of 2π/2^32 for angle32, or of 4π/2^64 for angle64. A value of type `f32` or `f64` is never converted to an angle implicitly; instead you should convert it explicitly with `as`:
+(ii) a float literal can be read as an angle, just as in `let a: angle32 = 1.12;`. A floating-point value is reduced modulo 4π and rounded to the nearest multiple of π/2^31 for angle32, or of π/2^62 for angle64. A value of type `f32` or `f64` is never converted to an angle implicitly; instead you should convert it explicitly with `as`:
 
 ```leaf
 let q: qbit = U1(0.25, q);

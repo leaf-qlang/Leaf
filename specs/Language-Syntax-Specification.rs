@@ -195,7 +195,7 @@ bit, qbit, qstate
 // - angle32 and angle64 store an angle exactly, as a rational multiple of π in lowest terms in [-2π, 2π), with a denominator of at most 2^62.
 //   The width w (32 or 64) is that of the OpenQASM angle[w] it is written as; the target rounds it to a step of 2π/2^w.
 //   The target computes the angle as a double first, so an angle64 is only as precise as a double, about 10⁻¹⁵ rad.
-//   Converting a floating-point value reduces it modulo 4π and rounds it to the nearest multiple of 2π/2^32 for angle32, or of 4π/2^64 for angle64.
+//   Converting a floating-point value reduces it modulo 4π and rounds it to the nearest multiple of π/2^31 for angle32, or of π/2^62 for angle64.
 // - symbolic compile-time parameters param type is similar to Qiskit's Parameter type
 angle32, angle64, param
 
@@ -753,7 +753,7 @@ CP(1.0, &q0, &q1);
 
 // Parameterized gates rotation angle arguments can be of type param, angle32 or angle64, or be float literals.
 
-// This literal is less than half an angle32 step (2π/2^32 radians per step), so it rounds to zero.
+// This literal is less than half an angle32 step (π/2^31 radians per step), so it rounds to zero.
 let angle: angle32 = 1.0e-12;
 let q: qbit = U1(angle, q);
 

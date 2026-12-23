@@ -26,7 +26,7 @@ angle32, angle64
 Leaf stores an angle exactly, as a rational multiple of $\pi$ in $[-2\pi, 2\pi)$ range, with a denominator of at most $2^{62}$.
 `angle32` and `angle64` sets the width $w$ of the OpenQASM `angle[w]` it is written as; the target rounds it to a step of $2\pi/2^w$.
 The target computes the angle as a double first, so an `angle64` is only as precise as a double, about $10^{-15}$ rad.
-Converting a floating-point value reduces it modulo $4\pi$ and rounds it to the nearest multiple of $2\pi/2^{32}$ for `angle32`, or of $4\pi/2^{64}$ for `angle64`.
+Converting a floating-point value reduces it modulo $4\pi$ and rounds it to the nearest multiple of $\pi/2^{31}$ for `angle32`, or of $\pi/2^{62}$ for `angle64`.
 
 (3) Param type:
 ```leaf
