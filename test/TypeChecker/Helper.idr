@@ -16,6 +16,7 @@ import Compiler.Frontend.TypeChecker.ArrayValue
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.InferenceVariables
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck
+import Compiler.Frontend.TypeChecker.Phases.KnownValuesCheck
 import Compiler.Frontend.TypeChecker.Phases.TypedAstTranslation
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.TcType
@@ -198,6 +199,17 @@ signaturesAndBodiesOutcome : String -> Either String ()
 signaturesAndBodiesOutcome inputProgram =
   bimap show (const ())
     (checkResolvedFixture typeCheckSignaturesAndBodies "test-fixture.rs" inputProgram)
+
+||| Run passes A, B, T and K only: signatures and bodies, the typed AST, and then the
+||| operations that known values make fail. Effects and ownership are not checked.
+export
+knownValuesOutcome : String -> Either String ()
+knownValuesOutcome inputProgram = mapFst show (checkResolvedFixture checkTranslated "test-fixture.rs" inputProgram)
+  where
+    checkTranslated : ResolvedModule -> Either TypeError ()
+    checkTranslated resolvedModule = do
+      typeTables <- typeCheckSignaturesAndBodies resolvedModule
+      checkKnownValues typeTables (translateAst typeTables resolvedModule.ast)
 
 ||| Check only signatures and bodies, and return the tables passes A and B built,
 ||| so a test can assert their contents.

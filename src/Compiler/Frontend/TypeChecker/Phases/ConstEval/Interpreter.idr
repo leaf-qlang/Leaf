@@ -12,7 +12,6 @@ import Compiler.Frontend.TypeChecker.ArrayValue
 import Compiler.Frontend.TypeChecker.ConstEligibility
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Helper
-import Compiler.Frontend.TypeChecker.Numeric
 import Compiler.Frontend.TypeChecker.PreludeSignatures
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.Type
@@ -345,29 +344,8 @@ evaluateBeforeCoercions checkerState expression@(MkAstNode expressionInfo _ expr
   case expressionNode of
     ExprLiteral (MkAstNode _ _ literalNode) =>
       case literalNode of
-        LiteralIntegerRaw rawLiteralText =>
-          case (expressionType, integerLiteralValue rawLiteralText) of
-            (LeafPrimitiveType integerOrBitType, Just literalValue) => pure (MachineInteger integerOrBitType (cast literalValue))
-            (_, Just _) => unreachable __FILE__ {function = "evaluateBeforeCoercions"} {reason = "pass B gives an integer literal an integer type or bit"}
-            (_, Nothing) => unreachable __FILE__ {function = "evaluateBeforeCoercions"} {reason = "the lexer accepted a malformed integer literal: " ++ rawLiteralText}
-        -- An `f64` literal is the nearest `f64`; an `f32` literal is rounded once
-        -- from its exact decimal value, since rounding through `f64` first is
-        -- wrong in rare cases. An angle literal is a number of radians, rounded
-        -- once from its exact decimal value too; one too large for any `f64` is
-        -- no constant, as casting an infinity to an angle is none.
-        LiteralFloatRaw rawLiteralText =>
-          case expressionType of
-            LeafPrimitiveType TypPrimF64 =>
-              case floatLiteralValue rawLiteralText of
-                Just literalValue => pure (MachineFloat TypPrimF64 literalValue)
-                Nothing => unreachable __FILE__ {function = "evaluateBeforeCoercions"} {reason = "the lexer accepted a malformed float literal: " ++ rawLiteralText}
-            LeafPrimitiveType TypPrimF32 =>
-              case floatLiteralExactValue rawLiteralText of
-                Just (significand, decimalExponent) => pure (MachineFloat TypPrimF32 (roundDecimalToFloat32 significand decimalExponent))
-                Nothing => unreachable __FILE__ {function = "evaluateBeforeCoercions"} {reason = "the lexer accepted a malformed float literal: " ++ rawLiteralText}
-            LeafPrimitiveType TypPrimAngle32 => angleLiteral TypPrimAngle32 rawLiteralText
-            LeafPrimitiveType TypPrimAngle64 => angleLiteral TypPrimAngle64 rawLiteralText
-            _ => unreachable __FILE__ {function = "evaluateBeforeCoercions"} {reason = "pass B gives a float literal the type f32, f64, angle32 or angle64"}
+        LiteralIntegerRaw rawLiteralText => pure (machineValueOfIntegerLiteral expressionType rawLiteralText)
+        LiteralFloatRaw rawLiteralText => orStop (machineValueOfFloatLiteral expressionInfo.span expressionType rawLiteralText)
         LiteralStringRaw _ => unreachable __FILE__ {function = "evaluateBeforeCoercions"} {reason = "pass B accepts a string literal only as the argument of Param, which ConstEligibility rejects"}
         LiteralByteRaw _ => notImplemented __FILE__ {function = "evaluateBeforeCoercions"} {feature = "byte literals"}
         LiteralByteStringRaw _ => notImplemented __FILE__ {function = "evaluateBeforeCoercions"} {feature = "byte string literals"}
@@ -479,15 +457,6 @@ evaluateBeforeCoercions checkerState expression@(MkAstNode expressionInfo _ expr
   where
     expressionType : LeafType
     expressionType = recordedExpressionType checkerState.typeTables expressionInfo.nodeId
-
-    angleLiteral : (angleType : TypPrimName) -> (rawLiteralText : String) -> Evaluation MachineValue
-    angleLiteral angleType rawLiteralText =
-      case floatLiteralExactValue rawLiteralText of
-        Nothing => unreachable __FILE__ {function = "evaluateBeforeCoercions"} {reason = "the lexer accepted a malformed float literal: " ++ rawLiteralText}
-        Just (significand, decimalExponent) =>
-          case roundDecimalToAngle angleType significand decimalExponent of
-            Just angle => pure (MachineAngle angleType angle)
-            Nothing => Stop (Failed (NotAConstantExpression expressionInfo.span))
 
     -- An index, a tuple index or a dereference is read from the place it names.
     valueAtOwnPlace : Evaluation MachineValue

@@ -42,7 +42,7 @@ data TypeError
                                                                -- or an angle from NaN, an infinity or a literal of 10^309 or more
   | IncorrectArrayLengthType LeafType SourceSpan               -- type of a length, repeat count or qalloc count that is not usize
   | ArithmeticOverflow LeafType SourceSpan                     -- type of the overflowing operation, ex: 255u8 + 1 or 1u8 << 8
-  | DivisionByZeroInConstant SourceSpan
+  | DivisionByZeroInConstant SourceSpan                        -- in a constant, or in a function's body when the divisor is known
   | TurnsDenominatorOutOfRange Integer SourceSpan              -- constant denominator of turns(n, d) outside 1..2^62
   | ConstEvaluationLimitExceeded SourceSpan                    -- constant evaluation ran out of steps
   | InvalidConstantControlFlow String SourceSpan               -- jump keyword leaving a constant expression, ex: qalloc({ break; 3 })
@@ -133,9 +133,9 @@ showTypeError typeError =
     IncorrectArrayLengthType lengthType sourceSpan =>
       at sourceSpan $ "An array length, repeat count or qubit count must have type 'usize', but has type '" ++ show lengthType ++ "'."
     ArithmeticOverflow operationType sourceSpan =>
-      at sourceSpan $ "Arithmetic overflow in a constant of type '" ++ show operationType ++ "'."
+      at sourceSpan $ "Arithmetic overflow in an operation on type '" ++ show operationType ++ "'."
     DivisionByZeroInConstant sourceSpan =>
-      at sourceSpan "Division by zero in a constant expression."
+      at sourceSpan "Division by zero."
     TurnsDenominatorOutOfRange denominator sourceSpan =>
       at sourceSpan $ "The denominator of 'turns' must be between 1 and 2^62, but is " ++ show denominator ++ "."
     ConstEvaluationLimitExceeded sourceSpan =>

@@ -11,6 +11,7 @@ import Compiler.Frontend.TypeChecker.Phases.BodyCheck                -- phase B
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Phases.EffectsCheck             -- phase E
 import Compiler.Frontend.TypeChecker.Phases.OwnershipCheck           -- phase C
+import Compiler.Frontend.TypeChecker.Phases.KnownValuesCheck         -- phase K
 import Compiler.Frontend.TypeChecker.Phases.SignatureCheck           -- phase A
 import Compiler.Frontend.TypeChecker.PreludeSignatures
 import Compiler.Frontend.TypeChecker.Phases.ConstEval.Values
@@ -224,7 +225,8 @@ typeCheckSignaturesAndBodies : ResolvedModule -> Either TypeError TypeTables
 typeCheckSignaturesAndBodies resolvedModule = map (.typeTables) (inferAndCheckTypes resolvedModule)
 
 ||| Passes A and B run in rounds until every signature and body is checked;
-||| then the typed AST is built, and effects and ownership are checked once each.
+||| then the typed AST is built, and effects, ownership and the operations that known
+||| values make fail are checked once each.
 public export
 typeCheck : ResolvedModule -> Either TypeError TypedModule
 typeCheck resolvedModule = do 
@@ -232,4 +234,5 @@ typeCheck resolvedModule = do
   let typedAst = translateAst typeTables resolvedModule.ast                              -- T
   checkEffects typeTables typedAst                                                       -- E
   ownershipTables <- checkOwnership typeTables typedAst                                  -- C
+  checkKnownValues typeTables typedAst                                                   -- K
   pure (MkTypedModule resolvedModule.rootSymbolId resolvedModule.rootScopeId typedAst typeTables ownershipTables)

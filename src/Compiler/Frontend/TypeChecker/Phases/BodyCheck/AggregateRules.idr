@@ -43,8 +43,8 @@ integerLiteralIndexValue _ = Nothing
 ||| index is an element index that must be `usize` and yields `T`. A range that `rev`
 ||| reversed selects no slice, so it is a TypeMismatch with `usize`. An integer-literal
 ||| index or slice endpoint outside a known array length is IndexOutOfBounds at the whole
-||| indexing expression, where rustc reports a failed index; every other index is checked
-||| at run time.
+||| indexing expression, where rustc reports a failed index. Any other index is checked by
+||| KnownValuesCheck when its value is known, and at run time when it is not.
 export
 typeIndexing : (indexingSpan : SourceSpan) -> (indexedType : TcType) -> (index : ResolvedExpr) -> (indexType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
 typeIndexing indexingSpan indexedType index indexType = do

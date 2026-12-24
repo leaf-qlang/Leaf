@@ -35,6 +35,7 @@ import TypeChecker.NumericTest
 import TypeChecker.Phases.BodyCheckTest
 import TypeChecker.Phases.ConstEvalMachineTest
 import TypeChecker.Phases.ConstEvalTest
+import TypeChecker.Phases.KnownValuesCheckTest
 import TypeChecker.Phases.SignatureCheckTest
 import TypeChecker.TypeTranslationTest
 import Utils.ASTDebugPrinterTest
@@ -68,6 +69,7 @@ suites =
   , ("TypeChecker.ArrayValueTest", runArrayValueTests)
   , ("TypeChecker.Phases.ConstEvalMachineTest", runConstEvalMachineTests)
   , ("TypeChecker.Phases.ConstEvalTest", runConstEvalTests)
+  , ("TypeChecker.Phases.KnownValuesCheckTest", runKnownValuesCheckTests)
 --  , ("Examples.CompileCodeExamplesTest", runCompileCodeExamplesTests)
   ]
 

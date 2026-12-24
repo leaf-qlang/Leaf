@@ -5,9 +5,12 @@ import Data.List1
 
 import Compiler.Frontend.TypeChecker.ArrayValue
 import Compiler.Frontend.TypeChecker.Data
+import Compiler.Frontend.TypeChecker.Numeric
 import Compiler.Frontend.TypeChecker.Type
+import Compiler.Frontend.TypeChecker.TypeError
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.Source
+import Compiler.Frontend.Syntax.Literal
 import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Token
 
@@ -102,6 +105,46 @@ record MachinePlace where
 --------------------------------------------------------------------------------
 -- Conversions
 --------------------------------------------------------------------------------
+
+||| The value of an integer literal, given the type pass B recorded for it.
+export
+machineValueOfIntegerLiteral : (literalType : LeafType) -> (rawLiteralText : String) -> MachineValue
+machineValueOfIntegerLiteral literalType rawLiteralText =
+  case (literalType, integerLiteralValue rawLiteralText) of
+    (LeafPrimitiveType integerOrBitType, Just literalValue) => MachineInteger integerOrBitType (cast literalValue)
+    (_, Just _) => unreachable __FILE__ {function = "machineValueOfIntegerLiteral"} {reason = "pass B gives an integer literal an integer type or bit"}
+    (_, Nothing) => unreachable __FILE__ {function = "machineValueOfIntegerLiteral"} {reason = "the lexer accepted a malformed integer literal: " ++ rawLiteralText}
+
+||| The value of a float literal, given the type pass B recorded for it. An `f64`
+||| literal is the nearest `f64`; an `f32` literal is rounded once from its exact
+||| decimal value, since rounding through `f64` first is wrong in rare cases. An
+||| angle literal is a number of radians, rounded once from its exact decimal
+||| value too; one too large for any `f64` is NotAConstantExpression, as casting
+||| an infinity to an angle is.
+export
+machineValueOfFloatLiteral : (literalSpan : SourceSpan) -> (literalType : LeafType) -> (rawLiteralText : String) -> Either TypeError MachineValue
+machineValueOfFloatLiteral literalSpan literalType rawLiteralText =
+  case literalType of
+    LeafPrimitiveType TypPrimF64 =>
+      case floatLiteralValue rawLiteralText of
+        Just literalValue => Right (MachineFloat TypPrimF64 literalValue)
+        Nothing => unreachable __FILE__ {function = "machineValueOfFloatLiteral"} {reason = "the lexer accepted a malformed float literal: " ++ rawLiteralText}
+    LeafPrimitiveType TypPrimF32 =>
+      case floatLiteralExactValue rawLiteralText of
+        Just (significand, decimalExponent) => Right (MachineFloat TypPrimF32 (roundDecimalToFloat32 significand decimalExponent))
+        Nothing => unreachable __FILE__ {function = "machineValueOfFloatLiteral"} {reason = "the lexer accepted a malformed float literal: " ++ rawLiteralText}
+    LeafPrimitiveType TypPrimAngle32 => angleLiteral TypPrimAngle32
+    LeafPrimitiveType TypPrimAngle64 => angleLiteral TypPrimAngle64
+    _ => unreachable __FILE__ {function = "machineValueOfFloatLiteral"} {reason = "pass B gives a float literal the type f32, f64, angle32 or angle64"}
+  where
+    angleLiteral : (angleType : TypPrimName) -> Either TypeError MachineValue
+    angleLiteral angleType =
+      case floatLiteralExactValue rawLiteralText of
+        Nothing => unreachable __FILE__ {function = "machineValueOfFloatLiteral"} {reason = "the lexer accepted a malformed float literal: " ++ rawLiteralText}
+        Just (significand, decimalExponent) =>
+          case roundDecimalToAngle angleType significand decimalExponent of
+            Just angle => Right (MachineAngle angleType angle)
+            Nothing => Left (NotAConstantExpression literalSpan)
 
 ||| A constant's published value as the machine computes with it, given the
 ||| constant's type. A reference reaches its referent, which has no storage
