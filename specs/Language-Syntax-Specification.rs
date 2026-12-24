@@ -1492,6 +1492,35 @@ fn increment(counter: &mut i32) {
 let mut n = 0;
 increment(&mut n);
 
+// Leaf has no lifetime syntax. When a function returns a reference, alone or inside a tuple
+// or an array, the references in the parameter types tell what it borrows from. With exactly
+// one, the result borrows from that parameter, as in Rust:
+fn first(xs: &[i32]) -> &i32 {
+    &xs[0]
+}
+
+// With two or more, the result is ambiguous, as in Rust. A reference to a reference counts as two:
+fn choose(a: &i32, b: &i32) -> &i32 { a }     // INVALID
+fn inner(r: & &i32) -> &i32 { *r }            // INVALID
+
+// With none, Rust requires the result to be written &'static i32. Leaf accepts &i32 and gives
+// it that meaning: the result must refer to a value that outlives every call, such as a
+// constant, and never to a local variable or a parameter:
+const LIMIT: i32 = 100;
+
+fn limit() -> &i32 {
+    &LIMIT
+}
+
+fn dangling() -> &i32 {
+    let x = 5;
+    &x                                        // INVALID: x does not outlive the call
+}
+
+// Function types follow the same rules:
+fn call_limit(f: fn() -> &i32) -> i32 { *f() }
+fn call_choose(f: fn(a: &i32, b: &i32) -> &i32) {}     // INVALID
+
 //////////////////////////////////////////////////////////
 // (52) mutable variable declared in a local block scope:
 //////////////////////////////////////////////////////////
