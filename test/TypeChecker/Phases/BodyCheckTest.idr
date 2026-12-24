@@ -2370,9 +2370,10 @@ conditionalTests = Test.do
     signaturesAndBodiesOutcome "fn f(flag: bool) -> i32 { let x = if flag { 5 } else { return 0; }; x }"
       `shouldBe` accepted
 
-  test "a branch join does not coerce an array reference to a slice" $
-    signaturesAndBodiesOutcome "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let r = if c { a } else { s }; }"
-      `shouldBe` rejectedWith (TypeMismatch (ref (array i32 2)) (ref (slice i32)) (spanAt 1 68))
+  test "an array reference and a slice reference join to a slice reference, in either order" $
+    ( bimap show (localBindingTypes "r") (signaturesAndBodiesTables "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let r = if c { a } else { s }; }")
+    , bimap show (localBindingTypes "r") (signaturesAndBodiesTables "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let r = if c { s } else { a }; }")
+    ) `shouldBe` (Right [ref (slice i32)], Right [ref (slice i32)])
 
   test "a bit condition records a BitToBool coercion" $
     bimap show recordedCoercionsAreOneBitToBool (signaturesAndBodiesTables "fn f(b: bit) { if b { } }")
@@ -2954,6 +2955,104 @@ patternTests = Test.do
       (signaturesAndBodiesTables "fn f() -> i32 { let (a, b) = return 1; }")
       `shouldBe` Right ([LeafNeverType], [LeafNeverType])
 
+  -- As in Rust, a tuple, array or unit pattern looks through the references around its value.
+  test "a tuple pattern on a reference binds references to the components" $
+    ( bimap show (\typeTables => (localBindingTypes "a" typeTables, localBindingTypes "b" typeTables))
+        (signaturesAndBodiesTables "fn f(p: &(i32, bool)) { let (a, b) = p; }")
+    , bimap show (\typeTables => (localBindingTypes "a" typeTables, localBindingTypes "b" typeTables))
+        (signaturesAndBodiesTables "fn f(p: &mut (i32, bool)) { let (a, b) = p; *a = 1; }")
+    ) `shouldBe` (Right ([ref i32], [ref bool]), Right ([refMut i32], [refMut bool]))
+
+  test "an array pattern on a reference binds references to the elements" $
+    bimap show (\typeTables => (localBindingTypes "a" typeTables, localBindingTypes "b" typeTables))
+      (signaturesAndBodiesTables "fn f(p: &[u8; 2]) { let [a, b] = p; }")
+      `shouldBe` Right ([ref u8], [ref u8])
+
+  test "a name behind both kinds of references binds a shared reference" $
+    bimap show (\typeTables => (localBindingTypes "a" typeTables, localBindingTypes "b" typeTables))
+      (signaturesAndBodiesTables "fn f(p: &mut (&(i32, i32), i32), q: &(&mut (i32, i32), i32)) { let ((a, _), _) = p; let ((b, _), _) = q; }")
+      `shouldBe` Right ([ref i32], [ref i32])
+
+  test "a component that is a reference itself is bound behind another reference" $
+    bimap show (localBindingTypes "a") (signaturesAndBodiesTables "fn f(p: &(&mut i32, i32)) { let (a, _) = p; }")
+      `shouldBe` Right [ref (refMut i32)]
+
+  test "each pattern node behind a reference records the reference to its part" $
+    bimap show (\typeTables => values typeTables.patternTypes)
+      (signaturesAndBodiesTables "fn f(p: &(bool, [u8; 2], ())) { let (a, [_, c], ()) = p; }")
+      `shouldBe` Right [ref (tuple [bool, array u8 2, unit]), ref bool, ref (array u8 2), ref u8, ref u8, ref unit]
+
+  test "a pattern splits each element that a for loop borrows" $
+    signaturesAndBodiesOutcome "fn f(ps: &[(i32, bool)], ms: &mut [(i32, bool)]) -> i32 { let mut s = 0; for p in ps { let (a, b) = p; if *b { s += a; } } for m in ms { let (a, b) = m; *a += 1; *b = false; } s }"
+      `shouldBe` accepted
+
+  test "a pattern on a qbit reference binds a qbit reference to each qubit" $
+    bimap show (\typeTables => (localBindingTypes "q" typeTables, localBindingTypes "x" typeTables))
+      (signaturesAndBodiesTables "fn g(q: &qbit) {} fn f(p: &(qbit, i32)) { let (q, x) = p; g(q); }")
+      `shouldBe` Right ([qbitRef], [ref i32])
+
+  test "a unit pattern looks through references, and a constant pattern compares the part itself" $
+    signaturesAndBodiesOutcome "const UNIT: () = (); fn f(p: &((), i32)) { let () = & &(); let (UNIT, x) = p; }" `shouldBe` accepted
+
+  test "a borrowed value of still open type takes the pattern's shape" $
+    bimap show (localBindingTypes "e") (signaturesAndBodiesTables "fn f(i: usize) { let e = []; let (a, b) = &e[i]; let x: &u8 = a; let y: &bool = b; }")
+      `shouldBe` Right [array (tuple [u8, bool]) 0]
+
+  test "a constant pattern does not look through a reference" $
+    signaturesAndBodiesOutcome "const UNIT: () = (); fn f() { let UNIT = &(); }"
+      `shouldBe` rejectedWith (TypeMismatch (ref unit) unit (spanAt 1 35))
+
+  test "a name that a pattern binds to a reference cannot be mut" $
+    signaturesAndBodiesOutcome "fn f(p: &(i32, i32)) { let (a, mut b) = p; }"
+      `shouldBe` rejectedWith (UnsupportedFeature "mut on a name that a pattern binds to a reference" (spanAt 1 32))
+
+  -- A name bound to a `&mut` that way borrows mutably, as an explicit `&mut` of the part does.
+  test "a pattern cannot borrow a part mutably through a shared reference" $
+    ( signaturesAndBodiesOutcome "fn f(rs: &[&mut (i32, i32)]) { let (a, _) = rs[0]; *a = 3; }"
+    , signaturesAndBodiesOutcome "fn f(rs: &[&mut [i32; 2]]) { let [_, b] = rs[0]; }"
+    , signaturesAndBodiesOutcome "fn f(r: & &mut (i32, i32)) { let (a, _) = *r; }"
+    , signaturesAndBodiesOutcome "fn f(r: &(&mut (i32, i32), i32)) { let (a, _) = r.0; }"
+    , signaturesAndBodiesOutcome "fn f(r: &(&mut (i32, i32), i32)) { let ((a, _), _) = *r; }"
+    , signaturesAndBodiesOutcome "fn f(r: &((&mut (i32, i32), i32), i32)) { let ((a, _), _): (&mut (i32, i32), i32) = r.0; }"
+    ) `shouldBe`
+      ( rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 37))
+      , rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 38))
+      , rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 35))
+      , rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 41))
+      , rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 42))
+      , rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 49))
+      )
+
+  test "a pattern cannot borrow a part mutably through a qbit reference" $
+    signaturesAndBodiesOutcome "fn f(p: &(qbit, &mut (i32, i32))) { let (a, _) = p.1; *a = 3; }"
+      `shouldBe` rejectedWith (AssignmentThroughQbitReference (spanAt 1 42))
+
+  test "a pattern that borrows no part mutably may match a value behind a shared reference" $
+    ( signaturesAndBodiesOutcome "fn f(rs: &[&mut (i32, i32)]) { let (_, _) = rs[0]; }"
+    , signaturesAndBodiesOutcome "fn f(rs: &[&mut ((), i32)]) { let ((), _) = rs[0]; }"
+    , bimap show (localBindingTypes "a") (signaturesAndBodiesTables "fn f(rs: &[&mut (&(i32, i32), i32)]) { let ((a, _), _) = rs[0]; }")
+    , bimap show (localBindingTypes "a") (signaturesAndBodiesTables "fn f(r: &(&mut (i32, i32), i32)) { let ((_, _), a) = *r; }")
+    ) `shouldBe` (accepted, accepted, Right [ref i32], Right [i32])
+
+  test "a pattern may borrow a part mutably through mutable references" $
+    signaturesAndBodiesOutcome "fn f(rs: &mut [&mut (i32, i32)]) { let (a, _) = rs[0]; *a = 3; }" `shouldBe` accepted
+
+  test "a tuple pattern on a reference must have the tuple's arity" $
+    signaturesAndBodiesOutcome "fn f(p: &(i32, i32)) { let (a, b, c) = p; }"
+      `shouldBe` rejectedWith (WrongPatternArity 2 3 (spanAt 1 28))
+
+  test "a tuple pattern cannot split a reference to a value that is not a tuple" $
+    signaturesAndBodiesOutcome "fn f(p: &i32) { let (a, b) = p; }"
+      `shouldBe` rejectedWith (PatternShapeMismatch "tuple" (ref i32) (spanAt 1 21))
+
+  test "an array pattern cannot split a slice, whose length is not known" $
+    signaturesAndBodiesOutcome "fn f(p: &[i32]) { let [a, b] = p; }"
+      `shouldBe` rejectedWith (PatternShapeMismatch "array" (ref (slice i32)) (spanAt 1 23))
+
+  test "a shared reference that a pattern bound cannot be written through" $
+    signaturesAndBodiesOutcome "fn f(p: &(i32, i32)) { let (a, b) = p; *a = 1; }"
+      `shouldBe` rejectedWith (AssignmentThroughSharedReference (spanAt 1 40))
+
 -- Constant initializers
 constantInitializerTests : List TestResult
 constantInitializerTests = Test.do
@@ -3324,6 +3423,12 @@ mutableArrayBorrowRecordsBothReferenceCoercionsInOrder typeTables =
       map show (lookup coercedNodeId typeTables.expressionTypes) == Just (show (refMut (array i32 2)))
     _ => False
 
+referenceToMutableReferenceRecordsBothCoercionsInOrder : TypeTables -> Bool
+referenceToMutableReferenceRecordsBothCoercionsInOrder typeTables =
+  case values typeTables.coercions of
+    [[ReferenceToInnerReference, MutableToSharedReference]] => True
+    _ => False
+
 coercionBoundaryTests : List TestResult
 coercionBoundaryTests = Test.do
   test "a returned array reference coerces to a slice reference" $
@@ -3361,6 +3466,46 @@ coercionBoundaryTests = Test.do
   test "a shared array reference does not coerce to a mutable slice reference" $
     signaturesAndBodiesOutcome "fn f() { let a = [1, 2]; let s: &mut [i32] = &a; }"
       `shouldBe` rejectedWith (TypeMismatch (refMut (slice i32)) (ref (array i32 2)) (spanAt 1 46))
+
+  test "a reference to a reference coerces to the reference it reaches" $
+    signaturesAndBodiesOutcome "fn g(x: &i32) -> i32 { *x } fn f(xs: &[i32]) -> i32 { let mut s = 0; for x in xs { s += g(&x) + g(& &x); } s }"
+      `shouldBe` accepted
+
+  test "a reference to a mutable reference coerces to a shared reference, and to a mutable one when it is mutable itself" $
+    signaturesAndBodiesOutcome "fn g(x: &i32) {} fn h(x: &mut i32) {} fn f(r: &mut i32) { let mut m = r; g(&m); g(&mut m); h(&mut m); h(&mut &mut m); }"
+      `shouldBe` accepted
+
+  test "a reference to a slice reference coerces to the slice reference" $
+    signaturesAndBodiesOutcome "fn g(xs: &[i32]) {} fn h(xs: &mut [i32]) {} fn f(s: &[i32], m: &mut [i32]) { g(&s); g(&m); let mut n = m; h(&mut n); }"
+      `shouldBe` accepted
+
+  test "a reference to a qbit reference coerces to the qbit reference" $
+    signaturesAndBodiesOutcome "fn g(q: &qbit) {} fn h(qs: &[qbit]) {} fn f(qs: &[qbit]) { for q in qs { g(&q); } h(&qs); }"
+      `shouldBe` accepted
+
+  test "removing an outer reference and sharing the inner one are recorded in that order" $
+    bimap show referenceToMutableReferenceRecordsBothCoercionsInOrder (signaturesAndBodiesTables "fn g(x: &i32) {} fn f(r: & &mut i32) { g(r); }")
+      `shouldBe` Right True
+
+  test "a reference to an array reference does not coerce to a slice reference" $
+    signaturesAndBodiesOutcome "fn g(xs: &[i32]) {} fn f(a: &[i32; 2]) { g(&a); }"
+      `shouldBe` rejectedWith (TypeMismatch (ref (slice i32)) (ref (ref (array i32 2))) (spanAt 1 44))
+
+  test "a shared reference to a mutable reference does not coerce to a mutable reference" $
+    signaturesAndBodiesOutcome "fn g(x: &mut i32) {} fn f(r: & &mut i32) { g(r); }"
+      `shouldBe` rejectedWith (TypeMismatch (refMut i32) (ref (refMut i32)) (spanAt 1 46))
+
+  test "a mutable reference cannot be reached through a shared reference inside a mutable one" $
+    signaturesAndBodiesOutcome "fn g(x: &mut i32) {} fn f(r: &i32) { let mut s = r; g(&mut s); }"
+      `shouldBe` rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 55))
+
+  test "a reference does not coerce to a reference to a reference" $
+    signaturesAndBodiesOutcome "fn g(x: & &i32) {} fn f(r: &i32) { g(r); }"
+      `shouldBe` rejectedWith (TypeMismatch (ref (ref i32)) (ref i32) (spanAt 1 38))
+
+  test "a reference to a reference to another type is a mismatch of the whole types" $
+    signaturesAndBodiesOutcome "fn g(x: &u8) {} fn f(r: &i32) { g(&r); }"
+      `shouldBe` rejectedWith (TypeMismatch (ref u8) (ref (ref i32)) (spanAt 1 35))
 
   test "each element of a borrowed array coerces to the element type of the expected slice or array" $
     signaturesAndBodiesOutcome "fn g(xs: &[&[i32]]) {} fn f() { let a: &[&[i32]] = &[&[1, 2], &[3]]; let b: &[&[i32]; 2] = &[&[1, 2], &[3]]; let c: &mut [&[i32]] = &mut [&[1, 2], &[3]]; let d: &[&[&[i32]]] = &[&[&[1, 2], &[3]], &[&[4]]]; g(&[&[1, 2], &[3]]); }"
@@ -3405,6 +3550,278 @@ coercionBoundaryTests = Test.do
     signaturesAndBodiesOutcome "classical fn a(x: u32) -> u32 { x } fn b(x: u32) -> u32 { x } fn f() { let mut s = &[][0..0]; s = &[a, b]; }"
       `shouldBe` accepted
 
+
+-- References joined without an expected type. As in Rust, the branches of an `if` and the
+-- elements of an array coerce in either direction, and the breaks of a `loop` only to the
+-- type of the breaks before them, unless the `loop` is itself joined with values before it.
+twoValuesRecordTheirArrayToSliceCoercion : TypeTables -> Bool
+twoValuesRecordTheirArrayToSliceCoercion typeTables =
+  case values typeTables.coercions of
+    [[ArrayToSlice 2], [ArrayToSlice 2]] => True
+    _ => False
+
+earlierElementsRecordTheCoercionsOfEachJoinInOrder : TypeTables -> Bool
+earlierElementsRecordTheCoercionsOfEachJoinInOrder typeTables =
+  case values typeTables.coercions of
+    [[Reborrow, MutableToSharedReference, ArrayToSlice 2], [ArrayToSlice 2]] => True
+    _ => False
+
+referenceJoinTests : List TestResult
+referenceJoinTests = Test.do
+  test "a mutable and a shared reference join to a shared reference, in either order" $
+    ( bimap show (localBindingTypes "r") (signaturesAndBodiesTables "fn f(c: bool, m: &mut i32, s: &i32) { let r = if c { m } else { s }; }")
+    , bimap show (localBindingTypes "r") (signaturesAndBodiesTables "fn f(c: bool, m: &mut i32, s: &i32) { let r = if c { s } else { m }; }")
+    ) `shouldBe` (Right [ref i32], Right [ref i32])
+
+  test "a reference and a reference to a reference join to the reference, in either order" $
+    ( bimap show (localBindingTypes "a") (signaturesAndBodiesTables "fn f(r: &i32, rr: & &i32) { let a = [r, rr]; }")
+    , bimap show (localBindingTypes "a") (signaturesAndBodiesTables "fn f(r: &i32, rr: & &i32) { let a = [rr, r]; }")
+    ) `shouldBe` (Right [array (ref i32) 2], Right [array (ref i32) 2])
+
+  test "every branch of a chained if joins to the slice reference in one of them" $
+    ( bimap show twoValuesRecordTheirArrayToSliceCoercion (signaturesAndBodiesTables "fn f(c: bool, d: bool, s: &[i32]) { let r = if c { s } else if d { &[1, 2] } else { &[3, 4] }; }")
+    , bimap show twoValuesRecordTheirArrayToSliceCoercion (signaturesAndBodiesTables "fn f(c: bool, d: bool, s: &[i32]) { let r = if c { &[1, 2] } else if d { &[3, 4] } else { s }; }")
+    ) `shouldBe` (Right True, Right True)
+
+  test "each earlier array element records the coercions of every later join, in order" $
+    bimap show earlierElementsRecordTheCoercionsOfEachJoinInOrder (signaturesAndBodiesTables "fn f(m: &mut [i32; 2], a: &[i32; 2], s: &[i32]) { let xs = [m, a, s]; }")
+      `shouldBe` Right True
+
+  test "a diverging branch records no coercion when the others join" $
+    bimap show twoValuesRecordTheirArrayToSliceCoercion (signaturesAndBodiesTables "fn f(c: bool, d: bool, e: bool, s: &[i32]) { let r = if c { return } else if d { &[1, 2] } else if e { &[3, 4] } else { s }; }")
+      `shouldBe` Right True
+
+  test "array references of qubits join to a slice reference" $
+    signaturesAndBodiesOutcome "fn f(c: bool, a: &[qbit; 2], s: &[qbit]) { let r: (&[qbit], i32) = (if c { a } else { s }, 1); let t = if c { a } else { s }; let u: &[qbit] = t; }"
+      `shouldBe` accepted
+
+  test "a later break value coerces to the type of the earlier ones" $
+    ( bimap show (localBindingTypes "r") (signaturesAndBodiesTables "fn f(c: bool, s: &[i32]) { let r = loop { if c { break s; } break &[1]; }; }")
+    , bimap show (localBindingTypes "r") (signaturesAndBodiesTables "fn f(c: bool, m: &mut i32, s: &i32) { let r = loop { if c { break s; } break m; }; }")
+    ) `shouldBe` (Right [ref (slice i32)], Right [ref i32])
+
+  test "an earlier break value does not coerce to the type of a later one" $
+    signaturesAndBodiesOutcome "fn f(c: bool, s: &[i32]) { let r = loop { if c { break &[1]; } break s; }; }"
+      `shouldBe` rejectedWith (TypeMismatch (ref (array i32 1)) (ref (slice i32)) (spanAt 1 70))
+
+  -- A `&mut` that a join coerces, or that joins an earlier `&mut`, is reborrowed, as an explicit `&mut *rs[0]` is.
+  test "an array element cannot be reborrowed mutably through a shared reference" $
+    ( signaturesAndBodiesOutcome "fn f(rs: &[&mut [i32; 2]], m: &mut [i32]) { let a = [m, rs[0]]; a[1][0] = 3; }"
+    , signaturesAndBodiesOutcome "fn f(rs: &[&mut [i32; 2]], m: &mut [i32]) { let a = [rs[0], m]; a[0][0] = 3; }"
+    , signaturesAndBodiesOutcome "fn f(rs: &[&mut i32], m: &mut i32) { let a = [m, rs[0]]; }"
+    , signaturesAndBodiesOutcome "fn f(r: &(&mut [i32; 2], i32), k: &mut [i32; 2], m: &mut [i32]) { let a = [r.0, k, m]; }"
+    , signaturesAndBodiesOutcome "fn f(r: & &mut &mut i32, m: &mut i32) { let a = [m, *r]; }"
+    ) `shouldBe`
+      ( rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 57))
+      , rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 54))
+      , rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 50))
+      , rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 76))
+      , rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 53))
+      )
+
+  test "a later break value cannot be reborrowed mutably through a shared reference" $
+    ( signaturesAndBodiesOutcome "fn f(c: bool, rs: &[&mut [i32; 2]], m: &mut [i32]) { let r = loop { if c { break m; } break rs[0]; }; r[0] = 3; }"
+    , signaturesAndBodiesOutcome "fn f(c: bool, rs: &[&mut i32], m: &mut i32) { let r = loop { if c { break m; } break rs[0]; }; }"
+    ) `shouldBe`
+      ( rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 93))
+      , rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 86))
+      )
+
+  test "an array element cannot be reborrowed mutably through a qbit reference" $
+    signaturesAndBodiesOutcome "fn f(p: &(qbit, &mut [i32; 2]), m: &mut [i32]) { let a = [m, p.1]; }"
+      `shouldBe` rejectedWith (AssignmentThroughQbitReference (spanAt 1 62))
+
+  test "a value behind a shared reference may join as a shared reference" $
+    ( signaturesAndBodiesOutcome "fn f(rs: &[&mut [i32; 2]], s: &[i32]) { let a = [s, rs[0]]; let b = [rs[0], s]; }"
+    , signaturesAndBodiesOutcome "fn f(c: bool, rs: &[&mut i32], s: &i32) { let r = loop { if c { break s; } break rs[0]; }; }"
+    ) `shouldBe` (accepted, accepted)
+
+  test "a later array element that makes the elements shared references allows an earlier one behind a shared reference" $
+    ( signaturesAndBodiesOutcome "fn f(rs: &[&mut i32], m: &mut i32, s: &i32) { let a = [m, rs[0], s]; let b = [rs[0], m, s]; }"
+    , signaturesAndBodiesOutcome "fn f(x: &mut &i32, m: &mut i32, s: &i32) { let a = [m, x, s]; let b = [x, m, s]; }"
+    ) `shouldBe` (accepted, accepted)
+
+  test "an earlier array element that borrows mutably through a shared reference is reported at itself" $
+    signaturesAndBodiesOutcome "fn f(x: &mut &i32, m: &mut i32) { let a = [x, m]; }"
+      `shouldBe` rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 44))
+
+  test "a first if branch that borrows mutably through a shared reference is reported at its value" $
+    signaturesAndBodiesOutcome "fn f(c: bool, x: &mut &i32, m: &mut i32) { let r = if c { x } else { m }; }"
+      `shouldBe` rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 59))
+
+  test "a chained if is joined before the if around it" $
+    signaturesAndBodiesOutcome "fn f(c: bool, x: &mut &i32, m: &mut i32, s: &i32) { let r = if c { s } else if c { m } else { x }; }"
+      `shouldBe` rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 95))
+
+  test "a value behind mutable references may be reborrowed mutably by a join" $
+    signaturesAndBodiesOutcome "fn f(rs: &mut [&mut [i32; 2]], m: &mut [i32]) { let a = [m, rs[0]]; a[1][0] = 3; }" `shouldBe` accepted
+
+  test "the first value's type reaches the parts of a later array element" $
+    ( bimap show (localBindingTypes "r") (signaturesAndBodiesTables "fn f(c: bool, s: &[i32]) { let r = [s, if c { &[1] } else { &[2, 3] }]; }")
+    , signaturesAndBodiesOutcome "fn f(c: bool, s: &[i32]) { let r = [s, loop { if c { break &[1]; } break &[2, 3]; }]; }"
+    , signaturesAndBodiesOutcome "fn f(s: &[i32]) { let r = [(s, 1), (&[1, 2], 1)]; }"
+    , signaturesAndBodiesOutcome "fn f(s: &[i32]) { let r = [[s, s], [&[1], &[2, 3]]]; }"
+    , signaturesAndBodiesOutcome "fn f(s: &[i32]) { let r = [&[s, s], &[&[1], &[2, 3]]]; }"
+    ) `shouldBe` (Right [array (ref (slice i32)) 2], accepted, accepted, accepted, accepted)
+
+  test "the first break value's type reaches the parts of a later one" $
+    ( bimap show (localBindingTypes "r") (signaturesAndBodiesTables "fn f(c: bool, d: bool, s: &[i32]) { let r = loop { if c { break s; } break if d { &[1] } else { &[2, 3] }; }; }")
+    , signaturesAndBodiesOutcome "fn f(c: bool, s: &[i32]) { let r = loop { if c { break (s, 1); } break (&[1], 1); }; }"
+    ) `shouldBe` (Right [ref (slice i32)], accepted)
+
+  test "a later break of a loop that is joined with earlier values coerces the loop's earlier ones" $
+    ( bimap show (localBindingTypes "r") (signaturesAndBodiesTables "fn f(c: bool, m: &mut i32, n: &mut i32, s: &i32) { let r = [m, loop { if c { break n; } break s; }]; }")
+    , bimap show (localBindingTypes "r") (signaturesAndBodiesTables "fn f(c: bool, a: &[i32; 2], b: &[i32; 2], s: &[i32]) { let r = [a, loop { if c { break b; } break s; }]; }")
+    , bimap show (localBindingTypes "r") (signaturesAndBodiesTables "fn f(c: bool, m: &mut i32, n: &mut i32, o: &mut i32, s: &i32) { let r = [m, loop { if c { break n; } break loop { if c { break o; } break s; }; }]; }")
+    , bimap show (localBindingTypes "r") (signaturesAndBodiesTables "fn f(c: bool, m: &mut i32, s: &i32) { let r = [m, loop { if c { break return; } break s; }]; }")
+    , bimap show (localBindingTypes "r") (signaturesAndBodiesTables "fn f(c: bool, m: &mut i32, s: &i32) { let r = [return, loop { if c { break m; } break s; }]; }")
+    , bimap show (localBindingTypes "r") (signaturesAndBodiesTables "fn f(c: bool, x: & & &i32, y: & &i32, s: &i32) { let r = [x, &loop { if c { break y; } break s; }]; }")
+    ) `shouldBe`
+      ( Right [array (ref i32) 2]
+      , Right [array (ref (slice i32)) 2]
+      , Right [array (ref i32) 2]
+      , Right [array (ref i32) 2]
+      , Right [array (ref i32) 2]
+      , Right [array (ref (ref i32)) 2]
+      )
+
+  test "the first break value of a loop that is joined with earlier values must fit their type" $
+    ( signaturesAndBodiesOutcome "fn f(c: bool, m: &mut i32, n: &mut i32, s: &i32) { let r = [m, loop { if c { break s; } break n; }]; }"
+    , signaturesAndBodiesOutcome "fn f(c: bool, m: &mut i32, n: &mut i32, s: &i32) { let r = [m, loop { break loop { if c { break n; } break s; }; }]; }"
+    ) `shouldBe`
+      ( rejectedWith (TypeMismatch (refMut i32) (ref i32) (spanAt 1 84))
+      , rejectedWith (TypeMismatch (refMut i32) (ref i32) (spanAt 1 77))
+      )
+
+  test "a loop with no value before it, or only ones of type !, keeps the type of its first break value" $
+    ( signaturesAndBodiesOutcome "fn f(c: bool, m: &mut i32, n: &mut i32, s: &i32) { let r = [loop { if c { break m; } break s; }, n]; }"
+    , signaturesAndBodiesOutcome "fn f(c: bool, m: &mut i32, s: &i32) { let r = loop { if c { break return; } break loop { if c { break m; } break s; }; }; }"
+    , signaturesAndBodiesOutcome "fn f(c: bool, m: &mut i32, s: &i32) { let r = [return, loop { break loop { if c { break m; } break s; }; }]; }"
+    ) `shouldBe`
+      ( rejectedWith (TypeMismatch (refMut i32) (ref i32) (spanAt 1 92))
+      , rejectedWith (TypeMismatch (refMut i32) (ref i32) (spanAt 1 114))
+      , rejectedWith (TypeMismatch (refMut i32) (ref i32) (spanAt 1 100))
+      )
+
+  test "the breaks of a loop that is joined with earlier values decide whether one is reborrowed mutably" $
+    ( signaturesAndBodiesOutcome "fn f(c: bool, rs: &[&mut i32], m: &mut i32, s: &i32) { let r = [m, loop { if c { break rs[0]; } break s; }]; }"
+    , signaturesAndBodiesOutcome "fn f(c: bool, rs: &[&mut i32], m: &mut i32, n: &mut i32) { let r = [m, loop { if c { break rs[0]; } break n; }]; }"
+    ) `shouldBe` (accepted, rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 92)))
+
+  -- `[a, s]` joins to slice references, but the parts of an element are not joined with the first one.
+  test "a part of a later array element must fit the first element's type" $
+    ( signaturesAndBodiesOutcome "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let r = [a, if c { a } else { s }]; }"
+    , signaturesAndBodiesOutcome "fn f(a: &[i32; 2], s: &[i32]) { let r = [a, s, { s }]; }"
+    ) `shouldBe`
+      ( rejectedWith (TypeMismatch (ref (array i32 2)) (ref (slice i32)) (spanAt 1 72))
+      , rejectedWith (TypeMismatch (ref (array i32 2)) (ref (slice i32)) (spanAt 1 50))
+      )
+
+  test "an array element of type ! does not count as the first one" $
+    ( signaturesAndBodiesOutcome "fn f(c: bool, s: &[i32]) { let r = [return, s, if c { &[1] } else { &[2, 3] }]; }"
+    , signaturesAndBodiesOutcome "fn f(a: &[i32; 2], s: &[i32]) { let r = [return, a, { s }]; }"
+    ) `shouldBe` (accepted, rejectedWith (TypeMismatch (ref (array i32 2)) (ref (slice i32)) (spanAt 1 55)))
+
+  test "a place in a part of a later array element cannot be reborrowed mutably through a shared reference" $
+    signaturesAndBodiesOutcome "fn f(rs: &[&mut i32], m: &mut i32) { let a = [m, { rs[0] }]; }"
+      `shouldBe` rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 52))
+
+  test "functions in a part of a later array element join their effects with the first one" $
+    signaturesAndBodiesOutcome "classical fn pure_value(x: i32) -> i32 { x } fn general_value(x: i32) -> i32 { x } fn f(c: bool, s: &[i32]) { let fs = [pure_value, if c { general_value } else { pure_value }]; let ps = [(pure_value, s), (general_value, s)]; }"
+      `shouldBe` accepted
+
+  test "references to arrays of different lengths do not join without a slice reference" $
+    signaturesAndBodiesOutcome "fn f() { let a = [&[1, 2], &[3]]; }"
+      `shouldBe` rejectedWith (TypeMismatch (ref (array i32 2)) (ref (array i32 1)) (spanAt 1 28))
+
+  test "a reference to an array and a mutable slice reference do not join" $
+    signaturesAndBodiesOutcome "fn f(a: &[i32; 2], m: &mut [i32]) { let xs = [a, m]; }"
+      `shouldBe` rejectedWith (TypeMismatch (ref (array i32 2)) (refMut (slice i32)) (spanAt 1 50))
+
+  test "a component of a tuple does not coerce when two tuples join" $
+    signaturesAndBodiesOutcome "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let r = if c { (a, 1) } else { (s, 1) }; }"
+      `shouldBe` rejectedWith (TypeMismatch (tuple [ref (array i32 2), i32]) (tuple [ref (slice i32), i32]) (spanAt 1 73))
+
+-- Reborrows (spec section 51). An exclusive reference that is not reborrowed is moved. As in Rust, the
+-- place a value is used in decides which, not its type.
+elementsRecordAReborrowBeforeTheirCoercions : TypeTables -> Bool
+elementsRecordAReborrowBeforeTheirCoercions typeTables =
+  case values typeTables.coercions of
+    [[Reborrow, MutableToSharedReference, ArrayToSlice 2], [Reborrow, MutableToSharedReference, ArrayToSlice 2]] => True
+    _ => False
+
+reborrowTests : List TestResult
+reborrowTests = Test.do
+  test "a mutable reference is reborrowed where a reference is expected" $
+    ( bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn inc(x: &mut i32) {} fn f(m: &mut i32) { inc(m); }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn read(x: &i32) {} fn f(m: &mut i32) { read(m); }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(m: &mut i32, n: &mut i32) { let r: &mut i32 = m; let s: &i32 = n; }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(m: &mut i32) { let r: &mut i32; r = m; }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(m: &mut i32) -> &mut i32 { m }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(m: &mut i32, n: &mut i32, o: &mut i32) { let t: (&mut i32, i32) = (m, 1); let a: [&mut i32; 2] = [n, o]; }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, m: &mut i32, n: &mut i32, o: &mut i32) { let r: &mut i32 = { m }; let s: &mut i32 = if c { n } else { o }; }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, m: &mut i32, n: &mut i32) { let r: &mut i32 = loop { if c { break m; } break n; }; }")
+    ) `shouldBe` (Right ["m"], Right ["m"], Right ["m", "n"], Right ["m"], Right ["m"], Right ["m", "n", "o"], Right ["m", "n", "o"], Right ["m", "n"])
+
+  test "a mutable reference is moved where no type is expected" $
+    ( bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(m: &mut i32) { let r = m; }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(m: &mut i32) { let r = { m }; }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(m: &mut i32) { let t = (m, 1); }")
+    ) `shouldBe` (Right [], Right [], Right [])
+
+  test "a mutable reference is moved while the expected type or its own type is open" $
+    ( bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(m: &mut i32, n: &mut i32) { let mut r; r = m; r = n; }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(m: &mut i32) { let x; let r: &mut i32 = x; x = m; }")
+    ) `shouldBe` (Right ["n"], Right ["m"])
+
+  test "an array reborrows the elements that a join coerces and the later ones" $
+    ( bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(m: &mut i32, n: &mut i32, o: &mut i32) { let a = [m, n, o]; }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(m: &mut i32, n: &mut i32, s: &i32) { let a = [m, s]; let b = [s, n]; }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(m: &mut i32, n: &mut i32, s: &i32) { let a = [m, n, s]; }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(m: &mut [i32; 2], n: &mut [i32]) { let a = [m, n]; }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(m: &mut [i32; 2], n: &mut [i32]) { let a = [n, m]; }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(m: &mut i32, n: &mut &mut i32) { let a = [m, n]; }")
+    ) `shouldBe` (Right ["n", "o"], Right ["m", "n"], Right ["m", "n"], Right ["m"], Right ["m"], Right ["n"])
+
+  test "a part of a later array element is reborrowed" $
+    ( bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(m: &mut i32, n: &mut i32) { let a = [m, { n }]; }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, m: &mut i32, n: &mut i32, o: &mut i32) { let a = [m, if c { n } else { o }]; }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(m: &mut i32, n: &mut i32) { let a = [(m, 1), (n, 2)]; }")
+    ) `shouldBe` (Right ["n"], Right ["n", "o"], Right ["n"])
+
+  test "the branches of an if without an expected type are moved, also when they are coerced" $
+    ( bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, m: &mut i32, n: &mut i32) { let r = if c { m } else { n }; }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, m: &mut i32, s: &i32) { let r = if c { m } else { s }; let t = if c { s } else { m }; }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, m: &mut [i32; 2], n: &mut [i32], o: &mut [i32]) { let r = if c { m } else if c { n } else { o }; }")
+    ) `shouldBe` (Right [], Right [], Right [])
+
+  test "a loop without an expected type reborrows every break value but the first" $
+    ( bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, m: &mut i32, n: &mut i32, o: &mut i32) { let r = loop { if c { break m; } if c { break n; } break o; }; }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, m: &mut i32, s: &i32) { let r = loop { if c { break s; } break m; }; }")
+    ) `shouldBe` (Right ["n", "o"], Right ["m"])
+
+  test "a loop that is joined with earlier values also reborrows its first break value, unless those are all of type !" $
+    ( bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, m: &mut i32, n: &mut i32, o: &mut i32) { let r = [m, loop { if c { break n; } break o; }]; }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, m: &mut i32, n: &mut i32, s: &i32) { let r = [m, loop { if c { break n; } break s; }]; }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, m: &mut i32, n: &mut i32) { let r = [return, loop { if c { break m; } break n; }]; }")
+    ) `shouldBe` (Right ["n", "o"], Right ["m", "n"], Right ["n"])
+
+  test "a qbit reference is reborrowed as a mutable one is, and a shared classical one is copied" $
+    ( bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn h(q: &qbit) {} fn f(q: &qbit) { h(q); }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(p: &qbit, q: &[&qbit; 2], r: &qbit) { let a = [p, r]; let b: &[&qbit] = q; }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn read(x: &i32) {} fn f(s: &i32) { read(s); let t: &i32 = s; let a = [s, s]; }")
+    ) `shouldBe` (Right ["q"], Right ["q", "r"], Right [])
+
+  test "a reference whose referent is open when it is reborrowed may reach a qubit" $
+    bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(w: &[qbit]) { let mut s = &[][0..0]; let mut t = &[][0..0]; t = s; s = w; }")
+      `shouldBe` Right ["w", "s"]
+
+  test "a reborrow comes before the coercions of the new reference" $
+    bimap show elementsRecordAReborrowBeforeTheirCoercions (signaturesAndBodiesTables "fn f(xs: &mut [&mut [i32; 2]], s: &[i32]) { let r: &[i32] = xs[0]; let a = [xs[1], s]; }")
+      `shouldBe` Right True
+
+  test "a place of open expected type is moved, so it may be behind a shared reference for pass B" $
+    signaturesAndBodiesOutcome "fn f(rs: &[&mut i32]) { let mut r; r = rs[0]; }" `shouldBe` accepted
 
 -- Runtime prelude overloads (spec §6, §14, §65)
 mathPreludeTests : List TestResult
@@ -4051,6 +4468,8 @@ runBodyCheckTests =
     , referenceTests
     , dereferenceTests
     , coercionBoundaryTests
+    , referenceJoinTests
+    , reborrowTests
     , callTests
     , functionValueTests
     , functionJoinTests

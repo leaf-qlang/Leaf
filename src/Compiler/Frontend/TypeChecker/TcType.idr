@@ -119,6 +119,38 @@ resolvedTypeHoldsQbitEvenBehindReferences resolvedType =
     recur : TcType -> Bool
     recur componentType = resolvedTypeHoldsQbitEvenBehindReferences (assert_smaller resolvedType componentType)
 
+||| Whether a resolved type holds a reference: it is one, or a value of it has one as a part.
+export
+resolvedTypeHoldsReference : (resolvedType : TcType) -> Bool
+resolvedTypeHoldsReference resolvedType =
+  case resolvedType of
+    TcReferenceType _ _ => True
+    TcTupleType componentTypes => any recur (forget componentTypes)
+    TcArrayType elementType _ => recur elementType
+    TcSliceType elementType => recur elementType
+    TcRangeType _ elementType => recur elementType
+    TcQuantumQualifiedType _ qualifiedType => recur qualifiedType
+    _ => False
+  where
+    recur : TcType -> Bool
+    recur componentType = resolvedTypeHoldsReference (assert_smaller resolvedType componentType)
+
+||| Whether a resolved type holds a function value, one that is not behind a reference.
+export
+resolvedTypeHoldsFunctionValue : (resolvedType : TcType) -> Bool
+resolvedTypeHoldsFunctionValue resolvedType =
+  case resolvedType of
+    TcFunctionType _ _ _ _ => True
+    TcTupleType componentTypes => any recur (forget componentTypes)
+    TcArrayType elementType _ => recur elementType
+    TcSliceType elementType => recur elementType
+    TcRangeType _ elementType => recur elementType
+    TcQuantumQualifiedType _ qualifiedType => recur qualifiedType
+    _ => False
+  where
+    recur : TcType -> Bool
+    recur componentType = resolvedTypeHoldsFunctionValue (assert_smaller resolvedType componentType)
+
 ||| Whether a resolved type holds an exclusive reference, one that is not behind another
 ||| reference. A `&mut T` is exclusive, and so is a qbit reference, a `&T` whose referent
 ||| holds a qubit, as Leaf's `&qbit` is. The qubit may be behind other references: a
@@ -160,6 +192,13 @@ export
 typeBehindAllReferences : (resolvedType : TcType) -> TcType
 typeBehindAllReferences (TcReferenceType _ referencedType) = typeBehindAllReferences referencedType
 typeBehindAllReferences resolvedType = resolvedType
+
+export
+isSharedReference : (resolvedReferenceType : TcType) -> Bool
+isSharedReference resolvedReferenceType =
+  case resolvedReferenceType of
+    TcReferenceType SharedBorrow _ => True
+    _ => False
 
 ||| Each reference around a resolved type, outermost first: `&&mut [i32]` gives `&&mut [i32]`
 ||| and `&mut [i32]`.

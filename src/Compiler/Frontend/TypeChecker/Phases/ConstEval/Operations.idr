@@ -3,7 +3,6 @@ module Compiler.Frontend.TypeChecker.Phases.ConstEval.Operations
 import Compiler.Helper
 import Data.Bits
 
-import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Numeric
 import Compiler.Frontend.TypeChecker.PreludeSignatures
 import Compiler.Frontend.TypeChecker.Type
@@ -16,7 +15,7 @@ import Compiler.Frontend.TypeChecker.TypeError
 %default total
 
 --------------------------------------------------------------------------------
--- Constant evaluation: operators, casts, const operations and coercions
+-- Constant evaluation: operators, casts and const operations
 --------------------------------------------------------------------------------
 -- What each operation does to values already evaluated and read. Nothing here
 -- reads the machine's storage.
@@ -259,22 +258,3 @@ applyTwoArgumentOperation secondArgumentSpan constOperation callType firstValue 
         LeafPrimitiveType angleType => MachineAngle angleType <$> angleOfTurns angleType numerator denominator secondArgumentSpan
         _ => unreachable __FILE__ {function = "applyTwoArgumentOperation"} {reason = "pass B gives turns the type angle32 or angle64"}
     _ => unreachable __FILE__ {function = "applyTwoArgumentOperation"} {reason = "min and max take two integers or two floats, turns takes two integers, and no other operation takes two arguments"}
-
-||| `BitToBool` turns a `bit` condition into the `bool` `b == 1`. `ArrayToSlice n`
-||| turns a reference to an array of length n into a slice reference covering
-||| all of it, and `MutableToSharedReference` makes a mutable reference shared.
-||| Both keep the reference's storage, so the coerced reference reaches the same
-||| place.
-export
-applyCoercion : MachineValue -> Coercion -> MachineValue
-applyCoercion coercedValue coercion =
-  case coercion of
-    BitToBool => MachineBool (integerOfMachineValue coercedValue == 1)
-    ArrayToSlice arrayLength =>
-      case coercedValue of
-        MachineReference referenceKind referencedPlace => MachineReference referenceKind ({ placeSliceExtent := Just (MkMachineSliceExtent 0 arrayLength) } referencedPlace)
-        _ => unreachable __FILE__ {function = "applyCoercion"} {reason = "pass B records ArrayToSlice only on a reference to an array"}
-    MutableToSharedReference =>
-      case coercedValue of
-        MachineReference _ referencedPlace => MachineReference SharedReference referencedPlace
-        _ => unreachable __FILE__ {function = "applyCoercion"} {reason = "pass B records MutableToSharedReference only on a mutable reference"}

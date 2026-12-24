@@ -1,5 +1,6 @@
 module Compiler.Frontend.TypeChecker.Phases.BodyCheck.ReferenceRules
 
+import Compiler.Helper
 import Data.List1
 import Data.SortedMap
 
@@ -68,6 +69,7 @@ operandTypeFromExpectedReferencedType resolvedReferencedType operand@(MkAstNode 
       (ExprBlock _, _) => Just resolvedReferencedType
       (ExprIf _, _) => Just resolvedReferencedType
       (ExprLoop _, _) => Just resolvedReferencedType
+      (ExprMatch _, _) => notImplemented __FILE__ {function = "operandTypeFromExpectedReferencedType"} {feature = "match"}
       _ => Nothing
 
 ||| The type to check a borrow's operand against where `expectedType` is expected of the
@@ -93,6 +95,106 @@ expectedTypeOfBorrowedOperand expectedType operand = do
         then pure (operandTypeFromExpectedReferencedType resolvedReferencedType operand)
         else pure Nothing
     _ => pure Nothing
+
+--------------------------------------------------------------------------------
+-- Pass B: places reached through references
+--------------------------------------------------------------------------------
+
+||| The type pass B recorded for an expression it has already typed, resolved.
+export
+recordedResolvedExpressionType : (typedExpression : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
+recordedResolvedExpressionType typedExpression = do
+  checkerState <- get
+  case lookup typedExpression.astInfo.nodeId checkerState.inferenceState.expressionTypes of
+    Just expressionType => liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables expressionType)
+    Nothing => unreachable __FILE__ {function = "recordedResolvedExpressionType"} {reason = "an expression's type was asked for before the expression was typed"}
+
+mutual
+  ||| The reference types an element or a component of `placeObject` is reached through:
+  ||| every reference around the object, which indexing and tuple indexing read through, then
+  ||| the references the object's own place is reached through.
+  export
+  referenceTypesToReachPartOf : (placeObject : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) (List TcType)
+  referenceTypesToReachPartOf placeObject = do
+    objectType <- recordedResolvedExpressionType placeObject
+    referenceTypesToReachObject <- referenceTypesToReachPlace placeObject
+    pure (referenceTypesAround objectType ++ referenceTypesToReachObject)
+
+  ||| The reference types the place an expression names is reached through, which a write to
+  ||| the place or a mutable borrow of it goes through, as in Rust's place expressions: an
+  ||| index or a tuple index reaches its place through its object, and a dereference through
+  ||| the one reference it dereferences. Any other expression, such as a local's name or a
+  ||| call, starts the path, so the references in its own type are not among them: `r = s;`
+  ||| writes `r` itself.
+  export
+  referenceTypesToReachPlace : (placeExpression : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) (List TcType)
+  referenceTypesToReachPlace (MkAstNode _ _ placeNode) =
+    case placeNode of
+      ExprIndex indexedObject _ => referenceTypesToReachPartOf indexedObject
+      ExprTupleIndex tupleObject _ => referenceTypesToReachPartOf tupleObject
+      ExprUnary (MkAstNode _ _ UnaryDereference) dereferencedReference => do
+        referenceType <- recordedResolvedExpressionType dereferencedReference
+        referenceTypesToReachReference <- referenceTypesToReachPlace dereferencedReference
+        pure (referenceType :: referenceTypesToReachReference)
+      _ => pure []
+
+||| A qbit reference is a reference whose referent holds a qbit, directly or behind other
+||| references: a reference to a qbit reference is treated as a qbit reference so `& &qbit`,
+||| `&[&qbit]` and `&(&qbit, i32)` are qbit references, as `&qbit`, `&[qbit]` and `&(qbit, i32)` are.
+||| Quantum operations update the qubits behind it, and nothing else may change what it reaches. Qbit
+||| references are mutable by default, so a `&mut T` whose referent holds a qbit, even behind other
+||| references (`&mut qbit`, `&mut &qbit`, `&mut [&qbit]`), is rejected.
+export
+isQbitReference : (resolvedReferenceType : TcType) -> Bool
+isQbitReference resolvedReferenceType =
+  case resolvedReferenceType of
+    TcReferenceType _ referencedType => resolvedTypeHoldsQbitEvenBehindReferences referencedType
+    _ => False
+
+||| A mutable borrow of a place reached through a qbit reference would let the place
+||| change, so it is AssignmentThroughQbitReference at the borrow, as a write would be
+||| (`&mut p.1` with `p: &(qbit, i32)`). Through any other shared reference it is
+||| MutableBorrowThroughSharedReference at the borrow, as in Rust (`&mut r.0` with `r:
+||| &(i32, i32)`, `&mut *r` with `r: &i32`). The implicit reborrow of a place checked
+||| against an expected `&mut T` is checked the same way at the place (`inc(rs[0])` with
+||| `rs: &[&mut i32]`, see checkExpression), and so is a name that a pattern binds to a
+||| `&mut` to a part of the value it matches (see recordLetPatternType). A borrow that goes
+||| through both kinds is AssignmentThroughQbitReference. Whether a place reached only
+||| through mutable references, or through none, may be borrowed mutably is pass C's check.
+||| A referent that still holds an open general variable may yet hold an owned qbit, so
+||| while no qbit reference is known, the check is recorded and repeated at writeback, once
+||| every referent is final.
+export
+checkMutableBorrowThroughReferences : (borrowSpan : SourceSpan) -> (referenceTypesBorrowedThrough : List TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+checkMutableBorrowThroughReferences borrowSpan referenceTypesBorrowedThrough = do
+  resolvedReferenceTypes <- liftInferenceOperationIntoTypeChecker (traverse resolveTcTypeThroughFixedVariables referenceTypesBorrowedThrough)
+  if any isQbitReference resolvedReferenceTypes
+    then liftTypeError (AssignmentThroughQbitReference borrowSpan)
+    else do
+      referenceTypesHoldNoOpenGeneralVariable <- traverse typeHoldsNoOpenGeneralVariable resolvedReferenceTypes
+      if all id referenceTypesHoldNoOpenGeneralVariable
+        then when (any isSharedReference resolvedReferenceTypes) $
+          liftTypeError (MutableBorrowThroughSharedReference borrowSpan)
+        else recordDeferredTypeRuleCheck (DeferredMutableBorrowThroughReferencesCheck borrowSpan referenceTypesBorrowedThrough)
+
+||| Records that a value which is a reference is reborrowed, not moved, once it is typed.
+||| The caller decides that, since the final types cannot show it: with `m: &mut i32` and
+||| `n: &mut i32`, `let mut r; r = m; r = n;` moves `m`, because the type of `r` is still
+||| open there, and reborrows `n`. A shared reference is copied in both cases, so only an
+||| exclusive one is recorded, and one whose referent still holds an open general variable,
+||| which may yet become a qbit. For a value that is not a place, such as a call's result,
+||| a move and a reborrow do not differ.
+export
+recordReborrowOfExclusiveReference : (referenceNodeId : NodeId) -> StateT TypeCheckerState (Either CheckFailure) ()
+recordReborrowOfExclusiveReference referenceNodeId = do
+  checkerState <- get
+  case lookup referenceNodeId checkerState.inferenceState.expressionTypes of
+    Nothing => unreachable __FILE__ {function = "recordReborrowOfExclusiveReference"} {reason = "a reborrow was recorded before the reference was typed"}
+    Just referenceType => do
+      resolvedReferenceType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables referenceType)
+      referenceTypeIsKnown <- typeHoldsNoOpenGeneralVariable resolvedReferenceType
+      when (resolvedTypeHoldsExclusiveReference resolvedReferenceType || not referenceTypeIsKnown) $
+        recordReborrow referenceNodeId
 
 --------------------------------------------------------------------------------
 -- Pass B: dereference

@@ -29,11 +29,42 @@ import Compiler.Frontend.Syntax.Operator
 -- ends: later passes read only the TypeTables it builds.
 --------------------------------------------------------------------------------
 
+||| A value that is joined with others: a branch of an `if`, an element of an array or the
+||| value of a `break`. `referenceTypesToReachValue` are the references that its place is
+||| reached through, as referenceTypesToReachPlace gives them, not those in its own type. A
+||| branch of an `if` has none: its block moves the value out, and a move out of a place
+||| behind a reference is pass C's check. A value is moved unless `isReborrowed` is set:
+||| joinValues sets it when it coerces the value or gives it the type of the values before
+||| it, and adds the references that the coercion passed to those that reach the value.
+public export
+record JoinedValue where
+  constructor MkJoinedValue
+  nodeId                     : NodeId
+  span                       : SourceSpan
+  referenceTypesToReachValue : List TcType
+  isReborrowed               : Bool
+
+||| The values that the branches of an `if`, the elements of an array or the breaks of a
+||| `loop` with a suggested type may produce, joined so far. The common type may still
+||| change when another value is joined, and each earlier value is then coerced to the new
+||| type at its own node. A value of type `!` never exists, so it is left out.
+||| `typeOfFirstValue` is the first value's own type, or `!` while there is no value; the
+||| parts of a later value must fit it (see inferLaterJoinedValue). For a `loop` with a
+||| suggested type, it is that type instead. `values` holds the latest value first.
+public export
+record ValuesJoinedSoFar where
+  constructor MkValuesJoinedSoFar
+  commonType       : TcType
+  typeOfFirstValue : TcType
+  values           : List JoinedValue
+
 public export
 data LoopContext
-  = ValueLoop (Maybe TcType)                -- `loop`: the type its break values join to so far, Nothing until a break has been seen
-  | ValueLoopWithExpectedType TcType Bool   -- `loop` checked against a type, as each of its break values is: True once a break has been seen
-  | UnitLoop                                -- while / for: break takes no value
+  = ValueLoop (Maybe TcType)                            -- `loop`: the type its break values join to so far, Nothing until a break has been seen
+  | ValueLoopWithExpectedType TcType Bool               -- `loop` checked against a type, as each of its break values is: True once a break has been seen
+  | ValueLoopWithSuggestedType ValuesJoinedSoFar Bool   -- `loop` joined with values before it, whose type its first break value must fit and a later one may change:
+                                                        -- its break values joined so far, True once a break has been seen
+  | UnitLoop                                            -- while / for: break takes no value
 
 public export
 data DeferredTypeRuleCheck
@@ -212,6 +243,15 @@ recordCoercion coercedNodeId coercion =
   modify $ \currentState =>
     let earlierCoercions = fromMaybe [] (lookup coercedNodeId currentState.typeTables.coercions)
     in { typeTables.coercions := insert coercedNodeId (earlierCoercions ++ [coercion]) currentState.typeTables.coercions } currentState
+
+||| Records that the reference at a node is reborrowed. The reborrow comes before the
+||| coercions already recorded there, which apply to the new reference.
+export
+recordReborrow : NodeId -> StateT TypeCheckerState (Either CheckFailure) ()
+recordReborrow reborrowedNodeId =
+  modify $ \currentState =>
+    let recordedCoercions = fromMaybe [] (lookup reborrowedNodeId currentState.typeTables.coercions)
+    in { typeTables.coercions := insert reborrowedNodeId (Reborrow :: recordedCoercions) currentState.typeTables.coercions } currentState
 
 export
 recordCallResolution : NodeId -> CallResolution -> StateT TypeCheckerState (Either CheckFailure) ()

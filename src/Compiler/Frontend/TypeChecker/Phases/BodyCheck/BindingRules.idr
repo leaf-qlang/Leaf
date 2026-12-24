@@ -2,6 +2,7 @@ module Compiler.Frontend.TypeChecker.Phases.BodyCheck.BindingRules
 
 import Compiler.Helper
 import Data.List1
+import Data.Maybe
 
 import Control.Monad.State
 import Compiler.Frontend.TypeChecker.InferenceVariables
@@ -15,9 +16,11 @@ import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.Syntax.Common
 import Compiler.Frontend.Syntax.Literal
 import Compiler.Frontend.Syntax.Name
+import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Syntax.Pattern
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Unification
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.LiteralAndNameRules
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ReferenceRules
 import Compiler.Frontend.TypeChecker.TypeError
 
 %default total
@@ -51,6 +54,83 @@ checkConstantPattern patternSpan constantSymbolId valueType = do
     TcUnitType => pure ()
     _ => liftTypeError (RefutableBindingPattern patternSpan)
 
+||| The type behind every reference around a matched type, and the kind of reference that a
+||| name in the pattern binds there: shared once any reference passed so far is shared, and
+||| Nothing while none has been passed. `passedBorrowKind` is that kind for the references
+||| that the enclosing patterns looked through.
+typeBehindReferencesAndPassedBorrowKind : (passedBorrowKind : Maybe BorrowKind) -> (resolvedMatchedType : TcType) -> (TcType, Maybe BorrowKind)
+typeBehindReferencesAndPassedBorrowKind passedBorrowKind resolvedMatchedType =
+  case resolvedMatchedType of
+    TcReferenceType borrowKind referencedType =>
+      case passedBorrowKind of
+        Just SharedBorrow => typeBehindReferencesAndPassedBorrowKind (Just SharedBorrow) referencedType
+        _ => typeBehindReferencesAndPassedBorrowKind (Just borrowKind) referencedType
+    _ => (resolvedMatchedType, passedBorrowKind)
+
+||| recordLetPatternType for a pattern that matches a part of a value. With a
+||| `passedBorrowKind`, the enclosing patterns looked through a reference to reach the
+||| part, so the pattern sees a reference of that kind to it.
+recordPatternTypeBehindReferences : (referenceTypesToReachValue : List TcType) -> (passedBorrowKind : Maybe BorrowKind) -> Pattern ResolvedAstPhase -> (matchedType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+recordPatternTypeBehindReferences referenceTypesToReachValue passedBorrowKind (MkAstNode patternInfo patternMetadata patternNode) matchedType = do
+  resolvedMatchedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables matchedType)
+  let patternType : TcType
+      patternType =
+        case passedBorrowKind of
+          Nothing => matchedType
+          Just borrowKind => TcReferenceType borrowKind (removeQuantumUsageFromResolvedType resolvedMatchedType)
+  let (typeBehindReferences, elementBorrowKind) = typeBehindReferencesAndPassedBorrowKind passedBorrowKind resolvedMatchedType
+  case patternNode of
+    PatternWildcard => recordPatternType patternInfo.nodeId patternType
+    PatternName mutability (MkAstNode binderInfo binderMetadata binderName) => do
+      when (isJust mutability && isJust passedBorrowKind) $
+        liftTypeError (UnsupportedFeature "mut on a name that a pattern binds to a reference" patternInfo.span)
+      when (passedBorrowKind == Just MutableBorrow) $
+        checkMutableBorrowThroughReferences patternInfo.span referenceTypesToReachValue
+      recordPatternType patternInfo.nodeId patternType
+      recordBinderType binderName.nameNodeSymbolId patternType
+    PatternPath (MkAstNode _ _ constantPath) => do
+      recordPatternType patternInfo.nodeId patternType
+      checkConstantPattern patternInfo.span constantPath.referencedSymbolId matchedType
+    PatternLiteral (MkAstNode _ _ LiteralUnit) => do
+      recordPatternType patternInfo.nodeId patternType
+      case (typeBehindReferences, elementBorrowKind) of
+        (TcNeverType, Nothing) => pure ()
+        _ => unify patternInfo.span typeBehindReferences TcUnitType
+    PatternLiteral _ => liftTypeError (RefutableBindingPattern patternInfo.span)
+    PatternParenthesized innerPattern => unreachable __FILE__ {function = "recordPatternTypeBehindReferences"} {reason = "parenthesized patterns should have been removed during the desugaring phase"}
+    PatternTuple elementPatterns => do
+      recordPatternType patternInfo.nodeId patternType
+      case (typeBehindReferences, elementBorrowKind) of
+        (TcTupleType componentTypes, _) =>
+          if length componentTypes == length elementPatterns
+            then traverse_ (recordElementPatternType elementBorrowKind) (zip elementPatterns componentTypes)
+            else liftTypeError (WrongPatternArity (length componentTypes) (length elementPatterns) patternInfo.span)
+        (TcNeverType, Nothing) => traverse_ (\elementPattern => recordElementPatternType Nothing (elementPattern, TcNeverType)) elementPatterns
+        _ => do
+          componentTypes <- traverse (\_ => liftInferenceOperationIntoTypeChecker (freshTypeVariable patternInfo.span AnyTypeDomain)) elementPatterns
+          valueTakesTheTupleShape <- unifyAndReturnWhetherTypesMatch patternInfo.span (isJust elementBorrowKind) typeBehindReferences (TcTupleType componentTypes)
+          unless valueTakesTheTupleShape $ reportPatternShapeMismatch "tuple" patternInfo.span matchedType
+          traverse_ (recordElementPatternType elementBorrowKind) (zip elementPatterns componentTypes)
+    PatternArray elementPatterns => do
+      recordPatternType patternInfo.nodeId patternType
+      case (typeBehindReferences, elementBorrowKind) of
+        (TcArrayType elementType arrayLength, _) =>
+          if arrayLength == length elementPatterns
+            then traverse_ (\elementPattern => recordElementPatternType elementBorrowKind (elementPattern, elementType)) elementPatterns
+            else liftTypeError (WrongPatternArity arrayLength (length elementPatterns) patternInfo.span)
+        (TcNeverType, Nothing) => traverse_ (\elementPattern => recordElementPatternType Nothing (elementPattern, TcNeverType)) elementPatterns
+        _ => do
+          elementType <- liftInferenceOperationIntoTypeChecker (freshTypeVariable patternInfo.span AnyTypeDomain)
+          valueTakesTheArrayShape <- unifyAndReturnWhetherTypesMatch patternInfo.span (isJust elementBorrowKind) typeBehindReferences (TcArrayType elementType (length elementPatterns))
+          unless valueTakesTheArrayShape $ reportPatternShapeMismatch "array" patternInfo.span matchedType
+          traverse_ (\elementPattern => recordElementPatternType elementBorrowKind (elementPattern, elementType)) elementPatterns
+    PatternStruct structPath fieldPatterns => notImplemented __FILE__ {function = "recordPatternTypeBehindReferences"} {feature = "struct patterns"}
+    PatternEnumTuple variantPath argumentPatterns => notImplemented __FILE__ {function = "recordPatternTypeBehindReferences"} {feature = "enum tuple patterns"}
+  where
+    recordElementPatternType : (elementBorrowKind : Maybe BorrowKind) -> (Pattern ResolvedAstPhase, TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+    recordElementPatternType elementBorrowKind (elementPattern, elementType) =
+      recordPatternTypeBehindReferences referenceTypesToReachValue elementBorrowKind (assert_smaller patternNode elementPattern) elementType
+
 ||| Gives a `let` pattern the type of the value it binds. A tuple or array pattern splits
 ||| that type across its sub-patterns, which must match the value's element count, and a
 ||| unit pattern matches only `()`. A value whose type is still open takes the pattern's
@@ -58,59 +138,25 @@ checkConstantPattern patternSpan constantSymbolId valueType = do
 ||| `PatternShapeMismatch`. As in Rust, a value of type `!` matches every pattern, since it
 ||| never exists, and each sub-pattern then gets `!` too. A `for` binder, a bare name, gets
 ||| its element type the same way.
+|||
+||| A tuple, array or unit pattern looks through the references around the value it
+||| matches, as in Rust, and each name in it then binds a reference to its part:
+||| `let (a, b) = p;` with `p: &(i32, bool)` gives `a: &i32` and `b: &bool`. The reference is
+||| `&mut` only when every reference looked through is. A name bound that way cannot be
+||| `mut`, as in Rust 2024. Each pattern node inside is recorded with the type of the
+||| reference to its part. A constant pattern looks through no reference, but is compared
+||| with the part itself.
+|||
+||| A name bound to a `&mut` that way borrows its part mutably, so the value must not be
+||| reached through a shared or a qbit reference: `let (a, _) = rs[0];` with `rs: &[&mut
+||| (i32, i32)]` is MutableBorrowThroughSharedReference at `a`, as rustc reports E0596.
+||| `let (_, _) = rs[0];` borrows nothing and is accepted. `referenceTypesToReachValue` are
+||| the references that the matched value's place is reached through, not those around the
+||| value itself.
 export
-recordLetPatternType : Pattern ResolvedAstPhase -> TcType -> StateT TypeCheckerState (Either CheckFailure) ()
-recordLetPatternType (MkAstNode patternInfo patternMetadata patternNode) bindingType =
-  case patternNode of
-    PatternWildcard => recordPatternType patternInfo.nodeId bindingType
-    PatternName mutability (MkAstNode binderInfo binderMetadata binderName) => do
-      recordPatternType patternInfo.nodeId bindingType
-      recordBinderType binderName.nameNodeSymbolId bindingType
-    PatternPath (MkAstNode _ _ constantPath) => do
-      recordPatternType patternInfo.nodeId bindingType
-      checkConstantPattern patternInfo.span constantPath.referencedSymbolId bindingType
-    PatternLiteral (MkAstNode _ _ LiteralUnit) => do
-      recordPatternType patternInfo.nodeId bindingType
-      resolvedBindingType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables bindingType)
-      case resolvedBindingType of
-        TcNeverType => pure ()
-        _ => unify patternInfo.span bindingType TcUnitType
-    PatternLiteral _ => liftTypeError (RefutableBindingPattern patternInfo.span)
-    PatternParenthesized innerPattern => unreachable __FILE__ {function = "recordLetPatternType"} {reason = "parenthesized patterns should have been removed during the desugaring phase"}
-    PatternTuple elementPatterns => do
-      recordPatternType patternInfo.nodeId bindingType
-      resolvedBindingType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables bindingType)
-      case resolvedBindingType of
-        TcTupleType componentTypes =>
-          if length componentTypes == length elementPatterns
-            then traverse_ recordElementPatternType (zip elementPatterns componentTypes)
-            else liftTypeError (WrongPatternArity (length componentTypes) (length elementPatterns) patternInfo.span)
-        TcNeverType => traverse_ (\elementPattern => recordElementPatternType (elementPattern, TcNeverType)) elementPatterns
-        _ => do
-          componentTypes <- traverse (\_ => liftInferenceOperationIntoTypeChecker (freshTypeVariable patternInfo.span AnyTypeDomain)) elementPatterns
-          valueTakesTheTupleShape <- unifyAndReturnWhetherTypesMatch patternInfo.span False bindingType (TcTupleType componentTypes)
-          unless valueTakesTheTupleShape $ reportPatternShapeMismatch "tuple" patternInfo.span bindingType
-          traverse_ recordElementPatternType (zip elementPatterns componentTypes)
-    PatternArray elementPatterns => do
-      recordPatternType patternInfo.nodeId bindingType
-      resolvedBindingType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables bindingType)
-      case resolvedBindingType of
-        TcArrayType elementType arrayLength =>
-          if arrayLength == length elementPatterns
-            then traverse_ (\elementPattern => recordElementPatternType (elementPattern, elementType)) elementPatterns
-            else liftTypeError (WrongPatternArity arrayLength (length elementPatterns) patternInfo.span)
-        TcNeverType => traverse_ (\elementPattern => recordElementPatternType (elementPattern, TcNeverType)) elementPatterns
-        _ => do
-          elementType <- liftInferenceOperationIntoTypeChecker (freshTypeVariable patternInfo.span AnyTypeDomain)
-          valueTakesTheArrayShape <- unifyAndReturnWhetherTypesMatch patternInfo.span False bindingType (TcArrayType elementType (length elementPatterns))
-          unless valueTakesTheArrayShape $ reportPatternShapeMismatch "array" patternInfo.span bindingType
-          traverse_ (\elementPattern => recordElementPatternType (elementPattern, elementType)) elementPatterns
-    PatternStruct structPath fieldPatterns => notImplemented __FILE__ {function = "recordLetPatternType"} {feature = "struct patterns"}
-    PatternEnumTuple variantPath argumentPatterns => notImplemented __FILE__ {function = "recordLetPatternType"} {feature = "enum tuple patterns"}
-  where
-    recordElementPatternType : (Pattern ResolvedAstPhase, TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
-    recordElementPatternType (elementPattern, elementType) =
-      recordLetPatternType (assert_smaller patternNode elementPattern) elementType
+recordLetPatternType : (referenceTypesToReachValue : List TcType) -> Pattern ResolvedAstPhase -> TcType -> StateT TypeCheckerState (Either CheckFailure) ()
+recordLetPatternType referenceTypesToReachValue letPattern bindingType =
+  recordPatternTypeBehindReferences referenceTypesToReachValue Nothing letPattern bindingType
 
 export
 checkStageOneLetQualifier: (patternNodeId : NodeId) -> AstNode ResolvedAstPhase QuantumStorageQualifier -> StateT TypeCheckerState (Either CheckFailure) ()

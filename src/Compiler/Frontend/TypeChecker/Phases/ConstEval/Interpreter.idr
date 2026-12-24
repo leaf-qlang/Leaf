@@ -215,10 +215,15 @@ runStatement typeTables (MkAstNode statementInfo _ statementNode) =
       case letInitializer of
         Just (MkLetInitializerNode (MkAstNode _ _ InitializerEquals) initializerValue) => do
           boundValue <- valueOf initializerValue
-          modify (bindPatternNames letPattern (Just boundValue))
+          memory <- get
+          memoryWithBoundNames <- orStop (bindPatternNames letPattern (Just boundValue) memory)
+          put memoryWithBoundNames
         Just (MkLetInitializerNode (MkAstNode _ _ InitializerAutoUncompute) _) =>
           unreachable __FILE__ {function = "runStatement"} {reason = "ConstEligibility rejects a := initializer"}
-        Nothing => modify (bindPatternNames letPattern Nothing)
+        Nothing => do
+          memory <- get
+          memoryWithBoundNames <- orStop (bindPatternNames letPattern Nothing memory)
+          put memoryWithBoundNames
     StatementAssignment (MkAssignmentNode assignmentTarget (MkAstNode _ _ assignmentOperator) assignmentValue) =>
       case (compoundAssignmentBinaryOperator assignmentOperator, recordedExpressionType typeTables assignmentValue.astInfo.nodeId) of
         -- The target's place is resolved before the reference is evaluated:
@@ -492,6 +497,31 @@ evaluateBeforeCoercions checkerState expression@(MkAstNode expressionInfo _ expr
       resolvedPlace <- orStop (resolvePlace ownPlace memory)
       orStop (readPlace resolvedPlace memory)
 
+||| `BitToBool` turns a `bit` condition into the `bool` `b == 1`. `ArrayToSlice n`
+||| turns a reference to an array of length n into a slice reference covering
+||| all of it, and `MutableToSharedReference` makes a mutable reference shared.
+||| Both keep the reference's storage, so the coerced reference reaches the same
+||| place. `ReferenceToInnerReference` reads the reference that an outer one
+||| reaches; reading it from released storage is EscapingReference. `Reborrow` only
+||| records that the reference is not moved: the new one reaches the same place.
+applyCoercion : MachineValue -> Coercion -> MachineMemory -> Either TypeError MachineValue
+applyCoercion coercedValue coercion memory =
+  case coercion of
+    BitToBool => Right (MachineBool (integerOfMachineValue coercedValue == 1))
+    Reborrow => Right coercedValue
+    ArrayToSlice arrayLength =>
+      case coercedValue of
+        MachineReference referenceKind referencedPlace => Right (MachineReference referenceKind ({ placeSliceExtent := Just (MkMachineSliceExtent 0 arrayLength) } referencedPlace))
+        _ => unreachable __FILE__ {function = "applyCoercion"} {reason = "pass B records ArrayToSlice only on a reference to an array"}
+    MutableToSharedReference =>
+      case coercedValue of
+        MachineReference _ referencedPlace => Right (MachineReference SharedReference referencedPlace)
+        _ => unreachable __FILE__ {function = "applyCoercion"} {reason = "pass B records MutableToSharedReference only on a mutable reference"}
+    ReferenceToInnerReference =>
+      case coercedValue of
+        MachineReference _ placeOfInnerReference => readPlace placeOfInnerReference memory
+        _ => unreachable __FILE__ {function = "applyCoercion"} {reason = "pass B records ReferenceToInnerReference only on a reference to a reference"}
+
 ||| The value of an expression, after the coercions pass B recorded for it, in the
 ||| order they apply.
 export
@@ -500,5 +530,6 @@ evaluateExpression checkerState expression =
   case lookup expression.astInfo.nodeId checkerState.typeTables.coercions of
     Just recordedCoercions => do
       value <- evaluateBeforeCoercions checkerState expression
-      pure (foldl applyCoercion value recordedCoercions)
+      memory <- get
+      orStop (foldlM (\coercedValue, coercion => applyCoercion coercedValue coercion memory) value recordedCoercions)
     Nothing => evaluateBeforeCoercions checkerState expression

@@ -219,6 +219,19 @@ localBindingTypes bindingName typeTables =
           if symbolInfo.declaredName == bindingName then Just leafType else Nothing
         _ => Nothing
 
+||| The names of the locals and parameters whose reference is reborrowed, in the order in
+||| which they are declared, one for each use that reborrows it.
+export
+namesOfReborrowedReferences : TypeTables -> List String
+namesOfReborrowedReferences typeTables =
+  concatMap (mapMaybe nameOfReborrowedReference . toList) (values typeTables.references)
+  where
+    nameOfReborrowedReference : SymbolReference -> Maybe String
+    nameOfReborrowedReference symbolReference =
+      case lookup symbolReference.contextNode typeTables.coercions of
+        Just (Reborrow :: _) => Just symbolReference.writtenName
+        _ => Nothing
+
 mutual
   -- The count of every `qalloc(count);` statement, also inside a `loop`, which desugaring
   -- wraps in a `return` when it ends the function body.

@@ -52,7 +52,10 @@ public export
 data Coercion
   = ArrayToSlice Nat                       -- &[T; N] passed as &[T]; N kept so lowering can specialize
   | MutableToSharedReference               -- &mut T passed as &T
+  | ReferenceToInnerReference              -- & &T passed as &T: the inner reference is read and passed
   | BitToBool                              -- a bit condition: `if b` means `if b == 1`
+  | Reborrow                               -- an exclusive reference, a &mut T or a qbit reference, used without being moved:
+                                           -- `inc(m)` passes `&mut *m`, so m can be used again; always the node's first coercion
 
 public export
 data BuiltinForm                           -- which documented overload of a builtin was chosen

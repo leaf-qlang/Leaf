@@ -527,6 +527,18 @@ aggregateTests = Test.do
     constantValuesOutcome "const N: i32 = { let (a, (b, _), [c, d]) = (1, (2, 3), [4, 5]); a * 1000 + b * 100 + c * 10 + d };"
       `shouldBe` Right (expectedConstantValues [("N", ConstInteger 1245)])
 
+  test "a pattern on a reference binds references to the parts, through every reference around the value" $
+    constantValuesOutcome "const A: i32 = { let p = &(3, [4, 5]); let (a, [b, c]) = p; *a * 100 + *b * 10 + *c }; const B: i32 = { let t = (1, 2); let r = &t; let o = (&r, 3); let ((a, b), c) = &o; *a * 100 + *b * 10 + *c }; const T: &(i32, i32) = &(6, 7); const C: i32 = { let (a, b) = T; *a * 10 + *b };"
+      `shouldBe` Right (expectedConstantValues [("A", ConstInteger 345), ("B", ConstInteger 123), ("T", ConstReference (ConstTuple (ConstInteger 6 ::: [ConstInteger 7]))), ("C", ConstInteger 67)])
+
+  test "a write through a name that a pattern bound to a mutable reference changes the matched value" $
+    constantValuesOutcome "const N: i32 = { let mut t = ((1, 2), [3, 4]); { let ((a, _), [_, d]) = &mut t; *a = 5; *d += 5; } let ((a, b), [c, d]) = t; a * 1000 + b * 100 + c * 10 + d };"
+      `shouldBe` Right (expectedConstantValues [("N", ConstInteger 5239)])
+
+  test "a pattern on a reference to a finished block's local is EscapingReference at the borrow" $
+    constantValuesOutcome "const N: i32 = { let r = { let t = (1, 2); let s = &t; &s }; let (a, b) = r; 0 };"
+      `shouldBe` Left (show (EscapingReference (spanAt 1 56)))
+
   test "a tuple or an array pattern without an initializer binds names that hold no value until assigned" $
     constantValuesOutcome "const N: i32 = { let (a, b); a = 1; b = 2; a * 10 + b }; const M: i32 = { let [a, b]: [i32; 2]; a = 3; b = 4; a * 10 + b };"
       `shouldBe` Right (expectedConstantValues [("N", ConstInteger 12), ("M", ConstInteger 34)])
@@ -743,6 +755,22 @@ sliceAndRangeTests = Test.do
   test "a mutable array reference passed as a shared slice reference reaches the array's elements" $
     constantValuesOutcome "const N: i32 = { let mut a = [1, 2]; let r: &mut [i32; 2] = &mut a; let s: &[i32] = r; s[1] };"
       `shouldBe` Right (expectedConstantValues [("N", ConstInteger 2)])
+
+  test "a reference passed as the reference it reaches reads and writes that reference's place" $
+    constantValuesOutcome "const A: i32 = { let mut x = 5; let r = &mut x; let s: &i32 = & &r; *s }; const fn set(x: &mut i32) { *x = 9; } const B: i32 = { let mut x = 5; { let mut r = &mut x; set(&mut r); let mut s = &mut r; let t: &mut i32 = &mut s; *t += 1; } x }; const fn last(xs: &[i32]) -> i32 { xs[1] } const C: i32 = { let a: &[i32] = &[6, 7]; last(&a) };"
+      `shouldBe` Right (expectedConstantValues [("A", ConstInteger 5), ("B", ConstInteger 10), ("C", ConstInteger 7)])
+
+  test "a coercion that reads a reference in a finished block's local is EscapingReference at the borrow" $
+    constantValuesOutcome "const N: i32 = { let r = { let x = 1; let s = &x; &s }; let t: &i32 = r; *t };"
+      `shouldBe` Left (show (EscapingReference (spanAt 1 51)))
+
+  test "references that branches, elements and breaks join are coerced in each of them" $
+    constantValuesOutcome "const fn pick(xs: &[i32], c: bool) -> i32 { let r = if c { &[7, 8] } else if xs[0] == 1 { &[5, 6] } else { xs }; r[1] } const A: i32 = pick(&[1], true) * 100 + pick(&[1], false) * 10 + pick(&[3, 4, 5], false); const B: i32 = { let mut m = [1, 2]; let n = [3, 4]; let s: &[i32] = &[5]; let a = [&mut m, &n, s]; a[0][1] * 100 + a[1][0] * 10 + a[2][0] }; const fn first(xs: &[i32], c: bool) -> i32 { let r = loop { if c { break xs; } break &[8, 9]; }; r[0] } const C: i32 = first(&[1], true) * 10 + first(&[1], false);"
+      `shouldBe` Right (expectedConstantValues [("A", ConstInteger 864), ("B", ConstInteger 235), ("C", ConstInteger 18)])
+
+  test "the parts of a later element or break value are coerced to the first one's type" $
+    constantValuesOutcome "const A: i32 = { let s: &[i32] = &[7, 8]; let c = false; let r = [s, if c { &[1] } else { &[2, 3] }]; r[0][1] * 10 + r[1][1] }; const B: i32 = { let s: &[i32] = &[7, 8]; let r = [(s, 1), (&[4, 5, 6], 2)]; r[1].0[2] * 10 + r[1].1 }; const C: i32 = { let s: &[i32] = &[7, 8]; let c = false; let r = loop { if c { break s; } break if c { &[1] } else { &[2, 3] }; }; r[1] };"
+      `shouldBe` Right (expectedConstantValues [("A", ConstInteger 83), ("B", ConstInteger 62), ("C", ConstInteger 3)])
 
 -- As in Rust, an element index reads the references on its object's path when
 -- the element is used, after the index is evaluated, while a range index

@@ -23,7 +23,7 @@ import Compiler.Frontend.Token
 %default total
 
 --------------------------------------------------------------------------------
--- Pass B: unification, assignability and joins
+-- Pass B: unification and assignability
 --------------------------------------------------------------------------------
 
 export
@@ -47,6 +47,7 @@ typeHoldsNoOpenGeneralVariable tcType = do
   resolvedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables tcType)
   pure (isJust (resolvedTcTypeToDiagnosticLeafType resolvedType))
 
+export
 reportTypeMismatch : SourceSpan -> (expected : TcType) -> (actual : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
 reportTypeMismatch sourceSpan expectedType actualType = do
   resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables expectedType)
@@ -235,12 +236,72 @@ unify sourceSpan expectedType actualType = do
   typesMatch <- unifyAndReturnWhetherTypesMatch sourceSpan False expectedType actualType
   unless typesMatch $ reportTypeMismatch sourceSpan expectedType actualType
 
+||| What turns a reference of one type into a reference of another: the coercions, in the
+||| order they apply, and the types of the references inside the original one that the
+||| result goes through.
+public export
+record ReferenceCoercions where
+  constructor MkReferenceCoercions
+  coercions                 : List Coercion
+  innerReferenceTypesPassed : List TcType
+
+||| The coercions that turn a reference of the actual type into one of the expected type, or
+||| Nothing when it does not fit. As in Rust, `&mut T` fits where `&T` is expected, never
+||| the reverse, and a reference to an array fits where a slice reference of its elements is
+||| expected. Otherwise outer references are removed until the type fits: `& &T`, `& &mut T`
+||| and `&mut &T` fit `&T`. Only the outermost reference turns an array into a slice, so
+||| `& &[T; n]` does not fit `&[T]`. `&mut &T` fits `&mut T` too, but borrows the `T`
+||| mutably through a shared reference, which the caller must reject. No inference variable
+||| needs to be reset between two tries: unifying fixes one only when it reaches the types
+||| behind equally many references on both sides, and when it then fails, no other number of
+||| removed references fits either.
+export
+coercionsBetweenReferences : SourceSpan ->
+                             (expectedBorrowKind : BorrowKind) -> (resolvedExpectedReferencedType : TcType) ->
+                             (actualBorrowKind : BorrowKind) -> (resolvedActualReferencedType : TcType) ->
+                             StateT TypeCheckerState (Either CheckFailure) (Maybe ReferenceCoercions)
+coercionsBetweenReferences sourceSpan expectedBorrowKind expectedReferencedType actualBorrowKind actualReferencedType =
+  case (actualBorrowKind, expectedBorrowKind) of
+    (SharedBorrow, MutableBorrow) => pure Nothing
+    _ =>
+      case (actualReferencedType, expectedReferencedType) of
+        (TcArrayType elementType arrayLength, TcSliceType expectedElementType) => do
+          elementTypesMatch <- unifyAndReturnWhetherTypesMatch sourceSpan True expectedElementType elementType
+          pure $ if elementTypesMatch
+            then Just (MkReferenceCoercions (coercionsToExpectedBorrowKind actualBorrowKind ++ [ArrayToSlice arrayLength]) [])
+            else Nothing
+        _ => coercionsRemovingOuterReferences [] [] actualBorrowKind actualReferencedType
+  where
+    coercionsToExpectedBorrowKind : BorrowKind -> List Coercion
+    coercionsToExpectedBorrowKind borrowKind =
+      case (borrowKind, expectedBorrowKind) of
+        (MutableBorrow, SharedBorrow) => [MutableToSharedReference]
+        _ => []
+
+    coercionsRemovingOuterReferences : (removedReferences : List Coercion) -> (innerReferenceTypesPassed : List TcType) ->
+                                       (reachedBorrowKind : BorrowKind) -> (reachedReferencedType : TcType) ->
+                                       StateT TypeCheckerState (Either CheckFailure) (Maybe ReferenceCoercions)
+    coercionsRemovingOuterReferences removedReferences innerReferenceTypesPassed reachedBorrowKind reachedReferencedType = do
+      referencedTypesMatch <- unifyAndReturnWhetherTypesMatch sourceSpan True expectedReferencedType reachedReferencedType
+      if referencedTypesMatch
+        then pure (Just (MkReferenceCoercions (removedReferences ++ coercionsToExpectedBorrowKind reachedBorrowKind) innerReferenceTypesPassed))
+        else
+          case reachedReferencedType of
+            TcReferenceType innerBorrowKind innerReferencedType =>
+              coercionsRemovingOuterReferences
+                (ReferenceToInnerReference :: removedReferences)
+                (reachedReferencedType :: innerReferenceTypesPassed)
+                innerBorrowKind
+                innerReferencedType
+            _ => pure Nothing
+
 ||| Checks that a value of the actual type may be used where the expected type is required.
-||| Besides what `unify` accepts, a `!` fits any type, and a function value fits a function
+||| Besides what `unify` accepts, a `!` fits any type, a function value fits a function
 ||| type whose effect is at least its own when it provides every support kind that type
-||| requires. A reference coerces as in Rust: `&mut T` to `&T`, and `&[T; n]` or `&mut [T; n]`
-||| to a slice reference. The coercions are recorded at the value's node, in the order they
-||| apply: `&mut [T; n]` passed as `&[T]` records `MutableToSharedReference`, then `ArrayToSlice n`.
+||| requires, and a reference coerces as coercionsBetweenReferences says. The coercions are
+||| recorded at the value's node, in the order they apply: `&mut [T; n]` passed as `&[T]`
+||| records `MutableToSharedReference`, then `ArrayToSlice n`. A `&mut &T` where `&mut T` is
+||| expected is MutableBorrowThroughSharedReference at the value, as rustc reports E0596.
 export
 checkAssignabilityAndRecordCoercions : SourceSpan -> (valueNodeId : NodeId) -> (expected : TcType) -> (actual : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkAssignabilityAndRecordCoercions sourceSpan valueNodeId expectedType actualType = do
@@ -263,81 +324,14 @@ checkAssignabilityAndRecordCoercions sourceSpan valueNodeId expectedType actualT
           unless parameterAndResultTypesMatch $ reportTypeMismatch sourceSpan expectedType actualType
         else reportTypeMismatch sourceSpan expectedType actualType
     (TcReferenceType actualBorrowKind actualReferencedType, TcReferenceType expectedBorrowKind expectedReferencedType) => do
-      let (borrowKindCoercions, coercedBorrowKind) =
-            case (actualBorrowKind, expectedBorrowKind) of
-              (MutableBorrow, SharedBorrow) => ([MutableToSharedReference], SharedBorrow)
-              _ => ([], actualBorrowKind)
-      let (referencedTypeCoercions, coercedReferencedType) =
-            case (actualReferencedType, expectedReferencedType) of
-              (TcArrayType elementType arrayLength, TcSliceType _) => ([ArrayToSlice arrayLength], TcSliceType elementType)
-              _ => ([], actualReferencedType)
-      let coercions = borrowKindCoercions ++ referencedTypeCoercions
-      if null coercions
-        then unify sourceSpan expectedType actualType
-        else do
-          -- The coerced type must still match the expected one: `&[T; n]` keeps its kind, so it does not fit `&mut [T]`
-          coercedTypeMatches <-
-            unifyAndReturnWhetherTypesMatch sourceSpan False
-              resolvedExpectedType
-              (TcReferenceType coercedBorrowKind coercedReferencedType)
-          unless coercedTypeMatches $ reportTypeMismatch sourceSpan expectedType actualType
-          traverse_ (recordCoercion valueNodeId) coercions
+      maybeCoercionsOfValue <- coercionsBetweenReferences sourceSpan expectedBorrowKind expectedReferencedType actualBorrowKind actualReferencedType
+      case maybeCoercionsOfValue of
+        Just coercionsOfValue => do
+          when (expectedBorrowKind == MutableBorrow && any isSharedReference coercionsOfValue.innerReferenceTypesPassed) $
+            liftTypeError (MutableBorrowThroughSharedReference sourceSpan)
+          traverse_ (recordCoercion valueNodeId) coercionsOfValue.coercions
+        Nothing => reportTypeMismatch sourceSpan expectedType actualType
     _ => unify sourceSpan expectedType actualType
-
-joinTypesAndReturnNothingIfIncompatible : SourceSpan -> (firstAlternative : TcType) -> (secondAlternative : TcType) -> StateT TypeCheckerState (Either CheckFailure) (Maybe TcType)
-joinTypesAndReturnNothingIfIncompatible sourceSpan firstAlternativeType secondAlternativeType = do
-  resolvedFirstAlternativeType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables firstAlternativeType)
-  resolvedSecondAlternativeType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables secondAlternativeType)
-  case (resolvedFirstAlternativeType, resolvedSecondAlternativeType) of
-    (TcNeverType, _) => pure (Just resolvedSecondAlternativeType)
-    (_, TcNeverType) => pure (Just resolvedFirstAlternativeType)
-    (TcTupleType (firstHeadType ::: firstTailTypes), TcTupleType (secondHeadType ::: secondTailTypes)) => do
-      joinedHeadType <- joinComponents firstHeadType secondHeadType
-      joinedTailTypes <- joinComponentLists firstTailTypes secondTailTypes
-      pure (TcTupleType <$> ((:::) <$> joinedHeadType <*> joinedTailTypes))
-    (TcArrayType firstElementType firstLength, TcArrayType secondElementType secondLength) =>
-      if firstLength == secondLength
-        then map (\joinedElementType => TcArrayType joinedElementType firstLength) <$> joinComponents firstElementType secondElementType
-        else pure Nothing
-    (TcFunctionType firstEffect firstSupportKinds firstParameterTypes firstResultType,
-     TcFunctionType secondEffect secondSupportKinds secondParameterTypes secondResultType) => do
-      -- Parameter and result types stay invariant: unify them by giving the second
-      -- function the first one's effect and support kinds, which are joined separately.
-      parameterAndResultTypesMatch <-
-        unifyAndReturnWhetherTypesMatch sourceSpan False
-          resolvedFirstAlternativeType
-          (TcFunctionType firstEffect firstSupportKinds secondParameterTypes secondResultType)
-      let supportKindsOfBothFunctions = filter (`elem` secondSupportKinds) firstSupportKinds
-      pure $ if parameterAndResultTypesMatch
-        then Just (TcFunctionType (joinEffects firstEffect secondEffect) supportKindsOfBothFunctions firstParameterTypes firstResultType)
-        else Nothing
-    _ => do
-      alternativesMatch <- unifyAndReturnWhetherTypesMatch sourceSpan False resolvedFirstAlternativeType resolvedSecondAlternativeType
-      pure $ if alternativesMatch then Just resolvedFirstAlternativeType else Nothing
-  where
-    joinComponents : (firstComponent : TcType) -> (secondComponent : TcType) -> StateT TypeCheckerState (Either CheckFailure) (Maybe TcType)
-    joinComponents firstComponent secondComponent =
-      joinTypesAndReturnNothingIfIncompatible sourceSpan
-        (assert_smaller firstAlternativeType firstComponent)
-        (assert_smaller secondAlternativeType secondComponent)
-
-    -- Lists of different lengths never join: the tuple arity differs.
-    joinComponentLists : (firstComponents : List TcType) -> (secondComponents : List TcType) -> StateT TypeCheckerState (Either CheckFailure) (Maybe (List TcType))
-    joinComponentLists [] [] = pure (Just [])
-    joinComponentLists (firstComponent :: remainingFirstComponents) (secondComponent :: remainingSecondComponents) = do
-      joinedComponent <- joinComponents firstComponent secondComponent
-      case joinedComponent of
-        Nothing => pure Nothing
-        Just joinedComponentType => map (joinedComponentType ::) <$> joinComponentLists remainingFirstComponents remainingSecondComponents
-    joinComponentLists _ _ = pure Nothing
-
-export
-joinTypes : SourceSpan -> TcType -> TcType -> StateT TypeCheckerState (Either CheckFailure) TcType
-joinTypes sourceSpan firstAlternativeType secondAlternativeType = do
-  joinedType <- joinTypesAndReturnNothingIfIncompatible sourceSpan firstAlternativeType secondAlternativeType
-  case joinedType of
-    Just commonType => pure commonType
-    Nothing => reportTypeMismatch sourceSpan firstAlternativeType secondAlternativeType
 
 --------------------------------------------------------------------------------
 -- Pass B: types that cannot be inferred

@@ -263,45 +263,75 @@ bindLocal symbolId initialValue memory =
      , nextFreeStorageLocation := S location
      } memory
 
+||| The place that a tuple or an array pattern matches when its value is a
+||| reference: the one behind every reference around it, with the kind of
+||| reference its names bind, shared once any reference on the way is shared, as
+||| pass B typed them. Reading a reference in released storage is
+||| EscapingReference at the borrow of it.
+placeBehindMatchedReferences : MachineReferenceKind -> (referencedPlace : MachineResolvedPlace) -> MachineMemory -> Either TypeError (MachineReferenceKind, MachineResolvedPlace)
+placeBehindMatchedReferences referenceKind referencedPlace memory = do
+  referencedValue <- readPlace referencedPlace memory
+  -- The recursion ends, though Idris cannot see it: each step removes one of the
+  -- references around the matched value's type, and a type holds finitely many.
+  case (referencedValue, referenceKind) of
+    (MachineReference _ innerPlace, SharedReference) => assert_total (placeBehindMatchedReferences SharedReference innerPlace memory)
+    (MachineReference innerReferenceKind innerPlace, MutableReference _) => assert_total (placeBehindMatchedReferences innerReferenceKind innerPlace memory)
+    _ => Right (referenceKind, referencedPlace)
+
 ||| Binds the names of a let's pattern to the parts of the value it matches: a
 ||| name, `mut` or not, gets a new storage location holding its part, and `_`,
 ||| `()` and a unit constant bind nothing and take no storage. A tuple or an
-||| array pattern binds each element pattern, left to right, to its element.
-||| Without a value, each name's new location holds no value until an
-||| assignment writes one.
+||| array pattern binds each element pattern, left to right, to its element, or,
+||| when its value is a reference, to a reference to the element's place, so that
+||| a write through a name reaches the matched value. Without a value, each
+||| name's new location holds no value until an assignment writes one.
 export
-bindPatternNames : ResolvedPattern -> (matchedValue : Maybe MachineValue) -> MachineMemory -> MachineMemory
+bindPatternNames : ResolvedPattern -> (matchedValue : Maybe MachineValue) -> MachineMemory -> Either TypeError MachineMemory
 bindPatternNames (MkAstNode _ _ patternNode) matchedValue memory =
   case patternNode of
     PatternName _ (MkAstNode _ _ binderName) =>
-      bindLocal binderName.nameNodeSymbolId matchedValue memory
-    PatternWildcard => memory
+      Right (bindLocal binderName.nameNodeSymbolId matchedValue memory)
+    PatternWildcard => Right memory
     -- Pass B accepts a constant pattern in a let only for a constant of type
     -- (), which matches the one value of that type, so the constant is not read.
-    PatternPath _ => memory
-    PatternLiteral (MkAstNode _ _ LiteralUnit) => memory
+    PatternPath _ => Right memory
+    PatternLiteral (MkAstNode _ _ LiteralUnit) => Right memory
     PatternLiteral _ => unreachable __FILE__ {function = "bindPatternNames"} {reason = "pass B rejects a literal let pattern other than () as RefutableBindingPattern"}
     PatternParenthesized _ => unreachable __FILE__ {function = "bindPatternNames"} {reason = "parenthesized patterns should have been removed during the desugaring phase"}
     PatternTuple elementPatterns =>
       case matchedValue of
         Just (MachineTuple elementValues) => bindElementPatterns (forget elementPatterns) (map Just (forget elementValues)) memory
-        Just _ => unreachable __FILE__ {function = "bindPatternNames"} {reason = "pass B matches a tuple pattern only with a tuple"}
+        Just (MachineReference referenceKind referencedPlace) => do
+          (elementReferenceKind, tuplePlace) <- placeBehindMatchedReferences referenceKind referencedPlace memory
+          let referenceToElement : Nat -> MachineValue
+              referenceToElement elementIndex = MachineReference elementReferenceKind ({ placeProjections $= (++ [TupleElementProjection elementIndex]) } tuplePlace)
+          bindElementPatterns (forget elementPatterns) (map (Just . referenceToElement) (indicesOfElements (length elementPatterns))) memory
+        Just _ => unreachable __FILE__ {function = "bindPatternNames"} {reason = "pass B matches a tuple pattern only with a tuple or a reference to one"}
         Nothing => bindElementPatterns (forget elementPatterns) (replicate (length elementPatterns) Nothing) memory
     PatternArray elementPatterns =>
       case matchedValue of
         Just (MachineArray elementValues) => bindElementPatterns elementPatterns (map Just (arrayValueElementsInOrder elementValues)) memory
-        Just _ => unreachable __FILE__ {function = "bindPatternNames"} {reason = "pass B matches an array pattern only with an array"}
+        Just (MachineReference referenceKind referencedPlace) => do
+          (elementReferenceKind, arrayPlace) <- placeBehindMatchedReferences referenceKind referencedPlace memory
+          let referenceToElement : Nat -> MachineValue
+              referenceToElement elementIndex = MachineReference elementReferenceKind (elementPlaceOfIndexedPlace elementIndex arrayPlace)
+          bindElementPatterns elementPatterns (map (Just . referenceToElement) (indicesOfElements (length elementPatterns))) memory
+        Just _ => unreachable __FILE__ {function = "bindPatternNames"} {reason = "pass B matches an array pattern only with an array or a reference to one"}
         Nothing => bindElementPatterns elementPatterns (replicate (length elementPatterns) Nothing) memory
     PatternStruct _ _ => notImplemented __FILE__ {function = "bindPatternNames"} {feature = "struct patterns"}
     PatternEnumTuple _ _ => notImplemented __FILE__ {function = "bindPatternNames"} {feature = "enum tuple patterns"}
   where
     -- Pass B checked that a tuple or an array pattern has one element pattern
     -- per element.
-    bindElementPatterns : List ResolvedPattern -> List (Maybe MachineValue) -> MachineMemory -> MachineMemory
-    bindElementPatterns (elementPattern :: laterElementPatterns) (elementValue :: laterElementValues) memoryBeforeElement =
-      bindElementPatterns laterElementPatterns laterElementValues
-        (bindPatternNames (assert_smaller patternNode elementPattern) elementValue memoryBeforeElement)
-    bindElementPatterns _ _ memoryAfterElements = memoryAfterElements
+    bindElementPatterns : List ResolvedPattern -> List (Maybe MachineValue) -> MachineMemory -> Either TypeError MachineMemory
+    bindElementPatterns (elementPattern :: laterElementPatterns) (elementValue :: laterElementValues) memoryBeforeElement = do
+      memoryAfterElement <- bindPatternNames (assert_smaller patternNode elementPattern) elementValue memoryBeforeElement
+      bindElementPatterns laterElementPatterns laterElementValues memoryAfterElement
+    bindElementPatterns _ _ memoryAfterElements = Right memoryAfterElements
+
+    -- 0, 1, ... up to the last of the given number of elements.
+    indicesOfElements : (elementCount : Nat) -> List Nat
+    indicesOfElements elementCount = iterateN elementCount S Z
 
 ||| A block or function releases only its own bindings. Nested scopes have
 ||| already released theirs, so returning through many recursive calls never
