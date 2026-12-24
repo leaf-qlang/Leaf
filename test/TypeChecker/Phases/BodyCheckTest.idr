@@ -3637,9 +3637,28 @@ referenceJoinTests = Test.do
     ) `shouldBe` (accepted, accepted)
 
   test "a later array element that makes the elements shared references allows an earlier one behind a shared reference" $
-    ( signaturesAndBodiesOutcome "fn f(rs: &[&mut i32], m: &mut i32, s: &i32) { let a = [m, rs[0], s]; let b = [rs[0], m, s]; }"
-    , signaturesAndBodiesOutcome "fn f(x: &mut &i32, m: &mut i32, s: &i32) { let a = [m, x, s]; let b = [x, m, s]; }"
-    ) `shouldBe` (accepted, accepted)
+    signaturesAndBodiesOutcome "fn f(rs: &[&mut i32], m: &mut i32, s: &i32) { let a = [m, rs[0], s]; let b = [rs[0], m, s]; }"
+      `shouldBe` accepted
+
+  -- `s` would make the common type a shared reference, but the join before it already needs a `&mut`.
+  test "a coercion to a mutable reference that passes a shared one is rejected before a later value is joined" $
+    ( signaturesAndBodiesOutcome "fn f(x: &mut &i32, m: &mut i32, s: &i32) { let a = [m, x, s]; }"
+    , signaturesAndBodiesOutcome "fn f(x: &mut &i32, y: &mut &i32, m: &mut i32, s: &i32) { let a = [x, y, m, s]; }"
+    , signaturesAndBodiesOutcome "fn f(z: &mut & &i32, m: &mut i32, s: &i32) { let a = [m, z, s]; }"
+    , signaturesAndBodiesOutcome "fn f(x: &mut &[i32; 2], m: &mut [i32; 2], s: &[i32]) { let a = [m, x, s]; }"
+    , signaturesAndBodiesOutcome "fn f(c: bool, x: &mut &i32, m: &mut i32, s: &i32) { let a = [m, loop { if c { break x; } break s; }]; }"
+    ) `shouldBe`
+      ( rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 56))
+      , rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 67))
+      , rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 58))
+      , rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 68))
+      , rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 85))
+      )
+
+  test "a reference to a shared reference joins with a mutable one once the common type is a shared reference" $
+    ( bimap show (localBindingTypes "a") (signaturesAndBodiesTables "fn f(x: &mut &i32, m: &mut i32, s: &i32) { let a = [m, s, x]; }")
+    , bimap show (localBindingTypes "a") (signaturesAndBodiesTables "fn f(x: &mut &i32, m: &mut i32, s: &i32) { let a: [&i32; 3] = [m, x, s]; }")
+    ) `shouldBe` (Right [array (ref i32) 3], Right [array (ref i32) 3])
 
   test "an earlier array element that borrows mutably through a shared reference is reported at itself" $
     signaturesAndBodiesOutcome "fn f(x: &mut &i32, m: &mut i32) { let a = [x, m]; }"

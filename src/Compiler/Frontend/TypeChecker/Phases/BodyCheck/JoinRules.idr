@@ -75,11 +75,21 @@ joinedValuesOfOneValue value valueType =
     TcNeverType => MkValuesJoinedSoFar valueType valueType []
     _ => MkValuesJoinedSoFar valueType valueType [value]
 
--- The coerced value is a reborrow of the reference in its place.
-recordCoercionsAndMarkAsReborrowed : (coercionsOfValue : ReferenceCoercions) -> JoinedValue -> StateT TypeCheckerState (Either CheckFailure) JoinedValue
-recordCoercionsAndMarkAsReborrowed coercionsOfValue value = do
-  traverse_ (recordCoercion value.nodeId) coercionsOfValue.coercions
-  pure ({ referenceTypesToReachValue $= (coercionsOfValue.innerReferenceTypesPassed ++), isReborrowed := True } value)
+-- Coerces joined references to a common type of the given borrow kind. Each coerced value is
+-- a reborrow of the reference in its place. No coercion that passes a shared reference makes
+-- a `&mut`, so with `m: &mut i32` and `x: &mut &i32`, `[m, x]` is rejected at `x` as soon as
+-- the two are joined, even when a later value would make the common type a shared reference.
+-- `values` holds the latest value first, and the earliest one is reported.
+recordCoercionsAndMarkAsReborrowed : (commonBorrowKind : BorrowKind) -> (coercionsOfValues : ReferenceCoercions) -> (values : List JoinedValue) -> StateT TypeCheckerState (Either CheckFailure) (List JoinedValue)
+recordCoercionsAndMarkAsReborrowed commonBorrowKind coercionsOfValues values = do
+  let reborrowedValues : List JoinedValue
+      reborrowedValues = map { referenceTypesToReachValue $= (coercionsOfValues.innerReferenceTypesPassed ++), isReborrowed := True } values
+  when (commonBorrowKind == MutableBorrow && any isSharedReference coercionsOfValues.innerReferenceTypesPassed) $
+    for_ (reverse reborrowedValues) $ \value =>
+      checkMutableBorrowThroughReferences value.span value.referenceTypesToReachValue
+  for_ values $ \value =>
+    traverse_ (recordCoercion value.nodeId) coercionsOfValues.coercions
+  pure reborrowedValues
 
 ||| Joins values that are alternatives of each other: the branches of an `if`, the elements
 ||| of an array or the breaks of a `loop` with a suggested type. References are joined as in
@@ -105,13 +115,13 @@ joinValues sourceSpan earlierValues laterValues = do
       maybeCoercionsOfLaterValues <- coercionsBetweenReferences sourceSpan earlierBorrowKind earlierReferencedType laterBorrowKind laterReferencedType
       case maybeCoercionsOfLaterValues of
         Just coercionsOfLaterValues => do
-          reborrowedLaterValues <- traverse (recordCoercionsAndMarkAsReborrowed coercionsOfLaterValues) laterValues.values
+          reborrowedLaterValues <- recordCoercionsAndMarkAsReborrowed earlierBorrowKind coercionsOfLaterValues laterValues.values
           pure (MkValuesJoinedSoFar resolvedEarlierType typeOfFirstValue (reborrowedLaterValues ++ earlierValues.values))
         Nothing => do
           maybeCoercionsOfEarlierValues <- coercionsBetweenReferences sourceSpan laterBorrowKind laterReferencedType earlierBorrowKind earlierReferencedType
           case maybeCoercionsOfEarlierValues of
             Just coercionsOfEarlierValues => do
-              reborrowedEarlierValues <- traverse (recordCoercionsAndMarkAsReborrowed coercionsOfEarlierValues) earlierValues.values
+              reborrowedEarlierValues <- recordCoercionsAndMarkAsReborrowed laterBorrowKind coercionsOfEarlierValues earlierValues.values
               pure (MkValuesJoinedSoFar resolvedLaterType typeOfFirstValue (laterValues.values ++ reborrowedEarlierValues))
             Nothing => reportTypeMismatch sourceSpan resolvedEarlierType resolvedLaterType
     _ => do
@@ -136,7 +146,7 @@ joinFirstBreakValueToSuggestedType sourceSpan suggestedValues firstBreakValues =
       maybeCoercionsOfBreakValue <- coercionsBetweenReferences sourceSpan suggestedBorrowKind suggestedReferencedType breakBorrowKind breakReferencedType
       case maybeCoercionsOfBreakValue of
         Just coercionsOfBreakValue => do
-          reborrowedBreakValues <- traverse (recordCoercionsAndMarkAsReborrowed coercionsOfBreakValue) firstBreakValues.values
+          reborrowedBreakValues <- recordCoercionsAndMarkAsReborrowed suggestedBorrowKind coercionsOfBreakValue firstBreakValues.values
           pure (MkValuesJoinedSoFar resolvedSuggestedType suggestedValues.typeOfFirstValue reborrowedBreakValues)
         Nothing => reportTypeMismatch sourceSpan resolvedSuggestedType resolvedBreakValueType
     _ => joinValues sourceSpan suggestedValues firstBreakValues
@@ -146,9 +156,10 @@ joinFirstBreakValueToSuggestedType sourceSpan suggestedValues firstBreakValues =
 ||| mutably, even when it needed no coercion, so it must not be reached through a shared or
 ||| a qbit reference: with `rs: &[&mut i32]`, `[m, rs[0]]` is
 ||| MutableBorrowThroughSharedReference at `rs[0]`, as `[m, &mut *rs[0]]` is. A shared one
-||| reborrows it as shared, so `[m, rs[0], s]` with `s: &i32` is accepted. A value that no
-||| join coerced and that has none before it, such as the first element of an array, is
-||| moved, and a move out of a place behind a reference is pass C's check.
+||| reborrows it as shared, so `[m, rs[0], s]` with `s: &i32` is accepted. A value whose own
+||| coercion to a `&mut` passes a shared reference was already rejected when it was joined. A
+||| value that no join coerced and that has none before it, such as the first element of an
+||| array, is moved, and a move out of a place behind a reference is pass C's check.
 export
 checkReborrowsOfCompletedJoin : ValuesJoinedSoFar -> StateT TypeCheckerState (Either CheckFailure) ()
 checkReborrowsOfCompletedJoin joinedValues =
