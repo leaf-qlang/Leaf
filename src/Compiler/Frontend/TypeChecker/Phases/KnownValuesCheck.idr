@@ -28,28 +28,36 @@ import Compiler.Frontend.TypeChecker.Phases.ConstEval.Operations
 %default total
 
 --------------------------------------------------------------------------------
--- Phase K: operations that known values make fail
+-- Pass K: operations that known values make fail
 --------------------------------------------------------------------------------
 -- An operation in a function's body that fails whenever it runs is an error, as
 -- in Rust, whose lints `unconditional_panic` and `arithmetic_overflow` deny it:
 -- an index past an array's end, an integer division by zero, an overflow and a
--- shift by the operand's width or more. The phase follows every body in the
+-- shift by the operand's width or more. The pass follows every body in the
 -- order it runs, with what is known about its values before the program runs:
 --
 --   * a literal and a constant are known, and so is a local declared without
 --     `mut` once it is given a known value;
 --   * the result of an operator, a cast, a block, a projection or an `if` is
 --     known when the values that decide it are;
+--   * a tuple, an array and a repetition are known element by element;
 --   * anything else is unknown: a parameter, a `mut` local, the result of a call
---     or a loop, a range, and a reference with whatever is read through it.
+--     or a loop, a range, a reference with whatever is read through it, and,
+--     after a loop or after code that may not run, a local that was given its
+--     value inside it.
 --
 -- Code that known values keep from running is not checked: the branch that a
--- known condition does not select, and whatever follows a jump or an endless
--- loop. Constant initializers and qubit counts are not visited, since constant
--- evaluation has already run them.
+-- known condition does not select, the body of a `while` whose condition is
+-- known to be false, the right operand of `&&` or `||` when the left one is
+-- known to decide the result, and whatever follows a jump or an endless loop.
+-- An index of an array written as a literal, such as `a[7]`, is an error
+-- there too, because pass B has already checked it (see typeIndexing). Constant
+-- initializers, repeat counts and qubit counts are not visited, since constant
+-- evaluation runs them.
 --
--- The phase runs last, as Rust's lints run after borrow checking: ownership
--- checking has then made sure that a local without `mut` is given one value.
+-- The pass runs last, as Rust's lints run after borrow checking: ownership
+-- checking, once implemented, will have made sure by then that a local without
+-- `mut` is given one value.
 --------------------------------------------------------------------------------
 
 --------------------------------------------------------------------------------
@@ -64,8 +72,8 @@ data KnownValue
   | KnownTuple (List1 KnownValue)
   | KnownArray (ArrayValue KnownValue)
 
-||| A constant's value, given its type. A reference and a function are left
-||| unknown, since neither takes part in an operation that can fail.
+||| A constant's value, given its type. A reference is left unknown, as every
+||| reference in a body is, and so is a function, which no operator takes.
 knownValueOfConstant : (constantType : LeafType) -> ConstValue -> KnownValue
 knownValueOfConstant constantType constantValue =
   case (constantType, constantValue) of
@@ -94,7 +102,7 @@ knownValuesOfConstants typeTables = fromList (map knownConstant (SortedMap.toLis
 ||| How far the check has followed a function's body.
 record CheckedPath where
   constructor MkCheckedPath
-  valuesOfNames         : SortedMap SymbolId KnownValue                            -- constants, and the locals declared without `mut` whose value is known
+  valuesOfNames         : SortedMap SymbolId KnownValue                            -- of constants and of locals declared without `mut`; a name without an entry is unknown
   pathHasEnded          : Bool                                                     -- a jump or an endless loop was reached, so the code that follows does not run
   innermostLoopCanBreak : Bool                                                     -- a `break` of the innermost enclosing loop can run
 
@@ -276,7 +284,7 @@ mutual
       ExprLiteral (MkAstNode _ _ literalNode) =>
         case literalNode of
           LiteralIntegerRaw rawLiteralText => pure (KnownPrimitive (machineValueOfIntegerLiteral expressionType rawLiteralText))
-          -- A literal too large for an angle is an error only in a constant.
+          -- An angle literal of 10^309 or more is an error only in a constant.
           LiteralFloatRaw rawLiteralText => pure (either (const UnknownValue) KnownPrimitive (machineValueOfFloatLiteral expressionInfo.span expressionType rawLiteralText))
           LiteralStringRaw _ => pure UnknownValue
           LiteralByteRaw _ => pure UnknownValue
@@ -558,8 +566,8 @@ checkItem typeTables valuesOfConstants (MkAstNode _ _ item) =
     ItemModule _ => notImplemented __FILE__ {function = "checkItem"} {feature = "ItemModule"}
     ItemImpl _ => notImplemented __FILE__ {function = "checkItem"} {feature = "ItemImpl"}
 
-||| Reports the first operation, in each function's body in source order, that
-||| known values make fail whenever it runs.
+||| Reports the first operation that known values make fail whenever it runs. The
+||| functions are checked in source order, and each body in the order it runs.
 export
 checkKnownValues : TypeTables -> TypedSourceFile -> Either TypeError ()
 checkKnownValues typeTables (MkAstNode _ _ (MkSourceFileNode _ items)) =

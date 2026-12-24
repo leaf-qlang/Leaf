@@ -21,7 +21,6 @@ import Compiler.Frontend.TypeChecker.Phases.BodyCheck
 import Compiler.Frontend.TypeChecker.Phases.ConstEval
 import Compiler.Frontend.TypeChecker.Phases.EffectsCheck
 import Compiler.Frontend.TypeChecker.Phases.OwnershipCheck
-import Compiler.Frontend.TypeChecker.Phases.OwnershipEvents
 import Compiler.Frontend.TypeChecker.Phases.SignatureCheck
 import Compiler.Frontend.TypeChecker.Phases.TypedAstTranslation
 import Compiler.Frontend.TypeChecker.PreludeSignatures
@@ -30,7 +29,6 @@ import Compiler.Frontend.TypeChecker.TcType
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.TypeChecker.TypeCheck
 import Compiler.Frontend.TypeChecker.TypeError
-import Compiler.Frontend.TypeChecker.Validate
 import Compiler.Frontend.TypeChecker.WrittenTypes
 import Compiler.Frontend.Validator.PostParseValidation
 import Compiler.Frontend.ASTData

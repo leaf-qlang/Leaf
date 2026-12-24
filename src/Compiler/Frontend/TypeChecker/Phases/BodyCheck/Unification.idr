@@ -297,11 +297,12 @@ coercionsBetweenReferences sourceSpan expectedBorrowKind expectedReferencedType 
 
 ||| Checks that a value of the actual type may be used where the expected type is required.
 ||| Besides what `unify` accepts, a `!` fits any type, a function value fits a function
-||| type whose effect is at least its own when it provides every support kind that type
-||| requires, and a reference coerces as coercionsBetweenReferences says. The coercions are
-||| recorded at the value's node, in the order they apply: `&mut [T; n]` passed as `&[T]`
-||| records `MutableToSharedReference`, then `ArrayToSlice n`. A `&mut &T` where `&mut T` is
-||| expected is MutableBorrowThroughSharedReference at the value, as rustc reports E0596.
+||| type with the same parameter and result types whose effect is at least its own when it
+||| provides every support kind that type requires, and a reference coerces as
+||| coercionsBetweenReferences says. The coercions are recorded at the value's node, in the
+||| order they apply: `&mut [T; n]` passed as `&[T]` records `MutableToSharedReference`,
+||| then `ArrayToSlice n`. A `&mut &T` where `&mut T` is expected is
+||| MutableBorrowThroughSharedReference at the value, as rustc reports E0596.
 export
 checkAssignabilityAndRecordCoercions : SourceSpan -> (valueNodeId : NodeId) -> (expected : TcType) -> (actual : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkAssignabilityAndRecordCoercions sourceSpan valueNodeId expectedType actualType = do
@@ -345,11 +346,12 @@ reportCouldNotInferOperandType variableId = do
     Just reportSpan => liftTypeError (CannotInferType reportSpan)
     Nothing => unreachable __FILE__ {function = "reportCouldNotInferOperandType"} {reason = "general variable " ++ show variableId ++ " has no report span"}
 
-||| An operand typed by a general variable that is still open, or by a reference to one,
-||| is CannotInferType at that variable's report span, the binding whose type needs an
-||| annotation, as rustc reports it. This holds whether or not the operator would read
-||| through the reference: `r == 1`, `r + 1` with `r: &mut T` and `r && true` are reported
-||| there too. Any other operand type passes.
+||| An operand, a condition or a callee typed by a general variable that is still open, or
+||| by a reference to one, is CannotInferType at that variable's report span, the binding
+||| whose type needs an annotation. rustc reports most open operands there too, but it takes
+||| an open condition or operand of `&&` and `||` to be a `bool`. A reference is reported
+||| whether or not the operator would read through it, as in `r == 1`, `r + 1` with
+||| `r: &mut T` and `r && true`. Any other operand type passes.
 export
 checkOperandTypeCanBeInferred : (operandType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkOperandTypeCanBeInferred operandType = do
@@ -364,13 +366,14 @@ checkOperandTypeCanBeInferred operandType = do
 --------------------------------------------------------------------------------
 
 ||| A range index yields an unsized slice, which must be used through a reference. A value
-||| stored in a local, a tuple, an array or a range, discarded by `;`, produced by a block
-||| (so also by an `if` branch) or carried by a `break` out of a `loop` is held by value, so
-||| it may not be or hold such a slice. A slice whose element type still holds an open
-||| general variable cannot be shown yet, so the value is recorded and checked at
-||| writeback, once the element type is final. The diagnostic then does not depend on where
-||| a later annotation fixes the element type, and a check recorded earlier, such as a
-||| dereference that may yet find a qubit, still runs first.
+||| stored in a local, an assigned place, a tuple, an array or a range, iterated by a `for`,
+||| discarded by `;`, produced by a block (so also by an `if` branch) or carried by a
+||| `break` out of a `loop` is held by value, so it may not be or hold such a slice. A slice
+||| whose element type still holds an open general variable cannot be shown yet, so the
+||| value is recorded and checked at writeback, once the element type is final. The
+||| diagnostic then does not depend on where a later annotation fixes the element type, and
+||| a check recorded earlier, such as a dereference that may yet find a qubit, still runs
+||| first.
 export
 checkValueTypeHoldsNoSliceByValue : (valueSpan : SourceSpan) -> (valueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkValueTypeHoldsNoSliceByValue valueSpan valueType = do

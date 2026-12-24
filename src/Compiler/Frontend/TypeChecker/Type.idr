@@ -34,8 +34,8 @@ data LeafType
   | LeafFunctionType FunctionEffect (List SupportKind) (List LeafType) LeafType
   | LeafQuantumQualifiedType QuantumUsageQualifier LeafType
   | LeafStringLiteralType
-  | LeafNeverType     -- expressions that never finish: return, break, continue, loop with no break
-                      -- none of them ever produce a value at the point where they appear: control jumps somewhere else
+  | LeafNeverType     -- expressions that never produce a value at the point where they appear: return, break and continue
+                      -- jump somewhere else, and a loop with no break never finishes
 
 %runElab derive "LeafType" [Eq]
 

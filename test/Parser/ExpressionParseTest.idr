@@ -398,6 +398,10 @@ runExpressionParseTests = runTests $ Test.do
   test "break and return accept values; continue is valueless" $
     printsUnchangedStrict "fn exits() { break 1; continue; return; return value }"
 
+  test "break and return without a value can stand before any closing delimiter" $
+    printsUnchangedStrict ("fn exits() { (return); ((break)); call(return); call(1, break); (1, return); [return]; [0, break]; " ++
+                           "values[return]; [0; return]; { return } }")
+
   -- Heads of if, while and for
 
   -- As in Rust, the head of `if`, `while` or `for` does not allow struct

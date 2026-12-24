@@ -8,15 +8,15 @@ import Data.SortedMap
 --------------------------------------------------------------------------------
 -- Array values
 --------------------------------------------------------------------------------
--- An array value held compactly, so that its memory does not grow with its
--- length: the elements set one by one, by index, and a fill value for every
--- other index. `[e; n]` is the fill `e` with no element set, the same for any
--- `n`, and an array literal sets each of its elements. Reading or replacing an
--- element takes time logarithmic in the number of elements set. Only the
--- functions below build an array value, so an array has a fill value exactly
--- when some index is not set: `[e; 0]` has none, and an array drops its fill
--- when its last index holding it is set, so no traversal visits a value that
--- no element has.
+-- An array value held compactly, so that its memory grows with the elements set
+-- in it, not with its length: the elements set one by one, by index, and a fill
+-- value for every other index. `[e; n]` is the fill `e` with no element set, the
+-- same for any `n`, and an array literal sets each of its elements. Reading or
+-- replacing an element takes time logarithmic in the number of elements set.
+-- Only the functions below build an array value, so an array has a fill value
+-- exactly when some index is not set: `[e; 0]` has none, and an array drops its
+-- fill when its last index holding it is set, so no traversal visits a value
+-- that no element has.
 --------------------------------------------------------------------------------
 
 export

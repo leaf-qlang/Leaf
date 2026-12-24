@@ -388,6 +388,10 @@ mutableLocalTests = Test.do
     constantValuesOutcome "const UNIT: () = (); const N: i32 = { let UNIT = (); 1 };"
       `shouldBe` Right (expectedConstantValues [("UNIT", ConstUnit), ("N", ConstInteger 1)])
 
+  test "a let naming a constant whose type has one value binds nothing" $
+    constantValuesOutcome "const UNITS: ((), ()) = ((), ()); const N: i32 = { let (UNITS, a) = (((), ()), 2); let UNITS = ((), ()); a };"
+      `shouldBe` Right (expectedConstantValues [("UNITS", ConstTuple (ConstUnit ::: [ConstUnit])), ("N", ConstInteger 2)])
+
 controlFlowTests : List TestResult
 controlFlowTests = Test.do
   test "if takes its then block when the condition holds and its else block otherwise" $
@@ -627,6 +631,14 @@ constFunctionTests = Test.do
   test "a unit constant pattern consumes its argument without binding a parameter" $
     constantValuesOutcome "const UNIT: () = (); const fn second(UNIT: (), x: i32) -> i32 { x } const A: i32 = second((), 3);"
       `shouldBe` Right (expectedConstantValues [("UNIT", ConstUnit), ("A", ConstInteger 3)])
+
+  test "a constant pattern whose type has one value consumes its argument without binding a parameter" $
+    constantValuesOutcome "const NONE: [i32; 0] = []; const fn second(NONE: [i32; 0], x: i32) -> i32 { x } const A: i32 = second([], 3);"
+      `shouldBe` Right (expectedConstantValues [("NONE", ConstArray (arrayValueOfElements [])), ("A", ConstInteger 3)])
+
+  test "a function that returns from the operand of ! has the returned value" $
+    constantValuesOutcome "const fn seven() -> i32 { !return 7 } const A: i32 = seven();"
+      `shouldBe` Right (expectedConstantValues [("A", ConstInteger 7)])
 
   test "a failure in a callee is reported at the failing operation" $
     constantValuesOutcome "const fn divide(n: i32) -> i32 {\n10 / n } const A: i32 = divide(0);"

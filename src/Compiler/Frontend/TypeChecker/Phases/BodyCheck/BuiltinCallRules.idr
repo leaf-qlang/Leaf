@@ -49,7 +49,7 @@ reportBuiltinOutsideCalleePosition builtinSpan builtin =
 ||| The `.on(...)` and `.apply(...)` of `ctrl(a).on(bs"0").apply(H)(b)` never reach this
 ||| check: the parser makes them part of the control expression, which is the callee.
 ||| `tensor`, `weaken` and `uncompute` are UnsupportedFeature. The other builtins can be
-||| called directly; their calls are checked by their own rules.
+||| called directly; the rules that check their calls are not implemented yet.
 export
 checkBuiltinCanBeCalledDirectly : (builtinSpan : SourceSpan) -> Builtin -> StateT TypeCheckerState (Either CheckFailure) ()
 checkBuiltinCanBeCalledDirectly builtinSpan builtin =

@@ -494,7 +494,7 @@ desugarFunctionBody
                 (StatementSemiExpression $
                   canonicalAstNode expressionReturnInfo DesugaredReturnStatement $
                     ExprReturn $ Just $
-                      canonicalAstNode unitExpressionInfo DesugaredExpression $
+                      canonicalAstNode unitExpressionInfo DesugaredReturnStatement $
                         ExprLiteral $
                           canonicalAstNode unitValueInfo DesugaredUnitValue LiteralUnit)]
       desugarFinalExpression (Just finalExpression@(MkAstNode finalExpressionInfo _ _)) =

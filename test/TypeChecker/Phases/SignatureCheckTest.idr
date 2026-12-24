@@ -460,6 +460,11 @@ constantParameterTests = Test.do
   test "a parameter named like a unit constant is an irrefutable pattern" $
     signaturesAndBodiesOutcome "const UNIT: () = (); fn f(UNIT: ()) {} fn g() { f(()); }" `shouldBe` accepted
 
+  test "a parameter named like a constant whose type has only one value is an irrefutable pattern" $
+    ( signaturesAndBodiesOutcome "const UNITS: ((), ()) = ((), ()); fn f(UNITS: ((), ())) {} fn g() { f(((), ())); }"
+    , signaturesAndBodiesOutcome "const NONE: [i32; 0] = []; fn f(NONE: [i32; 0]) {} fn g() { f([]); }"
+    ) `shouldBe` (accepted, accepted)
+
   test "a constant-name parameter keeps the constant's own type" $
     signaturesAndBodiesOutcome "const UNIT: () = (); fn f(UNIT: ()) {} fn g() -> () { UNIT }" `shouldBe` accepted
 

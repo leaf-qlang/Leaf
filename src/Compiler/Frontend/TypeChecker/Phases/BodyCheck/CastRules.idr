@@ -93,13 +93,14 @@ giveUnsuffixedFloatLiteralItsCastTargetType castOperand sourceType targetLeafTyp
     _ => pure ()
 
 ||| `e as T` has the type `T` when castIsPermitted allows the conversion, and is
-||| InvalidCast otherwise; no cast is implicit. A source typed by an open literal variable
-||| is rejected when no type of its domain may be cast to `T`. A cast to an integer is
-||| accepted for every type of the {integer} domain. Every other accepted cast from an open
-||| literal variable is a deferred type rule check, since the variable may still become a
-||| type that does not cast to `T`: an {integer} source may become `bit`, and a {float}
-||| source an angle. As in Rust, a source of type `!` never produces a value, so it casts
-||| to every primitive type, as in `(return 1) as i32`.
+||| InvalidCast otherwise; no cast is implicit. An owned qubit casts only to a qubit of
+||| its own quantum usage. A source typed by an open literal variable is rejected when no
+||| type of its domain may be cast to `T`. A cast to an integer is accepted for every type
+||| of the {integer} domain. Every other accepted cast from an open literal variable is a
+||| deferred type rule check, since the variable may still become a type that does not
+||| cast to `T`: an {integer} source may become `bit`, and a {float} source an angle. As
+||| in Rust, a source of type `!` never produces a value, so it casts to every primitive
+||| type, as in `(return 1) as i32`, and to an owned qubit.
 export
 typeCast : (castSpan : SourceSpan) -> (sourceType : TcType) -> (targetType : LeafType) -> StateT TypeCheckerState (Either CheckFailure) TcType
 typeCast castSpan sourceType targetLeafType = do

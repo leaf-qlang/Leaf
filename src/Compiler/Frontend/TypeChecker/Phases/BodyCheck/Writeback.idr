@@ -28,13 +28,13 @@ import Compiler.Frontend.TypeChecker.TypeError
 -- Pass B: writeback
 --------------------------------------------------------------------------------
 
-||| Writeback for the body or const initializer just checked, in this order: default
-||| every open variable that has a default, and report a general variable still open
-||| as CannotInferType at its report span; check the recorded `linear` qualifiers, apply
-||| each deferred type rule check's rule to its operands' final types, and range-check the
-||| integer literals typed by a variable, now that their types are final; commit
-||| expression, pattern and binder types, and classify the storage of each binder; then
-||| reset the inference state.
+||| Writeback for the body, const initializer or isolated constant expression just
+||| checked, in this order: default every open variable that has a default, and report a
+||| general variable still open as CannotInferType at its report span; check the recorded
+||| `linear` qualifiers, apply each deferred type rule check's rule to its operands' final
+||| types, and range-check the integer literals typed by a variable, now that their types
+||| are final; commit expression, pattern and binder types, and classify the storage of each
+||| binder; then reset the inference state.
 export
 writeBackInferenceResults : StateT TypeCheckerState (Either CheckFailure) ()
 writeBackInferenceResults = do
@@ -47,7 +47,7 @@ writeBackInferenceResults = do
       case lookup variableId inferenceState.anyTypeDomainVariableSpans of
         Just reportSpan => liftTypeError (CannotInferType reportSpan)
         Nothing => unreachable __FILE__ {function = "writeBackInferenceResults"} {reason = "general variable " ++ show variableId ++ " has no report span"}
-  -- These lists were built by prepending, so reversing them reports the first error in source order.
+  -- Each list was built by prepending, so reversing it runs its checks in the order they were recorded.
   traverse_ checkRecordedLinearQualifier (reverse inferenceState.linearQualifiers)
   traverse_ checkDeferredTypeRuleCheck (reverse inferenceState.deferredTypeRuleChecks)
   traverse_ rangeCheckRecordedIntegerLiteral (reverse inferenceState.integerLiterals)
@@ -66,7 +66,8 @@ writeBackInferenceResults = do
     convertEntryToLeafType : (key, TcType) -> StateT TypeCheckerState (Either CheckFailure) (key, LeafType)
     convertEntryToLeafType (entryKey, entryType) = (entryKey,) <$> liftInferenceOperationIntoTypeChecker (tcTypeToLeafType entryType)
 
-    -- In stage 1 every qbit is linear, so the qualifier only requires an owned qbit in the type.
+    -- `affine` is not supported yet, so every owned qbit is linear, and the qualifier only
+    -- requires an owned qbit in the type.
     checkRecordedLinearQualifier : (SourceSpan, NodeId) -> StateT TypeCheckerState (Either CheckFailure) ()
     checkRecordedLinearQualifier (qualifierSpan, patternNodeId) = do
       checkerState <- get
@@ -84,7 +85,7 @@ writeBackInferenceResults = do
       case unaryOperator of
         UnaryNegate => ignore (typeNegation operationSpan operandType)
         UnaryLogicalNot => ignore (typeLogicalNot operationSpan operandType)
-        UnaryBorrow MutableBorrow => checkMutablyBorrowedTypeHoldsNoOwnedQbit operationSpan operandType
+        UnaryBorrow MutableBorrow => checkMutablyBorrowedTypeHoldsNoQbit operationSpan operandType
         UnaryBorrow SharedBorrow => unreachable __FILE__ {function = "writeBackInferenceResults"} {reason = "a shared borrow is never a deferred type rule check"}
         UnaryDereference => ignore (typeDereference operationSpan operandType)
     checkDeferredTypeRuleCheck (DeferredBinaryOperatorCheck operationSpan writtenOperator binaryOperator leftType rightType) =
@@ -95,7 +96,8 @@ writeBackInferenceResults = do
           else unreachable __FILE__ {function = "writeBackInferenceResults"} {reason = "only arithmetic operators and shifts record a deferred binary operator check"}
     checkDeferredTypeRuleCheck (DeferredCastCheck castSpan sourceType targetLeafType) =
       ignore (typeCast castSpan sourceType targetLeafType)
-    -- The literal's variable has the {float} domain, so its final type is f32, f64 or an angle.
+    -- The literal has the type of its suffix, the type expected of it or the type of its
+    -- {float} variable, so its final type is f32, f64 or an angle.
     checkDeferredTypeRuleCheck (DeferredFloatLiteralRangeCheck literalSpan rawLiteralText literalType) = do
       resolvedLiteralType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables literalType)
       case resolvedLiteralType of

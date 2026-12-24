@@ -29,8 +29,7 @@ import Compiler.Frontend.Syntax.Type
 --   PrettyLax     parentheses only where the output would otherwise re-parse
 --                 differently (minimal parenthesization).
 --   PrettyStrict  additionally every OPTIONAL parenthesis, around each unary,
---                 binary, cast and range expression, except one ending in a
---                 `return` or `break` without a value (see `needsParens`).
+--                 binary, cast and range expression.
 --
 -- Both styles print the MANDATORY parentheses the output needs to re-parse to
 -- the same tree:
@@ -39,13 +38,14 @@ import Compiler.Frontend.Syntax.Type
 --     position, where the parser would end the statement after it
 --     (see "Statement position");
 --   * the head of if/while/for/match/qmatch/smatch when the `{` that follows
---     would be read as part of it, as by an open range (see "Head position");
+--     would be read as part of it, as by a `return` or `break` without a value
+--     (see "Head position");
 --   * a qif condition with those hazards, or ending in a qif without qelse,
 --     which would take the then-branch (see "Quantum if branches");
 --   * an integer base or nested tuple index before `.<digits>`;
---   * an expression ending in an open range `a..` before a keyword (`then`,
---     `selse`, `=>`): a range ends without an upper bound only before a
---     delimiter (see `showBeforeKeywordDoc`).
+--   * an expression ending in an open range `a..`, or in a `return` or `break`
+--     without a value, before a keyword (`then`, `selse`, `=>`): it ends there
+--     only before a delimiter (see `showBeforeKeywordDoc`).
 -- A qif branch that parentheses cannot protect is printed as a block instead
 -- (see "Quantum if branches").
 --
@@ -468,23 +468,12 @@ trailingExpressionChild expressionNode =
     ExprQIf (MkQuantumIfNode _ _ (Just (QuantumBranchExpression elseExpr))) => Just (precLowest, elseExpr)
     _                                    => Nothing
 
--- A `return` or `break` without a value can only be followed by `;`, `,` or
--- `}` (`isOptionalValueTerminator`): before any other token the parser reads
--- a value, so `(a || return)` does not parse.
+-- A `return` or `break` without a value reads the next token as the start of its
+-- value unless it is a delimiter (`isOptionalValueTerminator`).
 isValuelessExit : ExpressionNode phase -> Bool
 isValuelessExit (ExprReturn Nothing) = True
 isValuelessExit (ExprBreak Nothing)  = True
 isValuelessExit _                    = False
-
--- Whether the chain of trailing children ends in a valueless exit at any
--- depth. It decides on parentheses itself, so unlike
--- `renderedExpressionEndsWith` it cannot ask which are printed.
-endsInValuelessExit : ExpressionNode phase -> Bool
-endsInValuelessExit expressionNode =
-  isValuelessExit expressionNode ||
-  case trailingExpressionChild expressionNode of
-    Nothing         => False
-    Just (_, child) => endsInValuelessExit (assert_smaller expressionNode child.nodeValue)
 
 -- A qif without qelse takes a following `qelse`.
 isQIfWithoutElse : ExpressionNode phase -> Bool
@@ -516,16 +505,14 @@ absorbsFollowing : ExpressionNode phase -> Bool
 absorbsFollowing expressionNode = exprOwnPrecedence expressionNode == precLowest
 
 -- Whether an expression is parenthesized in a position requiring
--- `requiredPrecedence` where `follows` holds. Strict style's optional
--- parentheses are left out where they cannot parse.
+-- `requiredPrecedence` where `follows` holds.
 needsParens : PrettyStyle -> Nat -> Follows -> ExpressionNode phase -> Bool
 needsParens style requiredPrecedence follows expressionNode =
   let needsPrecedenceParentheses =
         exprOwnPrecedence expressionNode < requiredPrecedence &&
         (isFollowed follows || not (absorbsFollowing expressionNode))
       needsStrictStyleParentheses : Lazy Bool =
-        isPrettyStrict style && isOperatorClassExpr expressionNode &&
-        not (endsInValuelessExit expressionNode)
+        isPrettyStrict style && isOperatorClassExpr expressionNode
   in needsPrecedenceParentheses || needsStrictStyleParentheses
 
 -- Whether the rendering of an expression, printed in a position requiring
@@ -644,9 +631,10 @@ headNeedsParens style = headHazard style precLowest True False
 -- with a token that continues an expression would join the condition:
 -- `qif a -b` is the condition `a - b`, and `qif a (b)` the call `a(b)`.
 -- And `qelse` attaches to the nearest qif without one, so a then-branch
--- ending in such a qif would take the outer `qelse`, and one ending in an open
--- range would read `qelse` as its bound. After `qelse`, a leading
--- `{` is read as a block branch: `qelse { 2 } + 3` adds 3 to the whole qif.
+-- ending in such a qif would take the outer `qelse`, one ending in an open
+-- range would read `qelse` as its bound, and one ending in a `return` or `break`
+-- without a value would read it as that value. After `qelse`, a leading `{` is
+-- read as a block branch: `qelse { 2 } + 3` adds 3 to the whole qif.
 -- Parentheses cannot fix the first case, so an expression branch at risk is
 -- printed as a block, which has the same value: `qif a { -b }`,
 -- `qif a { qif b x } qelse y`, `qif a x qelse { ({ 2 }) + 3 }`.
@@ -659,13 +647,13 @@ continuesExpression firstCharacter = firstCharacter `elem` ['(', '[', '{', '-', 
 
 -- Whether a then-branch, given its rendering's first character, would join
 -- the condition or, when `qelse` follows, take it or read it as the bound of
--- an open range. Before `qelse` the branch is delimited: a keyword cannot
--- continue it.
+-- an open range or the value of a `return` or `break`. Before `qelse` the branch
+-- is delimited: a keyword cannot continue it.
 thenBranchAtRisk : PrettyStyle -> (hasElse : Bool) -> Expr phase -> Maybe Char -> Bool
 thenBranchAtRisk style hasElse branchExpression firstCharacter =
   maybe False continuesExpression firstCharacter ||
   (hasElse && renderedExpressionEndsWith
-    (\expressionNode => isQIfWithoutElse expressionNode || isRangeWithoutEnd expressionNode)
+    (\expressionNode => isQIfWithoutElse expressionNode || isRangeWithoutEnd expressionNode || isValuelessExit expressionNode)
     style precLowest Delimited branchExpression)
 
 --------------------------------------------------------------------------------
@@ -705,10 +693,15 @@ showStatementPositionExprDoc : PhasePretty phase => PrettyStyle -> Expr phase ->
 showStatementPositionExprDoc style expression = showExprDoc style (statementPositionExpr style expression)
 
 -- An expression followed by a keyword (`then`, `selse`, `=>`), which cannot
--- continue it, except as the upper bound of an open range.
+-- continue it, except as the upper bound of an open range or as the value of a
+-- `return` or `break` without one.
 showBeforeKeywordDoc : PhasePretty phase => PrettyStyle -> Expr phase -> SourceText
 showBeforeKeywordDoc style expression =
-  showGuardedExprDoc style Delimited (renderedExpressionEndsWith isRangeWithoutEnd style precLowest Delimited expression) expression
+  showGuardedExprDoc style Delimited
+    (renderedExpressionEndsWith
+      (\expressionNode => isRangeWithoutEnd expressionNode || isValuelessExit expressionNode)
+      style precLowest Delimited expression)
+    expression
 
 ------------------------------------------------------------------------------
 -- Types (recursive group)
@@ -754,12 +747,9 @@ mutual
 -- Expression parts
 ------------------------------------------------------------------------------
 
--- Comma-separated expressions, with a trailing comma when the last one ends in
--- a `return` or `break` without a value: only `;`, `,` or `}` may follow it.
+-- Comma-separated expressions.
 showExprListDoc : PhasePretty phase => PrettyStyle -> List (Expr phase) -> SourceText
-showExprListDoc style expressions =
-  commaList (mapDocs (showExprDoc style) expressions) <+>
-    (if maybe False (endsInValuelessExit . nodeValue) (last' expressions) then "," else "")
+showExprListDoc style expressions = commaList (mapDocs (showExprDoc style) expressions)
 
 showFieldInitializerDoc : PhasePretty phase => PrettyStyle -> AstNode phase (FieldInitializerNode phase) -> SourceText
 showFieldInitializerDoc style (MkAstNode _ _ fieldInitializer) =

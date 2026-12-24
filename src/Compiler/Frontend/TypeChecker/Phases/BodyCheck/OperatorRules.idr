@@ -44,9 +44,8 @@ primitiveReadThroughReference resolvedReferencedType =
 ||| Following Rust's operator implementations for references to primitives, an arithmetic,
 ||| bitwise, shift or unary operator reads through a shared reference to a primitive:
 ||| `r + 1` with `r: &i32` adds two `i32`s. The operator's rule, its deferred check and its
-||| diagnostics then see the primitive, never the reference, since writeback expects the
-||| final type of a recorded operand to be a primitive. A mutable reference is not read
-||| through, as in Rust.
+||| diagnostics then see the primitive, never the reference. A mutable reference is not
+||| read through, as in Rust.
 operandTypeReadThroughSharedReference : (operandType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
 operandTypeReadThroughSharedReference operandType = do
   resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables operandType)
@@ -79,7 +78,8 @@ typeNegation negationSpan operandType = do
 ||| `!e` has the type of `e`: it negates a bool, flips a bit (`!0` is `1`, a bit) and
 ||| complements an integer. `param` is an opaque symbolic angle with no operators. Every
 ||| type an {integer} variable can take accepts `!`, and no type a {float} variable can take does.
-||| `!r` reads through a shared reference to a primitive.
+||| `!r` reads through a shared reference to a primitive. As in Rust, an operand of type `!`,
+||| as in `!return 1`, is accepted: it never produces a value, so the result is `!` too.
 export
 typeLogicalNot : (logicalNotSpan : SourceSpan) -> (operandType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
 typeLogicalNot logicalNotSpan operandType = do
@@ -91,6 +91,7 @@ typeLogicalNot logicalNotSpan operandType = do
       if operandPrimitive == TypPrimBool || operandPrimitive == TypPrimBit || isJust (integerBitWidth operandPrimitive)
         then pure resolvedOperandType
         else reportInvalidUnaryOperand UnaryLogicalNot logicalNotSpan resolvedOperandType
+    TcNeverType => pure TcNeverType
     TcVariable IntegerLiteralDomain _ => pure resolvedOperandType
     TcVariable FloatLiteralDomain _ => reportInvalidUnaryOperand UnaryLogicalNot logicalNotSpan resolvedOperandType
     _ => reportInvalidUnaryOperand UnaryLogicalNot logicalNotSpan resolvedOperandType
@@ -189,7 +190,10 @@ typeLogicalOperation logicalOperator operationSpan leftType rightType = do
 ||| Following Rust's comparison implementations for references, a comparison reads through
 ||| two references of one type, shared or mutable, to a primitive: `a == b` with `a, b:
 ||| &i32` compares two `i32`s, and the rule and its diagnostics see the primitives. A
-||| reference and a value, or references of different borrow kinds, are not read through.
+||| reference and a value, references of different borrow kinds, and references to
+||| references are not read through. Rust does compare the last two kinds: a `&T` with a
+||| `&mut T`, in either order by `==` and `!=`, but by `<`, `<=`, `>` and `>=` only with the
+||| `&T` on the left, and two references to references.
 comparisonOperandTypesReadThroughReferences : (leftType : TcType) -> (rightType : TcType) -> StateT TypeCheckerState (Either CheckFailure) (TcType, TcType)
 comparisonOperandTypesReadThroughReferences leftType rightType = do
   resolvedLeftType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables leftType)
@@ -206,9 +210,9 @@ comparisonOperandTypesReadThroughReferences leftType rightType = do
 
 ||| `==`, `!=`, `<`, `<=`, `>` and `>=` need operands of one type and are `bool`. Integers,
 ||| floats, angles, `bool` and `bit` compare with all six; `param`, owned qubits, unit,
-||| tuples, arrays and every other type do not compare in stage 1. Every type an {integer}
-||| or a {float} variable can take compares, so nothing is deferred. Two references of one
-||| type read through to their primitives.
+||| tuples, arrays and every other type do not compare. Every type an {integer} or a
+||| {float} variable can take compares, so nothing is deferred. Two references of one type
+||| read through to their primitives.
 export
 typeComparisonOperation : BinaryOperator -> (operationSpan : SourceSpan) -> (leftType : TcType) -> (rightType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
 typeComparisonOperation comparisonOperator operationSpan leftType rightType = do

@@ -75,11 +75,12 @@ everyNumericClass =
 public export
 data PreludeSignature
   = GateSignature Nat Nat FunctionEffect             -- angle arguments, qbit arguments, then the lowest effect a function may have and still call the gate
-  | MathSignature Nat (List NumericClass) LeafType   -- arguments, all of one class; abs: signed integers/floats; min/max: all numeric; the rest: f32 and f64
+  | MathSignature Nat (List NumericClass) LeafType   -- arguments, all of one class, then the classes they may have (abs: signed integers/floats; min/max: all numeric;
+                                                     -- the rest: f32 and f64), then the type of each argument and of the result when the function is used as a value
   | TurnsSignature (List NumericClass)               -- turns(1, 7): integers n and d; angle32 or angle64 from context, angle32 by default
   | ParamSignature                                   -- Param("theta") : param, a direct call with one string literal
 
-||| The signature of a prelude function, or Nothing for `phase`, which is excluded.
+||| The signature of a prelude function, or Nothing for `phase`, which is not supported.
 export
 preludeSignature : PreludeFunction -> Maybe PreludeSignature
 preludeSignature preludeFunction =
@@ -166,12 +167,13 @@ preludeSignature preludeFunction =
 -- Compile-time operations of prelude functions and builtins
 --------------------------------------------------------------------------------
 -- A prelude function or builtin that may be called in a constant expression has a
--- ConstOperation for each of its const overloads. ConstEligibility accepts exactly the
--- calls that have one, and the ConstEval interpreter dispatches on it, so neither
--- decides const-callability from a function's spelling or from the shape of its
--- signature. As in Rust, abs, min, max, floor, ceil and round are const, and sin, cos,
--- sqrt, ln and the other transcendental functions are not. Of Leaf's own helpers,
--- turns and len are const intrinsics; rev, Param and the gates are not (decided).
+-- ConstOperation for each of its const overloads. Of the calls to them, ConstEligibility
+-- accepts exactly those that have one, and the ConstEval interpreter dispatches on it, so
+-- neither decides const-callability from a function's spelling or from the shape of its
+-- signature. As in Rust, abs, floor, ceil, round and the min and max of floats are const,
+-- and sqrt, exp, the logarithms and the trigonometric functions are not. The min and max of
+-- integers are const too, which stable Rust does not allow. Of Leaf's own helpers, turns
+-- and len are const intrinsics; rev, Param and the gates are not.
 --------------------------------------------------------------------------------
 
 public export
@@ -182,7 +184,7 @@ data ConstOperation
   | ConstOperationFloor    -- floor(x): the largest integral float not above x
   | ConstOperationCeil     -- ceil(x): the smallest integral float not below x
   | ConstOperationRound    -- round(x): the nearest integral float, halfway cases away from zero
-  | ConstOperationTurns    -- turns(n, d): the angle 2n/d of pi, kept exact
+  | ConstOperationTurns    -- turns(n, d): the angle 2n/d times pi, kept exact
   | ConstOperationLen      -- len(a): the element count of an array or a slice
 
 %runElab derive "ConstOperation" [Show, Eq]
@@ -259,5 +261,5 @@ preludeValueType preludeFunction =
       ResolvedType (LeafFunctionType EffectClassical [] [LeafPrimitiveType TypPrimI64, LeafPrimitiveType TypPrimI64] (LeafPrimitiveType TypPrimAngle32))
     -- Param is valid only as a direct callee.
     Just ParamSignature => NoValueType
-    -- phase is excluded.
+    -- phase is not supported.
     Nothing => NoValueType

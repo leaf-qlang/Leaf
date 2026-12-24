@@ -6,10 +6,11 @@ import Compiler.Frontend.Syntax.Operator
 
 %default total
 
-||| Check the known slice endpoints in order, then check for a backwards
-||| range. Return the exclusive end when known, keeping the written end for
-||| diagnostics. Pass B supplies only literal endpoints. During evaluation
-||| every written endpoint is known, so only an omitted end needs a default.
+||| Checks the known slice endpoints in order, then checks for a backwards
+||| range. Returns the exclusive end, or Nothing when the end is omitted or
+||| unknown; a diagnostic shows the end as written. Pass B knows only the
+||| endpoints written as literals. Constant evaluation knows every written
+||| endpoint, so there Nothing means that the slice runs to the last element.
 export
 checkSliceRangeBounds : (indexingSpan : SourceSpan) -> (rangeSpan : SourceSpan) -> (indexedLength : Nat) ->
                         (knownStart : Maybe Nat) -> RangeOperator -> (knownEnd : Maybe Nat) -> Either TypeError (Maybe Nat)

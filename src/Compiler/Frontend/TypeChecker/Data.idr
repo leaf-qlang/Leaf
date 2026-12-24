@@ -18,7 +18,7 @@ public export
 data InferredType
   = TypeNotYetResolved
   | ResolvedType LeafType
-  | NoValueType                                              -- the symbol names a namespace or a type, so it has no value type
+  | NoValueType                                              -- not usable as a value: a module, or the prelude's `phase` or `Param`
 
 public export
 TypedSymbolInfo : Type
@@ -41,7 +41,7 @@ data ConstValue
   | ConstBool Bool
   | ConstUnit
   | ConstTuple (List1 ConstValue)
-  | ConstArray (ArrayValue ConstValue)    -- held compactly, so `[(); usize::MAX]` takes no more memory than `[(); 1]`
+  | ConstArray (ArrayValue ConstValue)    -- held compactly, so `[(); 1000000000]` takes no more memory than `[(); 1]`
   | ConstAngle Integer Integer            -- an angle32 or angle64 constant: numerator and denominator of a multiple of pi, kept
                                           -- exact as in DSL.Angle, in lowest terms with 0 < denominator <= 2^62 and
                                           -- -2 * denominator <= numerator < 2 * denominator; turns(1, 7) is ConstAngle 2 7
@@ -55,11 +55,13 @@ data Coercion
   | ReferenceToInnerReference              -- & &T passed as &T: the inner reference is read and passed
   | BitToBool                              -- a bit condition: `if b` means `if b == 1`
   | Reborrow                               -- an exclusive reference, a &mut T or a qbit reference, used without being moved:
-                                           -- `inc(m)` passes `&mut *m`, so m can be used again; always the node's first coercion
+                                           -- `inc(m)` passes `&mut *m`, so m can be used again; always the node's first coercion.
+                                           -- Also recorded while the referent's type is still open, so the reference may turn out
+                                           -- to be a shared one to classical data, which is copied
 
 public export
 data BuiltinForm                           -- which documented overload of a builtin was chosen
-  = SingleQbit                             -- measr(q), qalloc(), barrier()
+  = SingleQbit                             -- measr(q), qalloc(), barrier(&q), and barrier(), for every qubit
   | SelectedQbits Nat                      -- measr(q1, q2, q3), barrier(&q1, &q2, &q3)
   | QbitArray Nat                          -- measr(qs), qalloc(3)
   | NoOverload                             -- len(a), rev(0..n)
@@ -68,7 +70,8 @@ public export
 data Callee
   = FunctionCall SymbolId                  -- declared, prelude or associated function named at the call
   | MethodCall SymbolId                    -- resolved method
-  | ValueCall                              -- a function-typed value: parameter, adjoint(f), ctrl(..).apply(f)
+  | ValueCall                              -- a function-typed value, or a reference to one: a parameter or another
+                                           -- local, adjoint(f), ctrl(..).apply(f)
   | BuiltinCall Builtin BuiltinForm
 
 public export
@@ -105,9 +108,10 @@ record TypeTables where
 --------------------------------------------------------------------------------
 -- Ownership
 --------------------------------------------------------------------------------
--- Filled by the OwnershipCheck pass from the typed AST. An access event records
--- what an operation does to a place; whether that is legal, and whether it is
--- the place's last use, is decided by the ownership analysis over control flow.
+-- To be filled by the OwnershipCheck pass from the typed AST; that pass is a stub
+-- for now and leaves every table empty. An access event records what an operation
+-- does to a place; whether that is legal, and whether it is the place's last use,
+-- is decided by the ownership analysis over control flow.
 --------------------------------------------------------------------------------
 
 public export
@@ -160,8 +164,8 @@ record Footprint where
 
 public export
 data CleanupAction
-  = ResetScratch SymbolId                 -- `scratch` local: reset at scope exit
-  | UncomputeLocal SymbolId               -- `:=` local: uncompute at scope exit
+  = ResetScratch SymbolId                 -- `scratch` local: uncompute, then release, at scope exit
+  | UncomputeLocal SymbolId               -- `:=` local: uncompute when the enclosing function returns
 
 public export
 record OwnershipTables where
@@ -173,7 +177,7 @@ record OwnershipTables where
   accesses       : SortedMap NodeId (List AccessEvent)
   footprints     : SortedMap NodeId Footprint             -- loop / while / for / adjoint { } / ctrl(..) { } nodes
   cleanups       : SortedMap NodeId (List CleanupAction)  -- scope exits: block ends, return, break, continue
-  borrowedPlaces : SortedMap SymbolId Place               -- reference locals: `let qv = &qs[1..]` gives qv ↦ qs[1..]
+  borrowedPlaces : SortedMap SymbolId Place               -- reference locals: `let qv = &qs[1..]` gives qv -> qs[1..]
 
 public export
 record TypedModule where

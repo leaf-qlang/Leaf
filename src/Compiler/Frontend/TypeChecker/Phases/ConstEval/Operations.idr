@@ -175,7 +175,7 @@ applyBinaryOperator operationSpan binaryOperator leftValue rightValue =
     _ => unreachable __FILE__ {function = "applyBinaryOperator"} {reason = "pass B applies binary operators other than shifts only to two primitives of one type, and an operand is read through its reference before the operator applies"}
 
 ||| An integer cast to a type other than its own: to an integer type, truncated
-||| or extended by `truncateToIntegerType`; to `f64`, through the backend's conversion,
+||| or extended by `truncateToIntegerType`; to `f64`, through Idris's own conversion,
 ||| which rounds to the nearest `f64`, ties to even; and to `f32` or an angle type,
 ||| where the integer is a number of radians, rounded once from the integer
 ||| itself, since rounding through `f64` first is wrong in rare cases.
@@ -211,9 +211,9 @@ castFloatValue castSpan targetType floatValue =
 
 ||| `e as T` under the cast rules of pass B: a value cast to its own type is
 ||| unchanged. A `bool` casts to 0 or 1, and a `bit`, which is already 0 or 1,
-||| keeps its value; pass B casts both only to integer types. Integers and
-||| floats cast to integers, floats and angles as `castIntegerValue` and
-||| `castFloatValue` say.
+||| keeps its value; besides its own type, pass B casts either only to an integer
+||| type. Integers and floats cast to integers, floats and angles as
+||| `castIntegerValue` and `castFloatValue` say.
 export
 applyCast : (castSpan : SourceSpan) -> (targetType : LeafType) -> MachineValue -> Either TypeError MachineValue
 applyCast castSpan targetType sourceValue =

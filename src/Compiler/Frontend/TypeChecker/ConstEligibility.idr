@@ -26,18 +26,19 @@ import Compiler.Frontend.TypeChecker.TypeError
 -- without evaluating it, as in Rust's const rules. The walk visits every
 -- branch, so a non-const call cannot hide behind `if false` or behind
 -- short-circuiting, and reports NotAConstantExpression at the first offending
--- call, loop or quantum operation in source order.
+-- call, `for` loop or quantum operation in source order.
 --
 -- Eligible: classical literals and names, primitive operators and casts,
 -- blocks, `let` and `let mut`, assignment and compound assignment, `if`,
 -- `loop`, `while`, `break`, `continue` and `return`, tuples, arrays and
--- repetition, ranges, indexing and slicing, borrows and dereferences. A call
--- is eligible only when it resolves directly to a `const fn`, or to a prelude
--- or builtin overload with const metadata; a call through a function value is
--- never eligible, even when its target is known. Borrows are not restricted
--- here: a mutable reference that would end up in a constant's value is
--- rejected when the interpreter publishes the value. Array lengths inside
--- written types are constant contexts of their own and are not visited.
+-- repetition, ranges, indexing, tuple indexing and slicing, borrows and
+-- dereferences. A call is eligible only when it resolves directly to a
+-- `const fn`, or to a prelude or builtin overload that has a ConstOperation; a
+-- call through a function value is never eligible, even when its target is
+-- known. Borrows are not restricted here: a mutable reference that would end up
+-- in a constant's value is rejected when ConstEval publishes the value. Array
+-- lengths inside written types are constant contexts of their own and are not
+-- visited.
 --------------------------------------------------------------------------------
 
 ||| The compile-time operation of a checked call to a prelude function, selected
@@ -87,7 +88,7 @@ classifyConstCall typeTables topLevelItems callInfo callArguments =
 mutual
   ||| `Right ()` when a checked constant initializer, array length or repeat
   ||| count may be evaluated at compile time, otherwise NotAConstantExpression at
-  ||| its first offending call, loop or quantum operation in source order. It
+  ||| its first offending call, `for` loop or quantum operation in source order. It
   ||| reads the types and call resolutions pass B recorded and, for a called
   ||| top-level function, its declaration in `topLevelItems`.
   export

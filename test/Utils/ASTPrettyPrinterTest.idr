@@ -195,6 +195,22 @@ runASTPrettyPrinterTests = runTests $ Test.do
          , "qif 0 { 1.. } qelse 3", "qif 0 1.."
          , "match 0 { _ if (1..) => 2 }" ]
 
+  -- A `return` or `break` without a value would read the keyword as its value.
+  test "a return without a value before a keyword is parenthesized, or printed as a block in a qif" $
+    let valuelessReturn = surface (ExprReturn Nothing)
+        guardedWildcardArm = surface (MkClassicalMatchArmNode (surface PatternWildcard) (Just valuelessReturn) (integer "2"))
+        matched = surface (ExprMatch (MkClassicalMatchNode (integer "0") [guardedWildcardArm]))
+    in map (showExpr PrettyLax)
+         [ sif valuelessReturn (integer "2") (integer "3"), sif (integer "0") valuelessReturn (integer "3")
+         , sif (integer "0") (integer "2") valuelessReturn
+         , qif (integer "0") valuelessReturn (Just (integer "3")), qif (integer "0") valuelessReturn Nothing
+         , matched ]
+      `shouldBe`
+         [ "sif (return) then 2 selse 3", "sif 0 then (return) selse 3"
+         , "sif 0 then 2 selse return"
+         , "qif 0 { return } qelse 3", "qif 0 return"
+         , "match 0 { _ if (return) => 2 }" ]
+
   test "a quantum then-branch printed as a block prints the same once it is a block" $
     let grouped = surface (ExprParenthesized (integer "1"))
         asBlock = qifWithBranches (integer "0") (QuantumBranchBlock (valueBlock grouped))
@@ -212,33 +228,36 @@ runASTPrettyPrinterTests = runTests $ Test.do
                      "let w = a + (return b) * c; g(a + return b, c); let r = a..return b; " ++
                      "let s = (return 1) as u8; loop { break return 1; } }")
 
-  -- Dropping the comma would leave the exit before `)` or `]`, where the parser
-  -- reads a value.
-  test "a list ending in a valueless exit keeps its trailing comma" $
-    printsAsWritten ("fn f() { g(x, return,); h.m(return,); let a = [1, return,]; " ++
-                     "let t = (1, return,); let u = (return,); loop { g(break,); } }")
+  test "return and break without a value can end a list" $
+    printsAsWritten ("fn f() { g(x, return); h.m(return); let a = [1, return]; " ++
+                     "let t = (1, return); let u = (return,); loop { g(break); } }")
 
-  test "other lists lose their trailing comma" $
-    parseAndPrettyPrintLax "fn f() { g(x, y,); let a = [1, 2,]; }"
-      `shouldBe` Right "fn f() { g(x, y); let a = [1, 2]; }"
+  -- After a `return` or `break` without a value, an operator, a postfix or the
+  -- `{` of a head would be read as the start of its value.
+  test "return and break without a value are parenthesized where something follows them" $
+    printsAsWritten ("fn f() { (return) + a; (return).m(); (return)[0]; let x = (return) as u8; let r = (return)..; " ++
+                     "if (return) { } loop { while (break) { } } }")
+
+  test "lists lose their trailing comma" $
+    parseAndPrettyPrintLax "fn f() { g(x, y,); let a = [1, 2,]; let b = [1, return,]; }"
+      `shouldBe` Right "fn f() { g(x, y); let a = [1, 2]; let b = [1, return]; }"
 
   test "continue needs no parentheses before an operator or postfix" $
     printsAsWritten "fn f() { loop { let y = continue + a; let z = continue.f(); let w = -continue; } }"
 
-  -- The printer's handling of valueless exits (`endsInValuelessExit`, strict
-  -- style's parentheses, trailing commas) and of open ranges in heads depends
-  -- on these exact sets. If this fails, revisit those printer rules.
+  -- The printer's handling of valueless exits and of open ranges, in heads and
+  -- before keywords, depends on these exact sets. If this fails, revisit those
+  -- printer rules.
   test "the parser's terminator rules are the ones the printer is written for" $
-    (misclassified isOptionalValueTerminator [SymSemi, SymComma, SymRBrace],
+    (misclassified isOptionalValueTerminator [SymSemi, SymComma, SymRParen, SymRBracket, SymRBrace],
      misclassified isOpenRangeTerminator [SymSemi, SymComma, SymRParen, SymRBracket, SymRBrace])
       `shouldBe` ([], [])
 
-  -- A `return` or `break` without a value can only precede `;`, `,` or `}`.
-  test "strict style leaves out optional parentheses that would close after a valueless exit" $
+  test "strict style parenthesizes operators that end in a return with or without a value" $
     parseAndPrettyPrintStrict ("fn f() { let y = a || return; let z = -return; " ++
                                "let x = a + b || return; let v = a + return 1; }")
-      `shouldBe` Right ("fn f() { let y = a || return; let z = -return; " ++
-                        "let x = (a + b) || return; let v = (a + return 1); }")
+      `shouldBe` Right ("fn f() { let y = (a || return); let z = (-return); " ++
+                        "let x = ((a + b) || return); let v = (a + return 1); }")
 
   test "repeated prefix operators are spaced apart" $
     printsAsWritten "fn f() { - -x; a - - -b; & &x; !!x; }"

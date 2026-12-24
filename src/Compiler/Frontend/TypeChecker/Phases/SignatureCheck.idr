@@ -53,8 +53,8 @@ checkFunctionDeclaration
       functionBody
     ) = do
       functionEffect <- checkedFunctionEffect functionConstness functionEffect
-      -- First pass: written-type errors (unsized slices, `affine`) in every
-      -- parameter and the result, before any of their types is recorded.
+      -- Every parameter's and the result's written type is checked, as
+      -- checkWrittenTypeIsSizedAndSupported says, before any of them is recorded.
       -- Rendering an `UnsizedValue` evaluates array lengths and may block;
       -- retrying is sound because a blocked check leaves no state behind.
       traverse_
@@ -66,6 +66,8 @@ checkFunctionDeclaration
       traverse_ checkWrittenTypeIsSizedAndSupported returnType
       -- A result holding a reference borrows from a parameter, chosen by elision as in
       -- Rust; with two or more references in the parameter types, none can be chosen.
+      -- With none in them, where Rust rejects the result, it must reach something that
+      -- outlives the call, such as a constant: that is pass C's check.
       -- Only the written shapes matter, so this runs before any array length is evaluated.
       case returnType of
         Just resolvedTy => do
@@ -79,7 +81,7 @@ checkFunctionDeclaration
           when (countReferencesInWrittenType resolvedTy > 0 && referenceCountInParameters >= 2) $
             liftTypeError (AmbiguousReturnedReference resolvedTy.astInfo.span)
         Nothing => pure ()
-      -- Second pass: evaluate array lengths and record the types.
+      -- Then the array lengths are evaluated and the types recorded.
       paramLeafTypes <- traverse
         (\parameter =>
           case parameter.nodeValue of

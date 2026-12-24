@@ -86,8 +86,9 @@ reportNotIterable iterableSpan iterableType = do
     Nothing => liftTypeError (CannotInferType iterableSpan)
 
 ||| As in Rust, only a range of integers can be iterated: a range of floats, angles, `bool`
-||| or `bit` is NotIterable. An {integer} element may still become `bit`, so it is recorded
-||| and checked at writeback, once its type is final.
+||| or `bit` is NotIterable, and so is one whose endpoints all have type `!`. An {integer}
+||| element may still become `bit`, so it is recorded and checked at writeback, once its type
+||| is final.
 export
 checkForRangeElementType : (iterableSpan : SourceSpan) -> (rangeType : TcType) -> (elementType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkForRangeElementType iterableSpan rangeType elementType = do
@@ -95,7 +96,6 @@ checkForRangeElementType iterableSpan rangeType elementType = do
   case resolvedElementType of
     TcPrimitiveType elementPrimitive =>
       unless (isJust (integerBitWidth elementPrimitive)) $ reportNotIterable iterableSpan rangeType
-    TcNeverType => pure ()
     TcVariable AnyTypeDomain variableId => reportCouldNotInferOperandType variableId
     TcVariable IntegerLiteralDomain _ =>
       recordDeferredTypeRuleCheck (DeferredForRangeCheck iterableSpan rangeType elementType)
@@ -108,7 +108,8 @@ checkForRangeElementType iterableSpan rangeType elementType = do
 ||| of the same kind to its elements: `&T`, or `&mut T` through a mutable reference, which is
 ||| always classical; qbit elements give Leaf's exclusive `&qbit`. A range without a start is
 ||| MissingRangeEndpoint "for", and any other type is NotIterable at the iterable expression.
-||| A value of type `!` never exists, so the binder gets `!`.
+||| As in Rust, `!` is one of those: `for i in return 1 { }` is rejected and
+||| `for i in { return 1; 0..3 } { }` is not.
 export
 forLoopElementType : (iterableSpan : SourceSpan) -> (iterableType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
 forLoopElementType iterableSpan iterableType = do
@@ -126,7 +127,6 @@ forLoopElementType iterableSpan iterableType = do
     TcRangeType (ToRange _) _ => liftTypeError (MissingRangeEndpoint "for" iterableSpan)
     TcRangeType FullRange _ => liftTypeError (MissingRangeEndpoint "for" iterableSpan)
     TcArrayType elementType _ => pure elementType
-    TcNeverType => pure TcNeverType
     TcReferenceType borrowKind referencedType =>
       case referencedType of
         TcArrayType elementType _ => pure (TcReferenceType borrowKind (removeQuantumUsageFromResolvedType elementType))
@@ -141,10 +141,12 @@ forLoopElementType iterableSpan iterableType = do
 --------------------------------------------------------------------------------
 
 ||| Whether a return value is the `()` of the `return ();` that desugaring appends to a
-||| function body without a final expression. Written code never carries these provenances.
+||| function body that ends neither in an expression nor in a written `return`. Written code
+||| never carries these provenances, and neither does the `()` that desugaring gives a
+||| written `return;`.
 export
 isUnitValueOfDesugaredReturn : ResolvedExpr -> Bool
 isUnitValueOfDesugaredReturn returnValue =
   case returnValue of
-    MkAstNode _ (MkProvenanceMetadata DesugaredExpression) (ExprLiteral (MkAstNode _ (MkProvenanceMetadata DesugaredUnitValue) LiteralUnit)) => True
+    MkAstNode _ (MkProvenanceMetadata DesugaredReturnStatement) (ExprLiteral (MkAstNode _ (MkProvenanceMetadata DesugaredUnitValue) LiteralUnit)) => True
     _ => False

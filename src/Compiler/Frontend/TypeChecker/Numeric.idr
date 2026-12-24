@@ -222,7 +222,7 @@ roundDecimalToFloat32 significand decimalExponent =
 ||| As in Rust, a float literal that rounds to an infinity of its type, such as 1e39
 ||| for f32 or 1e400 for f64, is FloatLiteralOutOfRange, while one that rounds to zero
 ||| is valid. An angle literal has no such bound here: it is reduced modulo two full
-||| turns, and constant evaluation rejects one too large for any f64.
+||| turns, and constant evaluation rejects one of 10^309 or more.
 export
 checkFloatLiteralRange : (literalType : TypPrimName) -> (rawLiteralText : String) -> SourceSpan -> Either TypeError ()
 checkFloatLiteralRange literalType rawLiteralText sourceSpan =
@@ -331,8 +331,8 @@ export
 floatAbsoluteValue : Double -> Double
 floatAbsoluteValue value = if value <= 0.0 then 0.0 - value else value
 
-||| The smaller float. As in Rust, a NaN operand gives the other operand, and two
-||| equal operands, such as 0.0 and -0.0, give the left one.
+||| The smaller float. As in Rust, a NaN operand gives the other operand. Two equal
+||| operands, such as 0.0 and -0.0, give the left one, where Rust may give either.
 export
 floatMinimum : (leftValue : Double) -> (rightValue : Double) -> Double
 floatMinimum leftValue rightValue =
@@ -383,8 +383,9 @@ angleStepDenominator angleType =
 -- This is enough to round any f64 or integer. An f64 is less than 2^1085 steps
 -- of pi / 2^62, so the error in pi moves its step count by less than 2^-190,
 -- while the step count of an f64 is never within 2^-63 of the middle between two
--- steps, nor that of an integer below 2^128 within 2^-130. Only a decimal
--- literal with hundreds of digits can come closer to the middle.
+-- steps, nor that of an integer below 2^128 within 2^-130. A decimal literal can
+-- come closer to the middle, but only one of 58 digits or more can come so close
+-- that it takes more bits.
 piTimesTwoToThe1280 : Integer
 piTimesTwoToThe1280 =
   foldl (\higherBits, nextBits => higherBits * 0x10000000000000000 + nextBits) 3

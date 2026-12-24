@@ -50,10 +50,13 @@ isOpenRangeTerminator (TokSym SymRBrace)   = True
 isOpenRangeTerminator _                    = False
 
 ||| Tokens before which `return` and `break` take no value. Before any other
-||| token they read one, so `(return)` does not parse.
+||| token they read one, so `return as i32` does not parse, but `(return) as i32`
+||| does.
 public export
 isOptionalValueTerminator : Token -> Bool
-isOptionalValueTerminator (TokSym SymSemi)   = True
-isOptionalValueTerminator (TokSym SymComma)  = True
-isOptionalValueTerminator (TokSym SymRBrace) = True
-isOptionalValueTerminator _                  = False
+isOptionalValueTerminator (TokSym SymSemi)     = True
+isOptionalValueTerminator (TokSym SymComma)    = True
+isOptionalValueTerminator (TokSym SymRParen)   = True
+isOptionalValueTerminator (TokSym SymRBracket) = True
+isOptionalValueTerminator (TokSym SymRBrace)   = True
+isOptionalValueTerminator _                    = False

@@ -27,12 +27,12 @@ import Compiler.Frontend.TypeChecker.TypeError
 ||| `&mut e` is InvalidQbitReference at the borrow when `e`'s type holds a qubit, directly
 ||| or behind other references: `&mut q` with `q: qbit` or `q: &qbit`, and `&mut a` with
 ||| `a: [&qbit; 2]`. Qbit references are mutable by default, and a reference to a qbit
-||| reference is a qbit reference, so `&q` is written instead. A type
-||| that still holds an open general variable may yet hold a qubit, so the borrow is
-||| recorded and checked at writeback, once the type is final.
+||| reference is a qbit reference, so `&q` is written instead. A type that still holds an
+||| open general variable may yet hold a qubit, so the borrow is recorded and checked at
+||| writeback, once the type is final.
 export
-checkMutablyBorrowedTypeHoldsNoOwnedQbit : (borrowSpan : SourceSpan) -> (borrowedType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
-checkMutablyBorrowedTypeHoldsNoOwnedQbit borrowSpan borrowedType = do
+checkMutablyBorrowedTypeHoldsNoQbit : (borrowSpan : SourceSpan) -> (borrowedType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+checkMutablyBorrowedTypeHoldsNoQbit borrowSpan borrowedType = do
   resolvedBorrowedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables borrowedType)
   if resolvedTypeHoldsQbitEvenBehindReferences resolvedBorrowedType
     then liftTypeError (InvalidQbitReference borrowSpan)
@@ -43,12 +43,12 @@ checkMutablyBorrowedTypeHoldsNoOwnedQbit borrowSpan borrowedType = do
         Nothing => recordDeferredTypeRuleCheck (DeferredUnaryOperatorCheck borrowSpan (UnaryBorrow MutableBorrow) borrowedType)
 
 ||| `&e` is `&T` and `&mut e` is `&mut T` for `e: T`. `e` may be an unsized place, so
-||| `&a[1..3]` is `&[i32]`. Pass C checks that a mutable borrow's place is mutable, and
-||| the place, loans and escape of every borrow.
+||| `&a[1..3]` is `&[i32]`. Whether a mutably borrowed place is mutable, whether a borrow
+||| conflicts with another one, and whether it outlives its place are pass C's checks.
 export
 typeBorrow : (borrowSpan : SourceSpan) -> BorrowKind -> (borrowedType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
 typeBorrow borrowSpan borrowKind borrowedType = do
-  when (borrowKind == MutableBorrow) $ checkMutablyBorrowedTypeHoldsNoOwnedQbit borrowSpan borrowedType
+  when (borrowKind == MutableBorrow) $ checkMutablyBorrowedTypeHoldsNoQbit borrowSpan borrowedType
   resolvedBorrowedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables borrowedType)
   pure (TcReferenceType borrowKind (removeQuantumUsageFromResolvedType resolvedBorrowedType))
 
@@ -161,9 +161,9 @@ isQbitReference resolvedReferenceType =
 ||| `&mut` to a part of the value it matches (see recordLetPatternType). A borrow that goes
 ||| through both kinds is AssignmentThroughQbitReference. Whether a place reached only
 ||| through mutable references, or through none, may be borrowed mutably is pass C's check.
-||| A referent that still holds an open general variable may yet hold an owned qbit, so
-||| while no qbit reference is known, the check is recorded and repeated at writeback, once
-||| every referent is final.
+||| A referent that still holds an open general variable may yet hold a qbit, directly or
+||| behind other references, so while no qbit reference is known, the check is recorded and
+||| repeated at writeback, once every referent is final.
 export
 checkMutableBorrowThroughReferences : (borrowSpan : SourceSpan) -> (referenceTypesBorrowedThrough : List TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkMutableBorrowThroughReferences borrowSpan referenceTypesBorrowedThrough = do

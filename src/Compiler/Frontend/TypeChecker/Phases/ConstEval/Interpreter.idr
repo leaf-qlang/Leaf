@@ -329,8 +329,8 @@ evaluateFunctionCall checkerState declaration arguments = do
         NormalParameter _ _ (MkAstNode _ _ name) _ =>
           case map (.symbolKind) (lookup name.nameNodeSymbolId checkerState.typeTables.symbols) of
             Just SymbolFunctionParameter => bindLocal name.nameNodeSymbolId (Just argument) memory
-            Just SymbolConstant => memory  -- an irrefutable unit pattern
-            _ => unreachable __FILE__ {function = "evaluateFunctionCall"} {reason = "a parameter binds a name or matches a unit constant"}
+            Just SymbolConstant => memory  -- an irrefutable constant pattern
+            _ => unreachable __FILE__ {function = "evaluateFunctionCall"} {reason = "a parameter binds a name or matches a constant whose type has one value"}
         ReceiverParameter _ _ => notImplemented __FILE__ {function = "evaluateFunctionCall"} {feature = "method receivers"}
 
 --------------------------------------------------------------------------------

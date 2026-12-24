@@ -99,7 +99,8 @@ recordCoercionsAndMarkAsReborrowed commonBorrowKind coercionsOfValues values = d
 ||| values' nodes, after those an earlier join recorded there. Only the values themselves
 ||| coerce, not a part of one, so `(&[T; n],)` and `(&[T],)` do not join. Any other types
 ||| join by joinTypesAndReturnNothingIfIncompatible. When every value is joined, the caller
-||| runs checkReborrowsOfCompletedJoin.
+||| runs checkReborrowsOfCompletedJoin, and then recordReborrowsOfCompletedJoin for the
+||| elements of an array and for breaks.
 export
 joinValues : SourceSpan -> (earlierValues : ValuesJoinedSoFar) -> (laterValues : ValuesJoinedSoFar) -> StateT TypeCheckerState (Either CheckFailure) ValuesJoinedSoFar
 joinValues sourceSpan earlierValues laterValues = do

@@ -40,11 +40,18 @@ integerLiteralIndexValue _ = Nothing
 ||| `a[i]` indexes an array or a slice, behind any number of references. The index is
 ||| decided by its type, not its syntax, since a range may be stored in a local first: a
 ||| range index must have `usize` endpoints and yields the unsized slice `[T]`; any other
-||| index is an element index that must be `usize` and yields `T`. A range that `rev`
-||| reversed selects no slice, so it is a TypeMismatch with `usize`. An integer-literal
-||| index or slice endpoint outside a known array length is IndexOutOfBounds at the whole
-||| indexing expression, where rustc reports a failed index. Any other index is checked by
-||| KnownValuesCheck when its value is known, and at run time when it is not.
+||| index is an element index that must be `usize` and yields `T`. As in Rust, endpoints that
+||| all have type `!`, as in `&a[(return 1)..]`, fit a range index too. A range that `rev`
+||| reversed selects no slice, so it is a TypeMismatch with `usize`. So is an index of type
+||| `!`, although `!` fits where a type is expected: as in Rust, `a[return 1]` is rejected
+||| and `a[{ return 1; 0 }]` is not. On an array, whose length is known, an integer-literal
+||| index or slice endpoint past the end is IndexOutOfBounds at the whole indexing
+||| expression, where rustc reports a failed index, and literal endpoints that run backwards
+||| are BackwardsRange at the range. Leaf is stricter than Rust here, which accepts such an
+||| index in code that never runs, and such endpoints anywhere. Constant evaluation checks
+||| every index and range that it runs. In a function's body, KnownValuesCheck checks an
+||| element index of an array when its value is known, and any other index or range is
+||| checked as the program runs.
 export
 typeIndexing : (indexingSpan : SourceSpan) -> (indexedType : TcType) -> (index : ResolvedExpr) -> (indexType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
 typeIndexing indexingSpan indexedType index indexType = do
@@ -56,9 +63,11 @@ typeIndexing indexingSpan indexedType index indexType = do
     _ => reportNotIndexable indexingSpan resolvedIndexedType
   resolvedIndexType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables indexType)
   case resolvedIndexType of
+    TcNeverType => liftTypeError (TypeMismatch (LeafPrimitiveType TypPrimUsize) LeafNeverType index.astInfo.span)
     TcRangeType (ReversedRange _) _ => do
       checkAssignabilityAndRecordCoercions index.astInfo.span index.astInfo.nodeId (TcPrimitiveType TypPrimUsize) resolvedIndexType
       pure elementType
+    TcRangeType _ TcNeverType => pure (TcSliceType elementType)
     TcRangeType rangeShape _ => do
       checkAssignabilityAndRecordCoercions index.astInfo.span index.astInfo.nodeId (TcRangeType rangeShape (TcPrimitiveType TypPrimUsize)) resolvedIndexType
       case (knownArrayLength, index.nodeValue) of

@@ -57,9 +57,10 @@ typeIntegerLiteral isNegated literalInfo rawLiteralText expectedPrimitive =
         Left typeError => liftTypeError typeError
         Right (literalType, _) => pure (TcPrimitiveType literalType)
 
-||| Types a float literal: its suffix type, else the expected float primitive of
-||| checking mode, else a fresh {float} variable. Its range is checked at writeback, even
-||| when its type is already known, so that a type mismatch is reported first, as in Rust.
+||| Types a float literal: its suffix type, else the type that checking mode expects when
+||| that is `f32`, `f64` or an angle, else a fresh {float} variable. Its range is checked at
+||| writeback, even when its type is already known, so that a type mismatch is reported
+||| first, as in Rust.
 export
 typeFloatLiteral : (literalSpan : SourceSpan) -> (rawLiteralText : String) -> (expectedPrimitive : Maybe TypPrimName) -> StateT TypeCheckerState (Either CheckFailure) TcType
 typeFloatLiteral literalSpan rawLiteralText expectedPrimitive = do
@@ -75,8 +76,9 @@ typeFloatLiteral literalSpan rawLiteralText expectedPrimitive = do
   pure literalType
 
 ||| A local of this body has the type its binding recorded; any other symbol has the
-||| type pass A recorded. The prelude `phase` and `Param` have no value type: `phase`
-||| is excluded, and `Param` is valid only as a direct callee.
+||| type in the symbol table, which pass A records for a declared item or a parameter, and
+||| which a prelude function has from the start. The prelude `phase` and `Param` have no
+||| value type: `phase` is not supported, and `Param` is valid only as a direct callee.
 export
 inferNameType : (nameSpan : SourceSpan) -> SymbolId -> StateT TypeCheckerState (Either CheckFailure) TcType
 inferNameType nameSpan symbolId = do

@@ -119,8 +119,8 @@ machineValueOfIntegerLiteral literalType rawLiteralText =
 ||| literal is the nearest `f64`; an `f32` literal is rounded once from its exact
 ||| decimal value, since rounding through `f64` first is wrong in rare cases. An
 ||| angle literal is a number of radians, rounded once from its exact decimal
-||| value too; one too large for any `f64` is NotAConstantExpression, as casting
-||| an infinity to an angle is.
+||| value too; one of 10^309 or more is NotAConstantExpression, as casting an
+||| infinity to an angle is.
 export
 machineValueOfFloatLiteral : (literalSpan : SourceSpan) -> (literalType : LeafType) -> (rawLiteralText : String) -> Either TypeError MachineValue
 machineValueOfFloatLiteral literalSpan literalType rawLiteralText =

@@ -34,8 +34,10 @@ import Compiler.Frontend.Syntax.Operator
 ||| reached through, as referenceTypesToReachPlace gives them, not those in its own type. A
 ||| branch of an `if` has none: its block moves the value out, and a move out of a place
 ||| behind a reference is pass C's check. A value is moved unless `isReborrowed` is set:
-||| joinValues sets it when it coerces the value or gives it the type of the values before
-||| it, and adds the references that the coercion passed to those that reach the value.
+||| joinValues and joinFirstBreakValueToSuggestedType set it when they coerce a reference or
+||| give it the type of the values before it, and add the references that the coercion passed
+||| to those that reach the value. joinBreakValueType does not set it, since it records the
+||| reborrow at once.
 public export
 record JoinedValue where
   constructor MkJoinedValue
@@ -80,35 +82,34 @@ data DeferredTypeRuleCheck
   | DeferredMutableBorrowThroughReferencesCheck SourceSpan (List TcType)        -- borrow span, the reference types the mutably borrowed place is reached through
 
 public export
-record InferenceState where                                          -- per function or const initializer, emptied by writeback
+record InferenceState where                                          -- per function, const initializer or isolated const context, emptied by writeback
   constructor MkInferenceState
   enclosingFunctionReturnType : Maybe LeafType                       -- declared return type of the function whose body is being checked; Nothing for a const
                                                                      -- initializer and in an isolated const context
   nextInferenceVariableId     : Nat                                  -- identifier of the next fresh inference variable
-  currentPathDiverges         : Bool                                 -- whether the path reaching the code that pass B is checking right now has already diverged
-  enclosingBlockStartedOnDivergedPath : Bool                         -- a block between the innermost loop and the code being checked started on a diverged path,
-                                                                     -- so a break there is unreachable, although the block cleared currentPathDiverges
-  innermostLoopHasReachableBreak : Bool                              -- whether the innermost `loop` around the code being checked has had a reachable break so far,
-                                                                     -- which lets it finish; a `while` or `for` leaves it as it is
+  currentPathDiverges         : Bool                                 -- whether the path to the code that pass B is checking right now has diverged since the start
+                                                                     -- of the innermost block or `break` value around it
+  innermostLoopHasBreakThatLetsItFinish : Bool                       -- whether the innermost `loop` around the code being checked has had a break so far that lets
+                                                                     -- it finish: as in Rust, any break whose own value finishes, even one after a `return`;
+                                                                     -- a `while` or `for` leaves it as it is
   inferenceVariables          : SortedMap Nat InferenceVariableState -- inference variables by their Nat identifier: placeholders for something the type checker doesn't know yet.
   expressionTypes             : SortedMap NodeId TcType              -- type of every expression in the body being checked
   patternTypes                : SortedMap NodeId TcType              -- type of each pattern node in the body being checked
-  binderTypes                 : SortedMap SymbolId TcType            -- locals of the function being checked
-  scratchBinders              : List SymbolId                        -- list of the local bindings in the current body that were declared with let scratch
-  uncomputeModeBinders        : List SymbolId                        -- list of the variables in the current function that were declared with :=
+  binderTypes                 : SortedMap SymbolId TcType            -- type of each local bound so far in the body or const initializer being checked
   integerLiterals             : List (SourceSpan, NodeId, Integer)   -- list of the integer literals in the current body whose range can't be checked yet
-  deferredTypeRuleChecks      : List DeferredTypeRuleCheck           -- info for type rules (operators, casts, conditions, repeat expressions, unsized values,
-                                                                     -- writes and mutable borrows through references) whose operand types were not yet
-                                                                     -- resolved to be checked at writeback, and the range check of every float literal
+  deferredTypeRuleChecks      : List DeferredTypeRuleCheck           -- the checks left to writeback: type rules (operators, casts, conditions, repeat
+                                                                     -- expressions, `for` ranges, unsized values, writes and mutable borrows through
+                                                                     -- references) whose types were still open, and the range check of every float literal
   enclosingLoops              : List LoopContext                     -- stack of loops surrounding the code that pass B is checking right now, innermost first
-  linearQualifiers            : List (SourceSpan, NodeId)            -- each remaining `let linear` qualifier's span and its pattern's NodeId, checked at writeback
-  anyTypeDomainVariableSpans  : SortedMap Nat SourceSpan             -- where writeback reports CannotInferType for each AnyTypeDomain type variable still open
+  linearQualifiers            : List (SourceSpan, NodeId)            -- each `let linear` qualifier's span and its pattern's NodeId, checked at writeback
+  anyTypeDomainVariableSpans  : SortedMap Nat SourceSpan             -- where an error about each AnyTypeDomain variable is reported: CannotInferType when it stays
+                                                                     -- open or an operand needs its type, UnsizedValue when it would take a slice type
   variablesWithLetReportSpan  : SortedSet Nat                        -- AnyTypeDomain variables whose report span a let already moved to its pattern
 
  
 public export
 emptyInferenceState : InferenceState
-emptyInferenceState = MkInferenceState Nothing 0 False False False empty empty empty empty [] [] [] [] [] [] empty Data.SortedSet.empty
+emptyInferenceState = MkInferenceState Nothing 0 False False empty empty empty empty [] [] [] [] empty Data.SortedSet.empty
 
 public export
 record TypeCheckerState where
@@ -211,14 +212,9 @@ setCurrentPathDiverges pathDiverges =
   modify $ \currentState => { inferenceState.currentPathDiverges := pathDiverges } currentState
 
 export
-setEnclosingBlockStartedOnDivergedPath : (blockStartedOnDivergedPath : Bool) -> StateT TypeCheckerState (Either CheckFailure) ()
-setEnclosingBlockStartedOnDivergedPath blockStartedOnDivergedPath =
-  modify $ \currentState => { inferenceState.enclosingBlockStartedOnDivergedPath := blockStartedOnDivergedPath } currentState
-
-export
-setInnermostLoopHasReachableBreak : (loopHasReachableBreak : Bool) -> StateT TypeCheckerState (Either CheckFailure) ()
-setInnermostLoopHasReachableBreak loopHasReachableBreak =
-  modify $ \currentState => { inferenceState.innermostLoopHasReachableBreak := loopHasReachableBreak } currentState
+setInnermostLoopHasBreakThatLetsItFinish : (loopHasBreakThatLetsItFinish : Bool) -> StateT TypeCheckerState (Either CheckFailure) ()
+setInnermostLoopHasBreakThatLetsItFinish loopHasBreakThatLetsItFinish =
+  modify $ \currentState => { inferenceState.innermostLoopHasBreakThatLetsItFinish := loopHasBreakThatLetsItFinish } currentState
 
 export
 pushEnclosingLoop : LoopContext -> StateT TypeCheckerState (Either CheckFailure) ()
@@ -235,8 +231,8 @@ recordLinearQualifier : (qualifierSpan : SourceSpan) -> (patternNodeId : NodeId)
 recordLinearQualifier qualifierSpan patternNodeId =
   modify $ \currentState => { inferenceState.linearQualifiers := (qualifierSpan, patternNodeId) :: currentState.inferenceState.linearQualifiers } currentState
 
-||| Appends the coercion to the node's list, in the order they apply,
-||| a later conversion applies to the result of the earlier ones.
+||| Appends the coercion to the node's list, which holds them in the order they apply:
+||| a later coercion applies to the result of the earlier ones.
 export
 recordCoercion : NodeId -> Coercion -> StateT TypeCheckerState (Either CheckFailure) ()
 recordCoercion coercedNodeId coercion =

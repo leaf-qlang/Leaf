@@ -7,18 +7,18 @@ import Data.SortedMap
 import Data.SortedSet
 
 import Compiler.Frontend.Resolver.Data
-import Compiler.Frontend.TypeChecker.Phases.BodyCheck                -- phase B
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck                -- pass B
 import Compiler.Frontend.TypeChecker.Data
-import Compiler.Frontend.TypeChecker.Phases.EffectsCheck             -- phase E
-import Compiler.Frontend.TypeChecker.Phases.OwnershipCheck           -- phase C
-import Compiler.Frontend.TypeChecker.Phases.KnownValuesCheck         -- phase K
-import Compiler.Frontend.TypeChecker.Phases.SignatureCheck           -- phase A
+import Compiler.Frontend.TypeChecker.Phases.EffectsCheck             -- pass E
+import Compiler.Frontend.TypeChecker.Phases.OwnershipCheck           -- pass C
+import Compiler.Frontend.TypeChecker.Phases.KnownValuesCheck         -- pass K
+import Compiler.Frontend.TypeChecker.Phases.SignatureCheck           -- pass A
 import Compiler.Frontend.TypeChecker.PreludeSignatures
 import Compiler.Frontend.TypeChecker.Phases.ConstEval.Values
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.TypeChecker.TypeError
-import Compiler.Frontend.TypeChecker.Phases.TypedAstTranslation      -- phase T
+import Compiler.Frontend.TypeChecker.Phases.TypedAstTranslation      -- pass T
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.Source
@@ -104,11 +104,11 @@ seedTypeCheckerState resolvedModule resolvedCodeItems =
 -- Cycles
 --------------------------------------------------------------------------------
 
--- Every blocked item waits for a symbol another blocked item declares (checked
--- by runBodyAndSignatureChecks before calling this function), so walking
--- the waits from the first blocked item must revisit a symbol; the symbols from
--- that first visit onwards are the cycle. `const A: i32 = B; const B: i32 = A;`
--- gives [B, A].
+-- Every blocked item waits for a symbol that a blocked item declares, possibly
+-- itself (checked by runBodyAndSignatureChecks before calling this function), so
+-- walking the waits from the first blocked item must revisit a symbol; the symbols
+-- from that first visit onwards are the cycle. `const A: i32 = B; const B: i32 = A;`
+-- gives [B, A], and `const A: i32 = A;` gives [A].
 resolutionCycleTypeError : TypeTables -> List (ResolvedItem, SymbolId) -> TypeError
 resolutionCycleTypeError typeTables blockedItems =
   case blockedItems of
@@ -201,8 +201,8 @@ runBodyAndSignatureChecks (S remainingRounds) remainingWork = do
     bodyCheckIsBlocked : List (ResolvedItem, SymbolId) -> ResolvedItem -> Bool
     bodyCheckIsBlocked blockedBodyItems pendingItem = any (isSameItem pendingItem . fst) blockedBodyItems
 
-||| Run passes A and B to completion, preserving checked bodies, evaluated
-||| constants and memoized lengths for any subsequent checks.
+||| Runs passes A and B to completion and returns the final state: the type tables,
+||| with the set of checked bodies, the evaluated constants and the memoized lengths.
 export
 inferAndCheckTypes : ResolvedModule -> Either TypeError TypeCheckerState
 inferAndCheckTypes resolvedModule =
@@ -226,7 +226,8 @@ typeCheckSignaturesAndBodies resolvedModule = map (.typeTables) (inferAndCheckTy
 
 ||| Passes A and B run in rounds until every signature and body is checked;
 ||| then the typed AST is built, and effects, ownership and the operations that known
-||| values make fail are checked once each.
+||| values make fail are checked once each. The effect and ownership checks are stubs
+||| for now: they accept every program and record nothing.
 public export
 typeCheck : ResolvedModule -> Either TypeError TypedModule
 typeCheck resolvedModule = do 

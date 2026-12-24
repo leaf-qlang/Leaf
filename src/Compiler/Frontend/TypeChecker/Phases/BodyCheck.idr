@@ -200,9 +200,17 @@ mutual
           (UnaryNegate, _) => do
             operandType <- inferNestedExpression operand
             typeNegation expressionInfo.span operandType
-          (UnaryLogicalNot, _) => do
+          -- As in Rust, `!` rejects a local of type `!` and a part of one, though it accepts
+          -- an operand that never finishes: `!return 1` is valid, and `!a` after `let a =
+          -- return 1;` is not.
+          (UnaryLogicalNot, MkAstNode _ _ operandNode) => do
             operandType <- inferNestedExpression operand
-            typeLogicalNot expressionInfo.span operandType
+            resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables operandType)
+            case (resolvedOperandType, operandNode) of
+              (TcNeverType, ExprName _) => reportInvalidUnaryOperand UnaryLogicalNot expressionInfo.span resolvedOperandType
+              (TcNeverType, ExprIndex _ _) => reportInvalidUnaryOperand UnaryLogicalNot expressionInfo.span resolvedOperandType
+              (TcNeverType, ExprTupleIndex _ _) => reportInvalidUnaryOperand UnaryLogicalNot expressionInfo.span resolvedOperandType
+              _ => typeLogicalNot expressionInfo.span operandType
           (UnaryBorrow borrowKind, _) => do
             borrowedType <- inferNestedExpression operand
             referenceType <- typeBorrow expressionInfo.span borrowKind borrowedType
@@ -245,7 +253,8 @@ mutual
       -- checked against the start's type. Endpoints may have any type; `for` and
       -- indexing constrain it where the range is used. The parser rejects `a..=` and
       -- `..=` without an end, so an inclusive operator always has one. A range holds its
-      -- endpoints by value, and checking the end may still make an open start's type a slice.
+      -- endpoints by value, and when the start is a slice whose element type is still open,
+      -- checking the end may fix that type, so the slice is then reported at the end.
       ExprRange maybeStart (MkAstNode _ _ rangeOperator) maybeEnd =>
         case (maybeStart, maybeEnd) of
           (Just start, Just end) => do
@@ -285,54 +294,52 @@ mutual
       ExprQMatch matchNode => notImplemented __FILE__ {function = "inferExpression"} {feature = "qmatch"}
       ExprSMatch matchNode => notImplemented __FILE__ {function = "inferExpression"} {feature = "smatch"}
       -- As in Rust, a `loop` has the join of the values of all its breaks, unreachable ones
-      -- included, with `()` for a bare `break`, and is `!` without a break. It never finishes
-      -- when no break is reachable, so the path after it has then diverged. Its body must be
-      -- `()` or `!`. Reachability is measured from the loop's start, so an unreachable loop
-      -- still has its own type, as an unreachable block does.
+      -- included, with `()` for a bare `break`, and is `!` without a break. The path after a
+      -- loop that no break lets finish has diverged. A break lets it finish unless the break's
+      -- own value diverges, even when the path to the break has diverged, so
+      -- `fn f() -> i32 { loop { return 1; break; }; }` is rejected. The body must be `()` or `!`.
       ExprLoop loopBody => do
         checkerStateBeforeLoop <- get
         let pathDivergedBeforeLoop = checkerStateBeforeLoop.inferenceState.currentPathDiverges
-        let enclosingBlockStartedOnDivergedPathBeforeLoop = checkerStateBeforeLoop.inferenceState.enclosingBlockStartedOnDivergedPath
-        let enclosingLoopHadReachableBreakBeforeLoop = checkerStateBeforeLoop.inferenceState.innermostLoopHasReachableBreak
-        setEnclosingBlockStartedOnDivergedPath False
-        setCurrentPathDiverges False
-        setInnermostLoopHasReachableBreak False
+        let enclosingLoopHadBreakThatLetsItFinish = checkerStateBeforeLoop.inferenceState.innermostLoopHasBreakThatLetsItFinish
+        setInnermostLoopHasBreakThatLetsItFinish False
         pushEnclosingLoop (ValueLoop Nothing)
         bodyType <- inferBlockType loopBody
         checkAssignabilityAndRecordCoercions (blockTailSpanOrBlockSpan loopBody) (blockTailNodeIdOrBlockNodeId loopBody) TcUnitType bodyType
         checkerStateAfterBody <- get
         popEnclosingLoop
-        setEnclosingBlockStartedOnDivergedPath enclosingBlockStartedOnDivergedPathBeforeLoop
-        setInnermostLoopHasReachableBreak enclosingLoopHadReachableBreakBeforeLoop
+        setInnermostLoopHasBreakThatLetsItFinish enclosingLoopHadBreakThatLetsItFinish
         case checkerStateAfterBody.inferenceState.enclosingLoops of
           ValueLoop (Just joinedBreakValueType) :: _ => do
-            setCurrentPathDiverges (pathDivergedBeforeLoop || not checkerStateAfterBody.inferenceState.innermostLoopHasReachableBreak)
+            setCurrentPathDiverges (pathDivergedBeforeLoop || not checkerStateAfterBody.inferenceState.innermostLoopHasBreakThatLetsItFinish)
             pure joinedBreakValueType
           ValueLoop Nothing :: _ => do
             setCurrentPathDiverges True
             pure TcNeverType
           _ => unreachable __FILE__ {function = "inferExpression"} {reason = "the loop's own ValueLoop is not the innermost enclosing loop after its body"}
-      -- A `while` body may run zero times, so the loop diverges only when its condition does,
-      -- as in Rust. Its body must be `()` or `!`, and a `break` inside it takes no value.
+      -- As in Rust, a `while` never makes the path after it diverge, not even when its
+      -- condition diverges: `fn f() -> i32 { while return 1 { }; }` is rejected. Its body must
+      -- be `()` or `!`, and a `break` inside it takes no value.
       ExprWhile whileCondition whileBody => do
+        checkerStateBeforeWhile <- get
+        let pathDivergedBeforeWhile = checkerStateBeforeWhile.inferenceState.currentPathDiverges
         checkCondition "while" whileCondition
-        checkerStateAfterCondition <- get
-        let pathDivergedAfterCondition = checkerStateAfterCondition.inferenceState.currentPathDiverges
         pushEnclosingLoop UnitLoop
         bodyType <- inferBlockType whileBody
         checkAssignabilityAndRecordCoercions (blockTailSpanOrBlockSpan whileBody) (blockTailNodeIdOrBlockNodeId whileBody) TcUnitType bodyType
         popEnclosingLoop
-        setCurrentPathDiverges pathDivergedAfterCondition
+        setCurrentPathDiverges pathDivergedBeforeWhile
         pure TcUnitType
-      -- The iterated value is held by value. As with `while`, the body may run zero times,
-      -- so the loop diverges only when its iterable does. Its body must be `()` or `!`,
-      -- and a `break` inside it takes no value.
+      -- The iterated value is held by value. The body may run zero times, so the loop
+      -- diverges only when its iterable does. Its body must be `()` or `!`, and a `break`
+      -- inside it takes no value.
       ExprFor forPattern iterable forBody => do
         iterableType <- inferSizedNestedExpression iterable
         checkerStateAfterIterable <- get
         let pathDivergedAfterIterable = checkerStateAfterIterable.inferenceState.currentPathDiverges
         elementType <- forLoopElementType iterable.astInfo.span iterableType
-        recordLetPatternType [] forPattern elementType
+        matchedElementType <- matchedTypeWithNeverTypesOpened forPattern elementType
+        recordLetPatternType [] forPattern matchedElementType
         pushEnclosingLoop UnitLoop
         bodyType <- inferBlockType forBody
         checkAssignabilityAndRecordCoercions (blockTailSpanOrBlockSpan forBody) (blockTailNodeIdOrBlockNodeId forBody) TcUnitType bodyType
@@ -343,19 +350,18 @@ mutual
       -- joins the innermost loop's break values whether or not the break is reachable, and in
       -- a `loop` checked against an expected type it is checked against that type instead, a
       -- bare break's `()` at the `break`. In a `loop` with a suggested type, a later break may
-      -- also coerce the values of the earlier ones. While every value so far, those before the
-      -- loop included, has type `!`, the next one is inferred as the first. The break is
-      -- reachable, and so lets the loop finish, when the path to it has not diverged, a block
-      -- around it inside the loop included, and its value finishes. A `while` or `for` takes no
-      -- break value.
+      -- also coerce the values of the earlier ones. In a `loop` without a suggested type, a
+      -- break value is inferred by itself, as the first one is, while every earlier break value
+      -- has type `!`. In a `loop` with a suggested type, only the first break's value is, and
+      -- only when that type is `!`. The break lets the loop finish unless its own value
+      -- diverges, whatever comes before the break, so the path is taken as not diverged where
+      -- the value starts. A `while` or `for` takes no break value.
       -- Post-parse validation lets a qalloc count jump to a loop or function around it. The
       -- count is a constant expression, checked outside both, so no jump may leave it.
       ExprBreak breakValue => do
         checkerStateBeforeBreak <- get
         let breakValueSpan = maybe expressionInfo.span (\value => value.astInfo.span) breakValue
-        let pathDivergedBeforeBreak =
-              checkerStateBeforeBreak.inferenceState.currentPathDiverges
-                || checkerStateBeforeBreak.inferenceState.enclosingBlockStartedOnDivergedPath
+        setCurrentPathDiverges False
         case checkerStateBeforeBreak.inferenceState.enclosingLoops of
           [] =>
             case checkerStateBeforeBreak.inferenceState.enclosingFunctionReturnType of
@@ -370,8 +376,8 @@ mutual
               Just value => checkNestedExpression expectedBreakValueType value
               Nothing => checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedBreakValueType TcUnitType
             checkerStateAfterBreakValue <- get
-            unless (pathDivergedBeforeBreak || checkerStateAfterBreakValue.inferenceState.currentPathDiverges) $
-              setInnermostLoopHasReachableBreak True
+            unless checkerStateAfterBreakValue.inferenceState.currentPathDiverges $
+              setInnermostLoopHasBreakThatLetsItFinish True
             popEnclosingLoop
             pushEnclosingLoop (ValueLoopWithExpectedType expectedBreakValueType True)
             pure TcNeverType
@@ -383,8 +389,8 @@ mutual
                 (Just value, typeOfFirstValue, _) => inferLaterJoinedValue typeOfFirstValue (assert_smaller expressionNode value)
             checkValueTypeHoldsNoSliceByValue breakValueSpan breakValueType
             checkerStateAfterBreakValue <- get
-            unless (pathDivergedBeforeBreak || checkerStateAfterBreakValue.inferenceState.currentPathDiverges) $
-              setInnermostLoopHasReachableBreak True
+            unless checkerStateAfterBreakValue.inferenceState.currentPathDiverges $
+              setInnermostLoopHasBreakThatLetsItFinish True
             let breakValueNodeId = maybe expressionInfo.nodeId (\value => value.astInfo.nodeId) breakValue
             referenceTypesToReachBreakValue <- maybe (pure []) referenceTypesToReachPlace breakValue
             let joinedBreakValue = MkJoinedValue breakValueNodeId breakValueSpan referenceTypesToReachBreakValue {isReborrowed = False}
@@ -409,8 +415,8 @@ mutual
                 (Just value, Just typeOfEarlierBreaks) => inferLaterJoinedValue typeOfEarlierBreaks (assert_smaller expressionNode value)
             checkValueTypeHoldsNoSliceByValue breakValueSpan breakValueType
             checkerStateAfterBreakValue <- get
-            unless (pathDivergedBeforeBreak || checkerStateAfterBreakValue.inferenceState.currentPathDiverges) $
-              setInnermostLoopHasReachableBreak True
+            unless checkerStateAfterBreakValue.inferenceState.currentPathDiverges $
+              setInnermostLoopHasBreakThatLetsItFinish True
             case checkerStateAfterBreakValue.inferenceState.enclosingLoops of
               ValueLoop Nothing :: _ => do
                 popEnclosingLoop
@@ -434,9 +440,11 @@ mutual
         checkerState <- get
         case checkerState.inferenceState.enclosingFunctionReturnType of
           Nothing => liftTypeError (InvalidConstantControlFlow "return" expressionInfo.span)
-          -- Desugaring appends `return ();` to a body without a final expression, even when
-          -- the body has already returned on every path. When it is unreachable, its `()` is
-          -- recorded but not compared with the function's result type.
+          -- Desugaring appends `return ();` to a body without a final expression, unless its
+          -- last statement is a written `return`, so also to a body that has already returned
+          -- on every path, such as `{ loop { return 1; }; }`. When it is unreachable, its `()`
+          -- is recorded but not compared with the function's result type. A written `return;`
+          -- is always compared, as in Rust.
           Just returnLeafType => do
             let returnType = leafTypeToTcType returnLeafType
             case returnValue of
@@ -458,7 +466,8 @@ mutual
       checkNestedExpression : TcType -> ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) ()
       checkNestedExpression expectedType nestedExpression = checkExpression expectedType (assert_smaller expressionNode nestedExpression)
 
-      -- A tuple or array element, a repeated element and a range endpoint are held by value.
+      -- A tuple or array element, a repeated element, a range endpoint and the value that a
+      -- `for` iterates are held by value.
       inferSizedNestedExpression : ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) TcType
       inferSizedNestedExpression nestedExpression = do
         nestedExpressionType <- inferNestedExpression nestedExpression
@@ -494,7 +503,8 @@ mutual
   ||| parameter's type, which may coerce it. A user function follows its declared owned and
   ||| reference parameters: it has no implicit borrowed form. The call has the function's
   ||| result type, and its CallResolution records the callee and how each argument is passed.
-  ||| A builtin callee and a prelude function other than Param have their own call rules.
+  ||| The call rules of a builtin callee and of a prelude function other than Param are not
+  ||| implemented yet.
   inferCallType : (callInfo : AstInfo) -> (callee : ResolvedExpr) -> (callArguments : List ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
   inferCallType callInfo callee callArguments =
     case callee of
@@ -518,16 +528,12 @@ mutual
 
   ||| As in Rust, a block with a tail has the tail's type, even when the tail is unreachable.
   ||| A block without a tail is `!` when its path has diverged, and `()` otherwise. A block
-  ||| starts on a path that has not diverged, so an unreachable block still has its own type;
-  ||| a block that starts on a diverged path sets enclosingBlockStartedOnDivergedPath until it
-  ||| ends, so the breaks inside it stay unreachable. The block produces its tail's value, so
-  ||| the tail may not be an unsized slice.
+  ||| starts on a path that has not diverged, so an unreachable block still has its own type.
+  ||| The block produces its tail's value, so the tail may not be an unsized slice.
   inferBlockType : Block ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) TcType
   inferBlockType block@(MkAstNode _ _ (MkBlockNode _ blockStatements finalExpression)) = do
     checkerStateBeforeBlock <- get
     let pathDivergedBeforeBlock = checkerStateBeforeBlock.inferenceState.currentPathDiverges
-    let enclosingBlockStartedOnDivergedPathBeforeBlock = checkerStateBeforeBlock.inferenceState.enclosingBlockStartedOnDivergedPath
-    setEnclosingBlockStartedOnDivergedPath (enclosingBlockStartedOnDivergedPathBeforeBlock || pathDivergedBeforeBlock)
     setCurrentPathDiverges False
     traverse_ (\statement => checkStatement (assert_smaller block statement)) blockStatements
     blockType <-
@@ -541,7 +547,6 @@ mutual
           pure (if checkerStateAfterStatements.inferenceState.currentPathDiverges then TcNeverType else TcUnitType)
     checkerStateAfterBlock <- get
     let blockDiverged = checkerStateAfterBlock.inferenceState.currentPathDiverges
-    setEnclosingBlockStartedOnDivergedPath enclosingBlockStartedOnDivergedPathBeforeBlock
     setCurrentPathDiverges (pathDivergedBeforeBlock || blockDiverged)
     pure blockType
 
@@ -598,8 +603,6 @@ mutual
   checkBlockAgainstExpectedType expectedType block@(MkAstNode blockInfo _ (MkBlockNode _ blockStatements finalExpression)) = do
     checkerStateBeforeBlock <- get
     let pathDivergedBeforeBlock = checkerStateBeforeBlock.inferenceState.currentPathDiverges
-    let enclosingBlockStartedOnDivergedPathBeforeBlock = checkerStateBeforeBlock.inferenceState.enclosingBlockStartedOnDivergedPath
-    setEnclosingBlockStartedOnDivergedPath (enclosingBlockStartedOnDivergedPathBeforeBlock || pathDivergedBeforeBlock)
     setCurrentPathDiverges False
     traverse_ (\statement => checkStatement (assert_smaller block statement)) blockStatements
     blockType <-
@@ -614,7 +617,6 @@ mutual
           pure blockTypeWithoutTail
     checkerStateAfterBlock <- get
     let blockDiverged = checkerStateAfterBlock.inferenceState.currentPathDiverges
-    setEnclosingBlockStartedOnDivergedPath enclosingBlockStartedOnDivergedPathBeforeBlock
     setCurrentPathDiverges (pathDivergedBeforeBlock || blockDiverged)
     pure blockType
 
@@ -647,19 +649,22 @@ mutual
         setCurrentPathDiverges (pathDivergedAfterCondition || (pathDivergedAfterThenBlock && pathDivergedAfterElseBranch))
         pure expectedType
 
-  ||| Infers a value that is joined with the ones before it: a later element of an array, or
-  ||| a later `break` value of a `loop`. As in Rust, the parts of a block, an `if`, a tuple or
-  ||| an array must each fit the type of the first value, so such a value is checked against
-  ||| it: with `s: &[i32]`, `[s, if c { &[1] } else { &[2, 3] }]` is accepted, and with
-  ||| `a: &[i32; 2]`, `[a, { s }]` is a TypeMismatch at the inner `s`, though `[a, s]` joins to
-  ||| slice references. The first value's type counts even when a later value has changed the
-  ||| common type, but a value of type `!` does not count as one. For a `loop`, that type is
-  ||| only suggested, as inferLoopWithSuggestedType says. A borrow of a new value checks that
-  ||| value against the type that expectedTypeOfBorrowedOperand takes from the first value's,
-  ||| or suggests it to a borrowed `loop`, but keeps its own type, so it still joins in either
-  ||| direction. Any other value is inferred by itself. So is every value but a `loop` when the
-  ||| first one holds no reference, since nothing then coerces, or holds a function, since a
-  ||| join finds the effect that the functions share.
+  ||| Infers a value that is joined with the ones before it: a later element of an array,
+  ||| a later `break` value of a `loop`, or the first `break` value of a `loop` with a
+  ||| suggested type, which stands for the type of the value before it. As in Rust, the
+  ||| parts of a block, an `if`, a tuple or an array must each fit the type of the first
+  ||| value, so such a value is checked against it: with `s: &[i32]`,
+  ||| `[s, if c { &[1] } else { &[2, 3] }]` is accepted, and with `a: &[i32; 2]`,
+  ||| `[a, { s }]` is a TypeMismatch at the inner `s`, though `[a, s]` joins to slice
+  ||| references. The first value's type counts even when a later value has changed the
+  ||| common type, but a value of type `!` does not count as one. For a `loop`, that type
+  ||| is only suggested, as inferLoopWithSuggestedType says. A borrow of a new value
+  ||| checks that value against the type that expectedTypeOfBorrowedOperand takes from the
+  ||| first value's, or suggests it to a borrowed `loop`, but keeps its own type, so it
+  ||| still joins in either direction. Any other value is inferred by itself. So is every
+  ||| value but a `loop` when the first one holds no reference, since nothing then
+  ||| coerces, or holds a function, since a join finds the least effect that allows all
+  ||| the functions.
   inferLaterJoinedValue : (firstValueType : TcType) -> (laterValue : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
   inferLaterJoinedValue firstValueType laterValue@(MkAstNode valueInfo _ valueNode) = do
     resolvedFirstValueType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables firstValueType)
@@ -690,7 +695,8 @@ mutual
               _ => inferExpression laterValue
           else inferExpression laterValue
     where
-      -- The recorded type is `!` when the value never finishes.
+      -- A block without a tail whose path has diverged is recorded as `!`, not as the first
+      -- value's type.
       checkAgainstFirstValueType : (resolvedFirstValueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
       checkAgainstFirstValueType resolvedFirstValueType = do
         checkExpression resolvedFirstValueType laterValue
@@ -716,50 +722,47 @@ mutual
   inferLoopWithSuggestedType suggestedType loopBody = do
     checkerStateBeforeLoop <- get
     let pathDivergedBeforeLoop = checkerStateBeforeLoop.inferenceState.currentPathDiverges
-    let enclosingBlockStartedOnDivergedPathBeforeLoop = checkerStateBeforeLoop.inferenceState.enclosingBlockStartedOnDivergedPath
-    let enclosingLoopHadReachableBreakBeforeLoop = checkerStateBeforeLoop.inferenceState.innermostLoopHasReachableBreak
-    setEnclosingBlockStartedOnDivergedPath False
-    setCurrentPathDiverges False
-    setInnermostLoopHasReachableBreak False
+    let enclosingLoopHadBreakThatLetsItFinish = checkerStateBeforeLoop.inferenceState.innermostLoopHasBreakThatLetsItFinish
+    setInnermostLoopHasBreakThatLetsItFinish False
     let suggestedValues = MkValuesJoinedSoFar {commonType = suggestedType} {typeOfFirstValue = suggestedType} {values = []}
     pushEnclosingLoop (ValueLoopWithSuggestedType suggestedValues False)
     bodyType <- inferBlockType loopBody
     checkAssignabilityAndRecordCoercions (blockTailSpanOrBlockSpan loopBody) (blockTailNodeIdOrBlockNodeId loopBody) TcUnitType bodyType
     checkerStateAfterBody <- get
     popEnclosingLoop
-    setEnclosingBlockStartedOnDivergedPath enclosingBlockStartedOnDivergedPathBeforeLoop
-    setInnermostLoopHasReachableBreak enclosingLoopHadReachableBreakBeforeLoop
+    setInnermostLoopHasBreakThatLetsItFinish enclosingLoopHadBreakThatLetsItFinish
     case checkerStateAfterBody.inferenceState.enclosingLoops of
       ValueLoopWithSuggestedType breakValues aBreakHasBeenSeen :: _ => do
-        setCurrentPathDiverges (pathDivergedBeforeLoop || not checkerStateAfterBody.inferenceState.innermostLoopHasReachableBreak)
+        setCurrentPathDiverges (pathDivergedBeforeLoop || not checkerStateAfterBody.inferenceState.innermostLoopHasBreakThatLetsItFinish)
         checkReborrowsOfCompletedJoin breakValues
         recordReborrowsOfCompletedJoin breakValues
         pure (if aBreakHasBeenSeen then breakValues.commonType else TcNeverType)
       _ => unreachable __FILE__ {function = "inferLoopWithSuggestedType"} {reason = "the loop's own ValueLoopWithSuggestedType is not the innermost enclosing loop after its body"}
 
-  ||| Checks an expression against an expected type and records the expression's own
-  ||| type. A literal, possibly under a unary minus, takes the expected primitive when
-  ||| it can. A tuple checked against a tuple type of the same arity checks each element
-  ||| against its component type, and has the expected type; an array checked against an
-  ||| array type of the same length does the same with the element type. A repetition
-  ||| checked against an array type checks its element against the element type. A block,
-  ||| an `if` and a `loop` pass the expected type into each block's tail, each branch and
-  ||| each `break` value, as in Rust, so that each of them may be coerced; their
-  ||| types are not joined. An `if` and a `loop` do so only when the expected type holds no
-  ||| open general variable. A borrow of a new value checks that value against the type that
-  ||| expectedTypeOfBorrowedOperand takes from the expected reference. Every other construct
-  ||| is inferred and then checked with checkAssignabilityAndRecordCoercions. Every caller
-  ||| passes the expected type of a coercion site (an argument, an annotated `let`, an
-  ||| assigned value, a returned value, a `break` value) or of a part of one, so, as in
-  ||| Rust, a reference in a place is implicitly reborrowed where a reference is expected,
-  ||| and an exclusive one is recorded as such: `inc(rs[0])` borrows `&mut *rs[0]`. The
-  ||| explicit borrow's rule applies to a `&mut`: with `rs: &[&mut i32]` it is
+  ||| Checks an expression against an expected type and records the expression's own type.
+  ||| A literal, possibly under a unary minus, takes the expected primitive when it can. A
+  ||| tuple checked against a tuple type of the same arity checks each element against its
+  ||| component type, and has the expected type; an array checked against an array type of
+  ||| the same length does the same with the element type. A repetition checked against an
+  ||| array type checks its element against the element type. A block, an `if` and a
+  ||| `loop` pass the expected type into each block's tail, each branch and each `break`
+  ||| value, as in Rust, so that each of them may be coerced; their types are not joined.
+  ||| An `if` and a `loop` do so only when the expected type holds no open general
+  ||| variable. A borrow of a new value checks that value against the type that
+  ||| expectedTypeOfBorrowedOperand takes from the expected reference. Every other
+  ||| construct is inferred and then checked with checkAssignabilityAndRecordCoercions.
+  ||| Every caller passes the expected type of a coercion site (such as an argument, an
+  ||| annotated `let`, an assigned value, a constant's initializer, a returned value or a
+  ||| `break` value) or of a part of one, so, as in Rust, a reference in a place is
+  ||| implicitly reborrowed where a reference is expected, and an exclusive one is
+  ||| recorded as such: `inc(rs[0])` borrows `&mut *rs[0]`. The explicit borrow's rule
+  ||| applies to a `&mut`: with `rs: &[&mut i32]` it is
   ||| MutableBorrowThroughSharedReference at the place, as `inc(&mut *rs[0])` is. The
   ||| place's own reference is the `&mut` that the expected type requires, and
   ||| checkAssignabilityAndRecordCoercions checks any reference inside it, so only the
   ||| references the place is reached through are checked here. When the expected type or
-  ||| the place's own type is still open, the place is moved instead, as in Rust; a move out
-  ||| of a place behind a reference is pass C's check.
+  ||| the place's own type is still open, the place is moved instead, as in Rust; a move
+  ||| out of a place behind a reference is pass C's check.
   checkExpression : (expected : TcType) -> ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) ()
   checkExpression expectedType resolvedExpression@(MkAstNode expressionInfo expressionMetadata expressionNode) =
     case expressionNode of
@@ -833,7 +836,8 @@ mutual
         recordExpressionType expressionInfo.nodeId blockType
       -- An expected type that still holds an open general variable is not passed into the
       -- branches: checking them in turn would fix that variable to the first branch's type,
-      -- where a join finds the type they share (with a function type, the weaker effect).
+      -- where a join finds the type they share (for functions, with the least effect that
+      -- allows them all).
       ExprIf ifNode => do
         expectedTypeIsKnown <- typeHoldsNoOpenGeneralVariable expectedType
         if expectedTypeIsKnown
@@ -844,30 +848,26 @@ mutual
             inferredType <- inferExpression resolvedExpression
             checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType inferredType
       -- As without an expected type, the body must be `()` or `!`, a loop without a break is
-      -- `!`, the path after a loop without a reachable break has diverged, and reachability is
-      -- measured from the loop's start. As for an `if`, an expected type that still holds
-      -- an open general variable is not passed into the break values, which are then joined.
+      -- `!`, and the path after a loop that no break lets finish has diverged. As for an `if`,
+      -- an expected type that still holds an open general variable is not passed into the
+      -- break values, which are then joined.
       ExprLoop loopBody => do
         expectedTypeIsKnown <- typeHoldsNoOpenGeneralVariable expectedType
         if expectedTypeIsKnown
           then do
             checkerStateBeforeLoop <- get
             let pathDivergedBeforeLoop = checkerStateBeforeLoop.inferenceState.currentPathDiverges
-            let enclosingBlockStartedOnDivergedPathBeforeLoop = checkerStateBeforeLoop.inferenceState.enclosingBlockStartedOnDivergedPath
-            let enclosingLoopHadReachableBreakBeforeLoop = checkerStateBeforeLoop.inferenceState.innermostLoopHasReachableBreak
-            setEnclosingBlockStartedOnDivergedPath False
-            setCurrentPathDiverges False
-            setInnermostLoopHasReachableBreak False
+            let enclosingLoopHadBreakThatLetsItFinish = checkerStateBeforeLoop.inferenceState.innermostLoopHasBreakThatLetsItFinish
+            setInnermostLoopHasBreakThatLetsItFinish False
             pushEnclosingLoop (ValueLoopWithExpectedType expectedType False)
             bodyType <- inferBlockType loopBody
             checkAssignabilityAndRecordCoercions (blockTailSpanOrBlockSpan loopBody) (blockTailNodeIdOrBlockNodeId loopBody) TcUnitType bodyType
             checkerStateAfterBody <- get
             popEnclosingLoop
-            setEnclosingBlockStartedOnDivergedPath enclosingBlockStartedOnDivergedPathBeforeLoop
-            setInnermostLoopHasReachableBreak enclosingLoopHadReachableBreakBeforeLoop
+            setInnermostLoopHasBreakThatLetsItFinish enclosingLoopHadBreakThatLetsItFinish
             case checkerStateAfterBody.inferenceState.enclosingLoops of
               ValueLoopWithExpectedType _ aBreakHasBeenSeen :: _ => do
-                setCurrentPathDiverges (pathDivergedBeforeLoop || not checkerStateAfterBody.inferenceState.innermostLoopHasReachableBreak)
+                setCurrentPathDiverges (pathDivergedBeforeLoop || not checkerStateAfterBody.inferenceState.innermostLoopHasBreakThatLetsItFinish)
                 recordExpressionType expressionInfo.nodeId (if aBreakHasBeenSeen then expectedType else TcNeverType)
               _ => unreachable __FILE__ {function = "checkExpression"} {reason = "the loop's own ValueLoopWithExpectedType is not the innermost enclosing loop after its body"}
           else do
@@ -940,8 +940,12 @@ mutual
             pure arrayLength
           _ => unreachable __FILE__ {function = "evalConstExprNat"} {reason = "an expression checked against usize evaluates to an integer"}
 
-  ||| A slice type [T] has no length known at compile time, so it can't be a parameter, result or constant type on its own.
-  ||| A reference to a slice, &[T], is fine, a slice reference carries both a pointer to its first element and its length.
+  ||| Checks a written type, such as that of a parameter, a result, a constant, a `let`
+  ||| annotation or a cast's target, with every type inside it. A slice type `[T]` has no
+  ||| length known at compile time, so it is UnsizedValue anywhere but behind a reference:
+  ||| `&[T]` carries both a pointer to its first element and its length. `affine` is
+  ||| UnsupportedFeature, and a function type whose result holds a reference is
+  ||| AmbiguousReturnedReference when its parameter types hold two or more references.
   export
   checkWrittenTypeIsSizedAndSupported : ResolvedTy -> StateT TypeCheckerState (Either CheckFailure) ()
   checkWrittenTypeIsSizedAndSupported writtenType = walk False writtenType
@@ -968,6 +972,8 @@ mutual
               QuantumUsageLinear => walk unsizedAllowed (assert_smaller typeNode qualifiedType)
           -- A result holding a reference borrows from a parameter, chosen by elision as in
           -- Rust; with two or more references in the parameter types, none can be chosen.
+          -- With none in them, where Rust rejects the result, it must reach something that
+          -- outlives the call, such as a constant: that is pass C's check.
           TyFunction functionEffect functionParameters returnType => do
             traverse_ (\parameter => walk False (assert_smaller typeNode parameter.nodeValue.parameterType)) functionParameters
             traverse_ (\result => walk False (assert_smaller typeNode result)) returnType
@@ -980,8 +986,9 @@ mutual
 
   ||| The qualifiers and the initializer marker are checked before the initializer. With an
   ||| annotation, the initializer is checked against it; without one, the initializer's type
-  ||| is inferred. A binding without an initializer takes its annotation, or else a fresh
-  ||| general variable that later uses may constrain.
+  ||| is inferred, and each `!` in it that the pattern gives a shape is opened. A binding
+  ||| without an initializer takes its annotation, or else a fresh general variable that
+  ||| later uses may constrain.
   checkLetStatement : LetBindingNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) ()
   checkLetStatement (MkLetBindingNode letQualifiers letPattern letTypeAnnotation letInitializer) = do
     traverse_ (checkStageOneLetQualifier letPattern.astInfo.nodeId) letQualifiers
@@ -999,7 +1006,7 @@ mutual
         (Nothing, Just initializer) => do
           initializerType <- inferExpression (assert_smaller letInitializer initializer.initializerValue)
           checkValueTypeHoldsNoSliceByValue initializer.initializerValue.astInfo.span initializerType
-          pure initializerType
+          matchedTypeWithNeverTypesOpened letPattern initializerType
         (Just expectedType, Nothing) => pure expectedType
         (Nothing, Nothing) => liftInferenceOperationIntoTypeChecker (freshTypeVariable letPattern.astInfo.span AnyTypeDomain)
     referenceTypesToReachInitializer <-
@@ -1040,70 +1047,46 @@ mutual
   ||| primitive cannot take it: `r += 1` with `r: &i32` is InvalidBinaryOperands on `&i32`.
   ||| As in Rust, the value runs before the target, unless it is the value of a compound
   ||| assignment and is a reference: the target then runs first. The target is always typed
-  ||| first, so that the value can be checked against the place's type. Both are typed on the
-  ||| path before the assignment. When the one that runs first diverges, the other is not
-  ||| reached, so its breaks do not let the enclosing loop finish, although they still take
-  ||| part in the loop's type. Once the target is typed,
+  ||| first, so that the value can be checked against the place's type. Once the target is typed,
   ||| checkAssignmentTargetIsPartOfLocalOrParameter reports a target that is, or is part of,
   ||| a constant or a function, and checkWriteThroughReferencesBeforeValue reports a write
   ||| through a known qbit reference, one whose referent holds a qubit, directly or behind
-  ||| other references, as
-  ||| AssignmentThroughQbitReference, and records the write check for writeback while a
-  ||| referent's type is still open.
-  ||| Otherwise checkWriteThroughReferences runs after the value, and also reports a write
-  ||| through any other shared reference as AssignmentThroughSharedReference. Whether the
-  ||| place is initialized, mutable or holds an unconsumed qubit is pass C's check.
+  ||| other references, as AssignmentThroughQbitReference, and records the write check for
+  ||| writeback while a referent's type is still open. Otherwise checkWriteThroughReferences
+  ||| runs after the value, and also reports a write through any other shared reference as
+  ||| AssignmentThroughSharedReference. Whether the place is initialized, mutable or holds an
+  ||| unconsumed qubit is pass C's check.
   checkAssignmentStatement : (statementSpan : SourceSpan) -> AssignmentNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) ()
   checkAssignmentStatement statementSpan (MkAssignmentNode (MkAstNode targetInfo _ targetNode) (MkAstNode _ _ assignmentOperator) assignmentValue) = do
-    checkerStateBeforeAssignment <- get
-    let pathDivergedBeforeAssignment = checkerStateBeforeAssignment.inferenceState.currentPathDiverges
     placeType <- typeAssignmentTargetPlace targetInfo.span targetNode
     referenceTypesWrittenThrough <- referenceTypesWrittenThroughToReachAssignmentTarget targetNode
     checkAssignmentTargetIsPartOfLocalOrParameter targetInfo.span targetNode referenceTypesWrittenThrough
     writeCheckRecordedForWriteback <- checkWriteThroughReferencesBeforeValue targetInfo.span referenceTypesWrittenThrough
-    checkerStateAfterTarget <- get
-    let pathDivergedAfterTarget = checkerStateAfterTarget.inferenceState.currentPathDiverges
-    setCurrentPathDiverges pathDivergedBeforeAssignment
-    setInnermostLoopHasReachableBreak checkerStateBeforeAssignment.inferenceState.innermostLoopHasReachableBreak
-    targetRunsBeforeValue <-
-      case assignmentOperator of
-        AssignValue => do
-          checkValueTypeHoldsNoSliceByValue targetInfo.span placeType
-          checkExpression placeType assignmentValue
-          pure False
-        AssignAdd => checkCompoundAssignment typeArithmeticOperation BinaryAdd placeType
-        AssignSubtract => checkCompoundAssignment typeArithmeticOperation BinarySubtract placeType
-        AssignMultiply => checkCompoundAssignment typeArithmeticOperation BinaryMultiply placeType
-        AssignDivide => checkCompoundAssignment typeArithmeticOperation BinaryDivide placeType
-        AssignRemainder => checkCompoundAssignment typeArithmeticOperation BinaryRemainder placeType
-        AssignBitAnd => checkCompoundAssignment typeBitwiseOperation BinaryBitAnd placeType
-        AssignBitOr => checkCompoundAssignment typeBitwiseOperation BinaryBitOr placeType
-        AssignBitXor => checkCompoundAssignment typeBitwiseOperation BinaryBitXor placeType
-        AssignShiftLeft => checkCompoundAssignment typeShiftOperation BinaryShiftLeft placeType
-        AssignShiftRight => checkCompoundAssignment typeShiftOperation BinaryShiftRight placeType
-    checkerStateAfterValue <- get
-    let pathDivergedAfterValue = checkerStateAfterValue.inferenceState.currentPathDiverges
-    let targetIsReached = targetRunsBeforeValue || not pathDivergedAfterValue
-    let valueIsReached = not targetRunsBeforeValue || not pathDivergedAfterTarget
-    -- The one that runs first is always reached, and each of the two flags also counts the
-    -- breaks before the assignment, so those are never lost.
-    setInnermostLoopHasReachableBreak
-      ((targetIsReached && checkerStateAfterTarget.inferenceState.innermostLoopHasReachableBreak)
-        || (valueIsReached && checkerStateAfterValue.inferenceState.innermostLoopHasReachableBreak))
-    setCurrentPathDiverges (pathDivergedAfterTarget || pathDivergedAfterValue)
+    case assignmentOperator of
+      AssignValue => do
+        checkValueTypeHoldsNoSliceByValue targetInfo.span placeType
+        checkExpression placeType assignmentValue
+      AssignAdd => checkCompoundAssignment typeArithmeticOperation BinaryAdd placeType
+      AssignSubtract => checkCompoundAssignment typeArithmeticOperation BinarySubtract placeType
+      AssignMultiply => checkCompoundAssignment typeArithmeticOperation BinaryMultiply placeType
+      AssignDivide => checkCompoundAssignment typeArithmeticOperation BinaryDivide placeType
+      AssignRemainder => checkCompoundAssignment typeArithmeticOperation BinaryRemainder placeType
+      AssignBitAnd => checkCompoundAssignment typeBitwiseOperation BinaryBitAnd placeType
+      AssignBitOr => checkCompoundAssignment typeBitwiseOperation BinaryBitOr placeType
+      AssignBitXor => checkCompoundAssignment typeBitwiseOperation BinaryBitXor placeType
+      AssignShiftLeft => checkCompoundAssignment typeShiftOperation BinaryShiftLeft placeType
+      AssignShiftRight => checkCompoundAssignment typeShiftOperation BinaryShiftRight placeType
     unless writeCheckRecordedForWriteback $
       checkWriteThroughReferences targetInfo.span referenceTypesWrittenThrough
     where
       -- The operand checks come first, so an open variable is reported at its binding, as
       -- the rule would report it. The rule's result is the place's own type unless the
       -- rule reads through the place, so rejecting such a place is enough for it to fit.
-      -- Returns whether the target runs before the value, which only the value's type shows:
-      -- it does when the value is a reference.
       checkCompoundAssignment :
            (operatorRule : String -> BinaryOperator -> SourceSpan -> TcType -> TcType -> StateT TypeCheckerState (Either CheckFailure) TcType)
         -> BinaryOperator
         -> (placeType : TcType)
-        -> StateT TypeCheckerState (Either CheckFailure) Bool
+        -> StateT TypeCheckerState (Either CheckFailure) ()
       checkCompoundAssignment operatorRule binaryOperator placeType = do
         valueType <- inferExpression assignmentValue
         checkOperandTypeCanBeInferred placeType
@@ -1115,10 +1098,6 @@ mutual
               reportInvalidBinaryOperands (show assignmentOperator) statementSpan placeType valueType
           _ => pure ()
         ignore (operatorRule (show assignmentOperator) binaryOperator statementSpan placeType valueType)
-        resolvedValueType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables valueType)
-        case resolvedValueType of
-          TcReferenceType _ _ => pure True
-          _ => pure False
 
   checkStatement : Statement ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) ()
   checkStatement (MkAstNode statementAstInfo (MkProvenanceMetadata provenance) statementNode) = do

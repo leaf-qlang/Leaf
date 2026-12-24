@@ -62,11 +62,12 @@ rootSymbolOfAssignmentTarget targetNode =
 
 ||| Only a local variable or a parameter has a place of its own to assign. A constant's
 ||| value is copied wherever the constant is used, and a function names code, so assigning
-||| one is InvalidAssignmentTarget at the target, as rustc reports E0070 (`N = 2;`, `N +=
-||| 1;`, `g = g;`). Leaf also rejects writing a part of a constant's value, `N[0] = 1;` or
-||| `N.0 = 1;`, which Rust accepts with a warning: the write would go to a copy and be lost
-||| Runs once the target is typed. A write that goes through a reference is left to the reference 
-||| rules: a constant holds no `&mut`, so a write through a reference it holds is AssignmentThroughSharedReference.
+||| one is InvalidAssignmentTarget at the target, as rustc reports E0070 for `N = 2;` and
+||| `g = g;` and E0067 for `N += 1;`. Leaf also rejects writing a part of a constant's
+||| value, `N[0] = 1;` or `N.0 = 1;`, which Rust accepts with a warning: the write would go
+||| to a copy and be lost. Runs once the target is typed. A write that goes through a
+||| reference is left to checkWriteThroughReferences: a constant holds no `&mut`, so a write
+||| through a reference it holds is AssignmentThroughSharedReference.
 export
 checkAssignmentTargetIsPartOfLocalOrParameter : (targetSpan : SourceSpan) -> AssignmentTargetNode ResolvedAstPhase -> (referenceTypesWrittenThrough : List TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkAssignmentTargetIsPartOfLocalOrParameter targetSpan targetNode referenceTypesWrittenThrough =
@@ -100,7 +101,7 @@ checkAssignmentTargetIsPartOfLocalOrParameter targetSpan targetNode referenceTyp
 ||| a qbit reference has the type the reference gives it, without quantum usage, so
 ||| checking an owned qubit against it first would report a type mismatch instead (`p.0 =
 ||| q;` with `p: &(qbit, i32)`). A referent that still holds an open general variable may
-||| yet hold an owned qbit, so the write check is then recorded and run at writeback, once
+||| yet hold a qbit, so the write check is then recorded and run at writeback, once
 ||| every referent is final. Recording it before the value is checked keeps the diagnostic
 ||| independent of where a referent's type is fixed, the value included, and a dereference
 ||| on the target's path, recorded while the target was typed, still runs first: `*r = [q;

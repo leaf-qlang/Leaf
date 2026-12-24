@@ -280,7 +280,7 @@ placeBehindMatchedReferences referenceKind referencedPlace memory = do
 
 ||| Binds the names of a let's pattern to the parts of the value it matches: a
 ||| name, `mut` or not, gets a new storage location holding its part, and `_`,
-||| `()` and a unit constant bind nothing and take no storage. A tuple or an
+||| `()` and a constant bind nothing and take no storage. A tuple or an
 ||| array pattern binds each element pattern, left to right, to its element, or,
 ||| when its value is a reference, to a reference to the element's place, so that
 ||| a write through a name reaches the matched value. Without a value, each
@@ -292,8 +292,8 @@ bindPatternNames (MkAstNode _ _ patternNode) matchedValue memory =
     PatternName _ (MkAstNode _ _ binderName) =>
       Right (bindLocal binderName.nameNodeSymbolId matchedValue memory)
     PatternWildcard => Right memory
-    -- Pass B accepts a constant pattern in a let only for a constant of type
-    -- (), which matches the one value of that type, so the constant is not read.
+    -- Pass B accepts a constant pattern in a let only for a constant whose type
+    -- has one value, which it matches, so the constant is not read.
     PatternPath _ => Right memory
     PatternLiteral (MkAstNode _ _ LiteralUnit) => Right memory
     PatternLiteral _ => unreachable __FILE__ {function = "bindPatternNames"} {reason = "pass B rejects a literal let pattern other than () as RefutableBindingPattern"}

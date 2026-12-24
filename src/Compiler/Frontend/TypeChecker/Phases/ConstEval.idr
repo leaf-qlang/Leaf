@@ -55,9 +55,10 @@ import Compiler.Frontend.TypeChecker.TypeError
 --   * A constant expression may loop or recurse forever, so such an interpreter
 --     has no argument that gets smaller, and is not total. Here an evaluation is
 --     finite, and only the runner repeats, on its fuel.
---   * Every request and every answer takes fuel, so the step limit is exact,
---     however deeply expressions and calls are nested, and one step budget bounds
---     a whole top-level evaluation, publishing its value included.
+--   * Every answer takes fuel, and so does every request but reading or replacing
+--     the memory, so the step limit is exact, however deeply expressions and calls
+--     are nested, and one step budget bounds a whole top-level evaluation,
+--     publishing its value included.
 --   * Deep recursion in a Leaf program makes the pending work longer, and cannot
 --     overflow the compiler's call stack.
 --   * A break, continue or return is a jump that drops pending work up to the loop

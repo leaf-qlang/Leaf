@@ -12,7 +12,9 @@ import Compiler.Frontend.Syntax.Operator
 --------------------------------------------------------------------------------
 -- Type checker errors
 --------------------------------------------------------------------------------
--- Every diagnostic that the type checker reports to the user, with its message.
+-- Every diagnostic of the type checker, with its message for the user. Some belong
+-- to checks that are not implemented yet, such as most of those about ownership and
+-- cleanup, so nothing reports them for now.
 --------------------------------------------------------------------------------
 
 public export
@@ -29,11 +31,11 @@ data TypeError
   | IntegerLiteralOutOfRange Integer LeafType SourceSpan       -- literal value, target type
   | FloatLiteralOutOfRange String LeafType SourceSpan          -- literal as written, target type, ex: let x: f32 = 1e39;
   | InvalidCast LeafType LeafType SourceSpan                   -- source type, target type
-  | InvalidQuantumQualifier String LeafType SourceSpan         -- qualifier, annotated type, ex: let scratch n: i32 = 5;
+  | InvalidQuantumQualifier String LeafType SourceSpan         -- qualifier, type of the binding, ex: let linear n: i32 = 5;
   | InvalidQbitReference SourceSpan                            -- explicit 'mut' on a qbit reference, ex: &mut q where q: qbit or q: &qbit
   | InvalidConditionType String LeafType SourceSpan            -- construct if/qif/sif/etc., actual type, ex: if q { ... } where q: qbit
   | QuantumWidthMismatch String Nat Nat SourceSpan             -- context, expected width, actual width. ex: ctrl(&q0, &q1).on(bs"1").apply(H)(&target);
-  | EffectViolation FunctionEffect FunctionEffect SourceSpan   -- enclosing effect restriction, offending operation's effect, ex: measr(&q) inside a unitary function,
+  | EffectViolation FunctionEffect FunctionEffect SourceSpan   -- enclosing effect restriction, offending operation's effect, ex: measr(&q) inside a unitary function, or a const fn declared unitary
   | MissingCapability String SourceSpan                        -- required capability (adjoint or ctrl), ex: adjoint(f) when f has no established adjoint support
   | InvalidQuantumPattern String SourceSpan                    -- explanation of the invalid pattern: mixing integer and basis-string patterns in one qmatch, using _ in smatch.
   | CyclicDeclaration (List String) SourceSpan                 -- symbols involved in a declaration dependency cycle
@@ -49,7 +51,7 @@ data TypeError
   -- Expressions, patterns and places
   | UnknownMember String SourceSpan                            -- member name; no supported type has named fields or methods
   | InvalidBuiltinContext String SourceSpan                    -- builtin used outside a call or a valid position, ex: let m = measr;
-  | UnsupportedFeature String SourceSpan                       -- excluded construct, ex: string literal outside Param or function attributes
+  | UnsupportedFeature String SourceSpan                       -- excluded construct, ex: let scratch, or a string literal outside Param
   | ParamNameNotStringLiteral SourceSpan                       -- Param argument that is not a direct string literal, ex: Param(names[i]) or Param(5)
   | IndexOutOfBounds Integer Nat SourceSpan                    -- index, length
   | UnsizedValue LeafType SourceSpan                           -- unsized type used by value, ex: let s = a[1..3];
