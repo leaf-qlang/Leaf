@@ -175,7 +175,7 @@ parsePatternForm nodeId
 parsePatternForm _ ((B token bounds) :: _) _ =
   Fail0 (B (Expected ["a pattern"] (describeToken token)) bounds)
 
-||| Parses name, wildcard, tuple, and array patterns used by `let`.
+||| Parses name, wildcard, unit, tuple, and array patterns used by `let` and `for`.
 ||| Tested by:
 ||| `fn destructure() {let (a, b, c) = (1, 2, 3); let (x, _, z) = (1, 2, 3);}`.
 export

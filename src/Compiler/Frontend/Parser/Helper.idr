@@ -58,6 +58,15 @@ sourceSpan NoBounds =
 sourceSpan (BS startPosition lastCharacterPosition) =
   MkSourceSpan sourceFileName.fileName (sourceStartPos startPosition) (sourceEndPos lastCharacterPosition)
 
+||| The bounds of the first and of the second `&` of an `&&` token. Where a type or an
+||| operand starts, `&&` is two borrows, as in Rust: `&&x` is `&(&x)`.
+export
+boundsOfBothAmpersands : (doubleAmpersandBounds : Bounds) -> (Bounds, Bounds)
+boundsOfBothAmpersands NoBounds = (NoBounds, NoBounds)
+boundsOfBothAmpersands (BS firstAmpersandPosition secondAmpersandPosition) =
+  (BS firstAmpersandPosition firstAmpersandPosition,
+   BS secondAmpersandPosition secondAmpersandPosition)
+
 lastItemSpan : SurfaceItem -> List SurfaceItem -> SourceSpan
 lastItemSpan currentItem [] =
     currentItem.astInfo.span

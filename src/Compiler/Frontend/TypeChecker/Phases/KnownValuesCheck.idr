@@ -218,6 +218,7 @@ checkShiftCount operationSpan shiftedType shiftCount =
 applyOperatorToKnownValues : (operationSpan : SourceSpan) -> BinaryOperator -> (leftType : LeafType) -> (leftValue : KnownValue) -> (rightValue : KnownValue) -> Either TypeError KnownValue
 applyOperatorToKnownValues operationSpan binaryOperator leftType leftValue rightValue =
   case (leftValue, rightValue) of
+    (KnownPrimitive MachineUnit, _) => Right UnknownValue
     (KnownPrimitive leftPrimitive, KnownPrimitive rightPrimitive) =>
       KnownPrimitive <$> applyBinaryOperator operationSpan binaryOperator leftPrimitive rightPrimitive
     (_, KnownPrimitive (MachineInteger _ rightInteger)) => do

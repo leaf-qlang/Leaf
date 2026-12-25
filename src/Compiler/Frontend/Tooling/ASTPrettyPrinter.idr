@@ -130,8 +130,8 @@ locatedModifier : Show a => Maybe (AstNode phase a) -> SourceText
 locatedModifier = modifier . map nodeValue
 
 -- A one-character prefix operator, spaced from an operand that starts with
--- the same character: `& &x` must not lex as `&&x`, and `- -x` would read
--- like a decrement.
+-- the same character: `--x` would read like a decrement, and `&&x`, which
+-- means the same as `& &x`, like a logical and.
 prefixOperator : Char -> Lazy SourceText -> SourceText
 prefixOperator operatorCharacter operandText =
   text (singleton operatorCharacter) <+>
@@ -469,11 +469,16 @@ trailingExpressionChild expressionNode =
     _                                    => Nothing
 
 -- A `return` or `break` without a value reads the next token as the start of its
--- value unless it is a delimiter (`isOptionalValueTerminator`).
+-- value unless it is a delimiter, `as` or a binary operator that begins no
+-- expression (`isOptionalValueTerminator`).
 isValuelessExit : ExpressionNode phase -> Bool
 isValuelessExit (ExprReturn Nothing) = True
 isValuelessExit (ExprBreak Nothing)  = True
 isValuelessExit _                    = False
+
+isValuelessReturn : ExpressionNode phase -> Bool
+isValuelessReturn (ExprReturn Nothing) = True
+isValuelessReturn _                    = False
 
 -- A qif without qelse takes a following `qelse`.
 isQIfWithoutElse : ExpressionNode phase -> Bool
@@ -491,18 +496,31 @@ isRangeWithoutEnd _                       = False
 --------------------------------------------------------------------------------
 
 -- Whether a token that could continue an expression comes after it: an
--- operator, a postfix, `as`, `..`, or the `{` after a head. Delimiters and
--- keywords such as `,`, `;`, `)`, `then` and `qelse` cannot continue it.
-data Follows = Followed | Delimited
+-- operator, a postfix, `as`, `..`, or the `{` after a head. Before `as` and some
+-- operators, a `return` or `break` without a value ends all the same
+-- (`isOptionalValueTerminator`). Delimiters and keywords such as `,`, `;`, `)`,
+-- `then` and `qelse` cannot continue it.
+data Follows = Followed | FollowedButEndsValuelessExit | Delimited
 
-isFollowed : Follows -> Bool
-isFollowed Followed  = True
-isFollowed Delimited = False
+-- What follows the left operand of a binary operator. The operators listed can
+-- begin the value of a `return` or `break`, in Leaf or in Rust.
+followsLeftOperandOf : BinaryOperator -> Follows
+followsLeftOperandOf binaryOperator =
+  if binaryOperator `elem` [ BinaryMultiply, BinarySubtract, BinaryShiftLeft, BinaryBitAnd, BinaryBitOr
+                           , BinaryLess, BinaryLogicalAnd, BinaryLogicalOr ]
+    then Followed
+    else FollowedButEndsValuelessExit
 
 -- Forms of the lowest precedence end in an open expression, which absorbs
--- whatever follows them.
-absorbsFollowing : ExpressionNode phase -> Bool
-absorbsFollowing expressionNode = exprOwnPrecedence expressionNode == precLowest
+-- whatever follows them, except that a `return` or `break` without a value may
+-- end before it.
+absorbsWhatFollows : Follows -> ExpressionNode phase -> Bool
+absorbsWhatFollows follows expressionNode =
+  exprOwnPrecedence expressionNode == precLowest &&
+    (case follows of
+       Followed                     => True
+       FollowedButEndsValuelessExit => not (isValuelessExit expressionNode)
+       Delimited                    => False)
 
 -- Whether an expression is parenthesized in a position requiring
 -- `requiredPrecedence` where `follows` holds.
@@ -510,7 +528,7 @@ needsParens : PrettyStyle -> Nat -> Follows -> ExpressionNode phase -> Bool
 needsParens style requiredPrecedence follows expressionNode =
   let needsPrecedenceParentheses =
         exprOwnPrecedence expressionNode < requiredPrecedence &&
-        (isFollowed follows || not (absorbsFollowing expressionNode))
+        (absorbsWhatFollows follows expressionNode || exprOwnPrecedence expressionNode /= precLowest)
       needsStrictStyleParentheses : Lazy Bool =
         isPrettyStrict style && isOperatorClassExpr expressionNode
   in needsPrecedenceParentheses || needsStrictStyleParentheses
@@ -568,10 +586,10 @@ statementPositionExpr style expression@(MkAstNode _ _ expressionNode) =
 -- again, and there an uppercase name (`readsAsStructLiteralName`) or a path
 -- before `{` would start one. Also as in Rust, an open range ends before the
 -- `{` where struct literals are not allowed (`for i in 0.. { }`), but takes the
--- block as its bound where they are allowed again (`while return 0.. { }`). A
--- bare `return`/`break` always takes the block as its operand: `{` is not an
--- `isOptionalValueTerminator`. A head with such a shape outside brackets it
--- prints itself is printed in parentheses.
+-- block as its bound where they are allowed again (`while return 0.. { }`). So
+-- does a bare `break`: `if break { }` has an empty body, and `if return break { }`
+-- does not parse. A bare `return` always takes the block as its value. A head
+-- with such a shape outside brackets it prints itself is printed in parentheses.
 --------------------------------------------------------------------------------
 
 -- Whether an expression's trailing child is parsed as a new expression,
@@ -596,7 +614,10 @@ ownHeadHazard endsHead structLiteralsAllowed expressionNode =
     ExprName valueName    => endsHead && structLiteralsAllowed && readsAsStructLiteralName (prettyName valueName.nodeValue)
     ExprPath _            => endsHead
     ExprStructLiteral _ _ => not structLiteralsAllowed
-    _                     => endsHead && ((structLiteralsAllowed && isRangeWithoutEnd expressionNode) || isValuelessExit expressionNode)
+    _                     =>
+      endsHead &&
+        (isValuelessReturn expressionNode ||
+         (structLiteralsAllowed && (isRangeWithoutEnd expressionNode || isValuelessExit expressionNode)))
 
 -- Whether a head has a hazard outside brackets it prints itself. `endsHead`
 -- holds for the part whose rendering ends the head. A head is followed by its
@@ -794,12 +815,16 @@ showQuantumThenBranchDoc style follows elseBranch =
 showQuantumElseBranchDoc : PhasePretty phase => PrettyStyle -> Follows -> QuantumBranchNode phase -> SourceText
 showQuantumElseBranchDoc style follows = showQuantumBranchDoc style follows (\_, firstCharacter => firstCharacter == Just '{')
 
--- The head rules, and a condition ending in a qif without qelse would take
--- the then-branch as its own. The then-branch follows the condition.
+-- The head rules, and a condition ending in a qif without qelse, or in a bare
+-- `break`, would take the then-branch as its own: the branch need not be a block.
+-- The then-branch follows the condition.
 showQuantumConditionDoc : PhasePretty phase => PrettyStyle -> Expr phase -> SourceText
 showQuantumConditionDoc style qifCondition =
   showGuardedExprDoc style Followed
-    (headNeedsParens style qifCondition || renderedExpressionEndsWith isQIfWithoutElse style precLowest Followed qifCondition)
+    (headNeedsParens style qifCondition ||
+     renderedExpressionEndsWith
+       (\expressionNode => isQIfWithoutElse expressionNode || isValuelessExit expressionNode)
+       style precLowest Followed qifCondition)
     qifCondition
 
 showClassicalMatchArmNodeDoc : PhasePretty phase => PrettyStyle -> ClassicalMatchArmNode phase -> SourceText
@@ -884,13 +909,13 @@ showExpressionNodeBodyDoc style follows expressionNode =
         UnaryBorrow borrowKind => showBorrowPrefixed borrowKind operandText
         UnaryDereference       => "*" <+> operandText
     ExprBinary (MkAstNode _ _ binaryOperator) leftOperand rightOperand =>
-      showExprAtDoc style (binaryLeftPrecedence binaryOperator) Followed leftOperand <+> " " <+> text (show binaryOperator) <+> " " <+>
+      showExprAtDoc style (binaryLeftPrecedence binaryOperator) (followsLeftOperandOf binaryOperator) leftOperand <+> " " <+> text (show binaryOperator) <+> " " <+>
         showExprAtDoc style (binaryRightPrecedence binaryOperator) follows rightOperand
     ExprRange rangeStart (MkAstNode _ _ rangeOperator) rangeEnd =>
       optionalText "" (showExprAtDoc style (S precRange) Followed) rangeStart <+> text (show rangeOperator) <+>
         optionalText "" (showExprAtDoc style (S precRange) follows) rangeEnd
     ExprCast operand castTargetType =>
-      showExprAtDoc style precCast Followed operand <+> " as " <+> showTyDoc style castTargetType
+      showExprAtDoc style precCast FollowedButEndsValuelessExit operand <+> " as " <+> showTyDoc style castTargetType
 
     ExprBlock block   => showBlockDoc style block
     ExprIf ifNode     => showClassicalIfNodeDoc style ifNode

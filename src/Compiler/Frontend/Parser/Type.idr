@@ -85,6 +85,10 @@ parseTypeWithin nodeId ((B token bounds) :: remaining) smaller (SA recur) =
           succT $
             parseReferenceType parseNestedType typeNodeId bounds nextNodeId remaining
               (uncons Same)
+        TokSym SymAndAnd =>
+          succT $
+            parseReferenceToReferenceType parseNestedType typeNodeId bounds nextNodeId
+              remaining (uncons Same)
         TokIdent typeNameText =>
           succT $ parsePathType typeNodeId typeNameText bounds nextNodeId remaining recur
         TokKw keyword =>

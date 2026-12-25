@@ -235,6 +235,11 @@ unknownValueTests = Test.do
     knownValuesOutcome "const WIDE: bool = true; fn f(a: [i32; 3]) { let i = if WIDE { 8 } else { 2 }; a[i]; }"
       `shouldBe` rejectedWith (IndexOutOfBounds 8 3 (spanAt 1 80))
 
+  test "the result of comparing two unit values or two tuples is unknown" $
+    ( knownValuesOutcome "fn f(a: [i32; 3]) { let i = if () == () { 2 } else { 8 }; a[i]; }"
+    , knownValuesOutcome "fn f(a: [i32; 3]) { let i = if (1, 2) == (1, 2) { 2 } else { 8 }; a[i]; }"
+    ) `shouldBe` (accepted, accepted)
+
   test "an infinity cast to an angle is no error in a body" $
     knownValuesOutcome "fn f() { let x = 1.0 / 0.0; let y = x as angle64; }" `shouldBe` accepted
 

@@ -34,6 +34,25 @@ parsePrimaryAndPostfix smaller nodeId tokens suffix acc@(SA recur) =
         parsePostfixExpression primary smaller afterPrimaryNodeId afterPrimary
           (suffixWithin primarySuffix suffix) recur
 
+||| Wraps a parsed operand as a unary-operator expression with the given operator node.
+wrapUnaryOperand :
+     SourceFileName
+  => {0 tokens : List (Bounded Token)}
+  -> (expressionNodeId : NodeId)
+  -> (unaryOperatorNode : SurfaceAstNode UnaryOperator)
+  -> Res True Token tokens CustomParseError (SurfaceExpr, Nat)
+  -> Res True Token tokens CustomParseError (SurfaceExpr, Nat)
+wrapUnaryOperand _ _ (Fail0 parseError) = Fail0 parseError
+wrapUnaryOperand expressionNodeId unaryOperatorNode
+    (Succ0 (operand, finalNodeId) finalTokens) =
+  Succ0
+    (surfaceAstNode
+      (MkAstInfo expressionNodeId
+        (mergeSpans unaryOperatorNode.astInfo.span operand.astInfo.span))
+      (ExprUnary unaryOperatorNode operand),
+     finalNodeId)
+    finalTokens
+
 mutual
   ||| Builds a unary-operator expression node around an already-classified
   ||| operator and recurses to parse its operand. Shared by every unary
@@ -51,21 +70,34 @@ mutual
         (operatorNodeId, afterOperatorNodeId) = reserveNodeId afterExpressionNodeId
         unaryOperatorNode = surfaceAstNode
           (MkAstInfo operatorNodeId (sourceSpan operatorBounds)) operatorValue
-     in case parseUnaryExpression smaller afterOperatorNodeId remaining suffix acc of
-          Fail0 parseError => Fail0 parseError
-          Succ0 (operand, finalNodeId) finalTokens =>
-            Succ0
-              (surfaceAstNode
-                (MkAstInfo expressionNodeId
-                  (mergeSpans (sourceSpan operatorBounds) operand.astInfo.span))
-                (ExprUnary unaryOperatorNode operand),
-               finalNodeId)
-              finalTokens
+     in wrapUnaryOperand expressionNodeId unaryOperatorNode $
+          parseUnaryExpression smaller afterOperatorNodeId remaining suffix acc
+
+  ||| Builds the shared borrow of a second borrow and recurses to parse the operand of
+  ||| the second one. An `&&` before an operand is two borrows, as in Rust: `&&x` is
+  ||| `&(&x)`, and `&&mut x` is `&(&mut x)`.
+  ||| Tested by: `fn borrow_twice() {&&x; &&mut x}`.
+  parseBorrowOfBorrow :
+       {0 root : List (Bounded Token)}
+    -> (outerBorrowBounds : Bounds)
+    -> (innerBorrowBounds : Bounds)
+    -> (innerBorrowKind : BorrowKind)
+    -> ExpressionRule True root
+  parseBorrowOfBorrow outerBorrowBounds innerBorrowBounds innerBorrowKind smaller
+      nodeId remaining suffix acc =
+    let (expressionNodeId, afterExpressionNodeId) = reserveNodeId nodeId
+        (operatorNodeId, afterOperatorNodeId) = reserveNodeId afterExpressionNodeId
+        outerBorrowNode = surfaceAstNode
+          (MkAstInfo operatorNodeId (sourceSpan outerBorrowBounds))
+          (UnaryBorrow SharedBorrow)
+     in wrapUnaryOperand expressionNodeId outerBorrowNode $
+          parseUnaryOperand innerBorrowBounds (UnaryBorrow innerBorrowKind) smaller
+            afterOperatorNodeId remaining suffix acc
 
   ||| Parses prefix negation, logical not, shared borrow, mutable borrow, dereference, or a
-  ||| postfix expression. `&mut` is matched here directly since it is the only two-token prefix;
-  ||| every single-token prefix operator is dispatched through `unaryOperator`.
-  ||| Tested by: `fn unary() {-x; !x; &x; &mut x; *x}`.
+  ||| postfix expression. `&mut` and `&&`, which is two borrows here, are matched directly;
+  ||| every other prefix operator is one token, dispatched through `unaryOperator`.
+  ||| Tested by: `fn unary() {-x; !x; &x; &mut x; *x; &&x; &&mut x}`.
   parseUnaryExpression :
        {0 root : List (Bounded Token)}
     -> ExpressionRule True root
@@ -77,6 +109,22 @@ mutual
       parseUnaryOperand (ampBounds <+> mutBounds)
         (UnaryBorrow MutableBorrow) smaller nodeId remaining
         (suffixWithin (uncons $ uncons Same) suffix) recur
+  parseUnaryExpression smaller nodeId
+      ((B (TokSym SymAndAnd) doubleAmpersandBounds) ::
+       (B (TokKw KwMut) mutBounds) :: remaining) suffix (SA recur) =
+    let (outerAmpersandBounds, innerAmpersandBounds) =
+          boundsOfBothAmpersands doubleAmpersandBounds
+     in succT $
+          parseBorrowOfBorrow outerAmpersandBounds (innerAmpersandBounds <+> mutBounds)
+            MutableBorrow smaller nodeId remaining
+            (suffixWithin (uncons $ uncons Same) suffix) recur
+  parseUnaryExpression smaller nodeId
+      ((B (TokSym SymAndAnd) doubleAmpersandBounds) :: remaining) suffix (SA recur) =
+    let (outerAmpersandBounds, innerAmpersandBounds) =
+          boundsOfBothAmpersands doubleAmpersandBounds
+     in succT $
+          parseBorrowOfBorrow outerAmpersandBounds innerAmpersandBounds SharedBorrow
+            smaller nodeId remaining (suffixWithin (uncons Same) suffix) recur
   parseUnaryExpression smaller nodeId
       ((B (TokSym symbol) operatorBounds) :: remaining)
       suffix (SA recur) =

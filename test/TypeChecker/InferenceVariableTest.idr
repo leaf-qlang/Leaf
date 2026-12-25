@@ -94,6 +94,29 @@ checkerVariableStatesFromEmptyState checkerOperation = do
 freshTypeVariables : List TypeVariableDomain -> StateT InferenceState (Either TypeError) ()
 freshTypeVariables variableDomains = traverse_ (freshTypeVariable inferenceTestSpan) variableDomains
 
+typesOfTwoMergedVariablesAfterDefaulting : (idOfVariableDefaultingToNever : Nat) -> Either String (Maybe Nat, List LeafType)
+typesOfTwoMergedVariablesAfterDefaulting idOfVariableDefaultingToNever =
+  checkerResultFromEmptyState $ do
+    liftInferenceOperationIntoTypeChecker (freshTypeVariables [AnyTypeDomain, AnyTypeDomain])
+    liftInferenceOperationIntoTypeChecker (recordVariableDefaultsToNever idOfVariableDefaultingToNever)
+    unify inferenceTestSpan (TcVariable AnyTypeDomain 0) (TcVariable AnyTypeDomain 1)
+    liftInferenceOperationIntoTypeChecker $ do
+      openGeneralVariableId <- defaultOpenVariables
+      variableTypes <- traverse tcTypeToLeafType [TcVariable AnyTypeDomain 0, TcVariable AnyTypeDomain 1]
+      pure (openGeneralVariableId, variableTypes)
+
+||| Merges a variable for an indexing's result with another variable, then gives them a slice type.
+sliceTypeOfTwoMergedVariables : (makeOtherVariable : StateT InferenceState (Either TypeError) TcType) -> (indexingResultIsMergedFirst : Bool) -> Either String LeafType
+sliceTypeOfTwoMergedVariables makeOtherVariable indexingResultIsMergedFirst =
+  checkerResultFromEmptyState $ do
+    indexingResultType <- liftInferenceOperationIntoTypeChecker (freshTypeVariableThatMayBecomeSlice inferenceTestSpan)
+    otherType <- liftInferenceOperationIntoTypeChecker makeOtherVariable
+    if indexingResultIsMergedFirst
+      then unify inferenceTestSpan indexingResultType otherType
+      else unify inferenceTestSpan otherType indexingResultType
+    unify inferenceTestSpan indexingResultType (TcSliceType (TcPrimitiveType TypPrimI32))
+    liftInferenceOperationIntoTypeChecker (tcTypeToLeafType otherType)
+
 qbitWithUnknownQuantumUsage : (quantumUsageVariableId : Nat) -> TcType
 qbitWithUnknownQuantumUsage quantumUsageVariableId =
   TcQuantumQualifiedType (UnknownQuantumUsage quantumUsageVariableId) (TcPrimitiveType TypPrimQbit)
@@ -348,6 +371,83 @@ runInferenceVariableTests = runTests $ Test.do
       _ <- freshQuantumUsageVariable
       defaultOpenVariables) `shouldBe`
       Right [(0, "fixed type"), (1, "open general"), (2, "fixed quantum usage linear")]
+
+  -- Variables that default to `!`
+
+  test "defaulting fixes an open general variable that was given to a value of type `!` to `!`" $
+    resultFromEmptyState (do
+      freshTypeVariables [AnyTypeDomain, AnyTypeDomain]
+      recordVariableDefaultsToNever 0
+      openGeneralVariableId <- defaultOpenVariables
+      defaultedType <- tcTypeToLeafType (TcVariable AnyTypeDomain 0)
+      pure (openGeneralVariableId, defaultedType)) `shouldBe`
+      Right (Just 1, LeafNeverType)
+
+  test "a variable that defaults to `!` keeps the type it was fixed to before" $
+    checkerResultFromEmptyState (do
+      liftInferenceOperationIntoTypeChecker (freshTypeVariables [AnyTypeDomain])
+      liftInferenceOperationIntoTypeChecker (recordVariableDefaultsToNever 0)
+      unify inferenceTestSpan (TcPrimitiveType TypPrimU8) (TcVariable AnyTypeDomain 0)
+      liftInferenceOperationIntoTypeChecker (do
+        openGeneralVariableId <- defaultOpenVariables
+        variableType <- tcTypeToLeafType (TcVariable AnyTypeDomain 0)
+        pure (openGeneralVariableId, variableType))) `shouldBe`
+      Right (Nothing, u8Type)
+
+  test "of two merged general variables, either one makes both default to `!`" $
+    (typesOfTwoMergedVariablesAfterDefaulting 0, typesOfTwoMergedVariablesAfterDefaulting 1) `shouldBe`
+      ( Right (Nothing, [LeafNeverType, LeafNeverType])
+      , Right (Nothing, [LeafNeverType, LeafNeverType]) )
+
+  test "two merged variables may become a slice only when both could" $
+    ( sliceTypeOfTwoMergedVariables (freshTypeVariableThatMayBecomeSlice inferenceTestSpan) True
+    , sliceTypeOfTwoMergedVariables (freshTypeVariableThatMayBecomeSlice inferenceTestSpan) False
+    , sliceTypeOfTwoMergedVariables (freshTypeVariable inferenceTestSpan AnyTypeDomain) True
+    , sliceTypeOfTwoMergedVariables (freshTypeVariable inferenceTestSpan AnyTypeDomain) False
+    ) `shouldBe`
+      ( Right (LeafSliceType i32Type)
+      , Right (LeafSliceType i32Type)
+      , Left (show (UnsizedValue (LeafSliceType i32Type) inferenceTestSpan))
+      , Left (show (UnsizedValue (LeafSliceType i32Type) inferenceTestSpan))
+      )
+
+  test "opening the type `!` gives a new variable that defaults to `!`" $
+    ( variableStatesFromEmptyState (openTypeIfNever inferenceTestSpan TcNeverType)
+    , resultFromEmptyState (do
+        openedType <- openTypeIfNever inferenceTestSpan TcNeverType
+        openGeneralVariableId <- defaultOpenVariables
+        defaultedType <- tcTypeToLeafType openedType
+        pure (openGeneralVariableId, defaultedType)) ) `shouldBe`
+      ( Right [(0, "open general")]
+      , Right (Nothing, LeafNeverType) )
+
+  test "opening any other type leaves it as it is" $
+    resultFromEmptyState (do
+      freshTypeVariables [AnyTypeDomain]
+      ignore (openTypeIfNever inferenceTestSpan (TcVariable AnyTypeDomain 0))
+      openedTuple <- openTypeIfNever inferenceTestSpan (TcTupleType (TcNeverType ::: []))
+      openGeneralVariableId <- defaultOpenVariables
+      tupleType <- tcTypeToLeafType openedTuple
+      pure (openGeneralVariableId, tupleType)) `shouldBe`
+      Right (Just 0, LeafTupleType (LeafNeverType ::: []))
+
+  test "an error shows every open part that has a default as its default, without deciding it" $
+    ( resultFromEmptyState (do
+        freshTypeVariables [AnyTypeDomain, IntegerLiteralDomain]
+        recordVariableDefaultsToNever 0
+        leafTypeToShowInError (TcTupleType (TcVariable AnyTypeDomain 0 ::: [TcVariable IntegerLiteralDomain 1])))
+    , variableStatesFromEmptyState (do
+        freshTypeVariables [AnyTypeDomain, IntegerLiteralDomain]
+        recordVariableDefaultsToNever 0
+        leafTypeToShowInError (TcVariable AnyTypeDomain 0)) ) `shouldBe`
+      ( Right (Just (LeafTupleType (LeafNeverType ::: [i32Type])))
+      , Right [(0, "open general"), (1, "open integer")] )
+
+  test "an error cannot show a type with an open part that has no default" $
+    resultFromEmptyState (do
+      freshTypeVariables [AnyTypeDomain]
+      leafTypeToShowInError (TcArrayType (TcVariable AnyTypeDomain 0) 2)) `shouldBe`
+      Right Nothing
 
   -- The occurs check
 

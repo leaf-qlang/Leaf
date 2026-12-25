@@ -59,6 +59,19 @@ freshTypeVariable creatingNodeSpan variableDomain = do
     FloatLiteralDomain => pure ()
   pure (TcVariable variableDomain variableId)
 
+||| Records that a general variable was given to a value of type `!`, so that it defaults
+||| to `!` when nothing else fixes it.
+export
+recordVariableDefaultsToNever : (variableId : Nat) -> StateT InferenceState (Either TypeError) ()
+recordVariableDefaultsToNever variableId =
+  modify $ \currentState => { variablesDefaultingToNever := insert variableId currentState.variablesDefaultingToNever } currentState
+
+||| Records that a general variable stands for the type of a value, which is never a slice.
+export
+recordVariableStandsForValue : (variableId : Nat) -> StateT InferenceState (Either TypeError) ()
+recordVariableStandsForValue variableId =
+  modify $ \currentState => { variablesThatMayBecomeSlices := delete variableId currentState.variablesThatMayBecomeSlices } currentState
+
 export
 freshQuantumUsageVariable : StateT InferenceState (Either TypeError) TcQuantumUsage
 freshQuantumUsageVariable = do
@@ -190,6 +203,34 @@ openGeneralVariableIdsInType resolvedType =
     recur : TcType -> List Nat
     recur componentType = openGeneralVariableIdsInType (assert_smaller resolvedType componentType)
 
+||| As in Rust, `!` coerces to any type, so a value of type `!` leaves its type open where
+||| no type is expected of it: in a local, a tuple, an array, a range, or as the value of a
+||| block, an `if` or a `loop`. So does the right operand of a comparison, which takes the
+||| type that the left one compares with. Other code may then decide the type, which is `!`
+||| when none does: after `let a = return;`, `let b: i32 = a;` makes `a` an `i32`. Any other
+||| type is returned as it is. A borrow does not coerce its operand, so `&return` is a `&!`.
+export
+openTypeIfNever : (valueSpan : SourceSpan) -> (valueType : TcType) -> StateT InferenceState (Either TypeError) TcType
+openTypeIfNever valueSpan valueType = do
+  resolvedValueType <- resolveTcTypeThroughFixedVariables valueType
+  case resolvedValueType of
+    TcNeverType => do
+      openType <- freshTypeVariable valueSpan AnyTypeDomain
+      traverse_ recordVariableDefaultsToNever (openGeneralVariableIdsInType openType)
+      pure openType
+    _ => pure valueType
+
+||| An open type for what an indexing yields while the type of its index is open: the element
+||| type, or a slice type when the index turns out to be a range.
+export
+freshTypeVariableThatMayBecomeSlice : (indexingSpan : SourceSpan) -> StateT InferenceState (Either TypeError) TcType
+freshTypeVariableThatMayBecomeSlice indexingSpan = do
+  openType <- freshTypeVariable indexingSpan AnyTypeDomain
+  traverse_
+    (\variableId => modify $ \currentState => { variablesThatMayBecomeSlices := insert variableId currentState.variablesThatMayBecomeSlices } currentState)
+    (openGeneralVariableIdsInType openType)
+  pure openType
+
 ||| After a let pattern's type is recorded, every AnyTypeDomain variable still open in
 ||| it is reported at the pattern if it stays open, as Rust reports `let a = [];` at
 ||| `a`. Only the first let moves a variable's report span: a later let leaves it.
@@ -208,31 +249,46 @@ moveOpenAnyTypeDomainVariableSpansToLetPattern patternSpan patternType = do
               } inferenceState
 
 ||| Fixes every open variable that has a default: an integer literal variable to i32,
-||| a float literal variable to f64 and a quantum usage variable to linear. A general
-||| variable has no default and stays open; the result is the lowest-numbered variable
-||| still open, the first created of them, which writeback reports as CannotInferType,
-||| or Nothing when none is left.
+||| a float literal variable to f64, a quantum usage variable to linear, and a general
+||| variable that was given to a value of type `!` to `!`. Any other general variable has no
+||| default and stays open; the result is the lowest-numbered variable still open, the first
+||| created of them, which writeback reports as CannotInferType, or Nothing when none is
+||| left.
 export
 defaultOpenVariables : StateT InferenceState (Either TypeError) (Maybe Nat)
 defaultOpenVariables = do
   inferenceState <- get
   let variableEntries = Data.SortedMap.toList inferenceState.inferenceVariables
-  traverse_ defaultVariable variableEntries
-  pure (head' (mapMaybe openGeneralVariableId variableEntries))
+  traverse_ (defaultVariable inferenceState.variablesDefaultingToNever) variableEntries
+  pure (head' (mapMaybe (openGeneralVariableWithoutDefault inferenceState.variablesDefaultingToNever) variableEntries))
   where
-    defaultVariable : (Nat, InferenceVariableState) -> StateT InferenceState (Either TypeError) ()
-    defaultVariable (variableId, variableState) =
+    defaultVariable : (variablesDefaultingToNever : SortedSet Nat) -> (Nat, InferenceVariableState) -> StateT InferenceState (Either TypeError) ()
+    defaultVariable variablesDefaultingToNever (variableId, variableState) =
       case variableState of
         OpenTypeVariable IntegerLiteralDomain => recordInferenceVariableState variableId (FixedTypeVariable (TcPrimitiveType TypPrimI32))
         OpenTypeVariable FloatLiteralDomain => recordInferenceVariableState variableId (FixedTypeVariable (TcPrimitiveType TypPrimF64))
+        OpenTypeVariable AnyTypeDomain =>
+          when (contains variableId variablesDefaultingToNever) $
+            recordInferenceVariableState variableId (FixedTypeVariable TcNeverType)
         OpenQuantumUsage => recordInferenceVariableState variableId (FixedQuantumUsage (KnownQuantumUsage QuantumUsageLinear))
         _ => pure ()
 
-    openGeneralVariableId : (Nat, InferenceVariableState) -> Maybe Nat
-    openGeneralVariableId (variableId, variableState) =
+    openGeneralVariableWithoutDefault : (variablesDefaultingToNever : SortedSet Nat) -> (Nat, InferenceVariableState) -> Maybe Nat
+    openGeneralVariableWithoutDefault variablesDefaultingToNever (variableId, variableState) =
       case variableState of
-        OpenTypeVariable AnyTypeDomain => Just variableId
+        OpenTypeVariable AnyTypeDomain => if contains variableId variablesDefaultingToNever then Nothing else Just variableId
         _ => Nothing
+
+||| The type as an error shows it, or Nothing when a part of it is unknown. A part that is
+||| still open but has a default is shown as its default: `(return, 1)` is `(!, i32)`. Only
+||| a copy of the state gets the defaults, so showing a type decides nothing.
+export
+leafTypeToShowInError : TcType -> StateT InferenceState (Either TypeError) (Maybe LeafType)
+leafTypeToShowInError tcType = do
+  inferenceState <- get
+  lift $ evalStateT inferenceState $ do
+    ignore defaultOpenVariables
+    resolvedTcTypeToDiagnosticLeafType <$> resolveTcTypeThroughFixedVariables tcType
 
 resolvedTcTypeToLeafType : TcType -> LeafType
 resolvedTcTypeToLeafType tcType =

@@ -193,6 +193,20 @@ runFunctionParseTests = runTests $ Test.do
     printsUnchangedStrict ("fn borrow(q: &qbit, person: &Person, mutable: &mut Person, values: " ++
                            "&[i32], output: &mut [i32]) { }")
 
+  test "`&&` before a type is two references" $
+    parseAndPrettyPrintStrict ("fn borrow(shared: &&i32, mutable: &&mut i32, three: &&&i32, " ++
+                               "values: &&[&&i32]) -> &&Person { }") `shouldBe`
+      Right ("fn borrow(shared: & &i32, mutable: & &mut i32, three: & & &i32, " ++
+             "values: & &[& &i32]) -> & &Person { }")
+
+  test "`&&` and two separate `&` in a type have the same node identifiers" $
+    parseAndListNodeIds "fn f(shared: &&i32, mutable: &&mut i32) {}" `shouldBe`
+      parseAndListNodeIds "fn f(shared: & &i32, mutable: & &mut i32) {}"
+
+  test "`&&` requires an inner type" $
+    parseErrorDetails "fn f(x: &&) {}" `shouldBe`
+      parseErrorAt (1, 11) (1, 12) "expected 'a type declaration', but got symbol )"
+
   test "reference types require an inner type" $
     parseErrorDetails "fn f(x: &) {}" `shouldBe`
       parseErrorAt (1, 10) (1, 11) "expected 'a type declaration', but got symbol )"
@@ -277,6 +291,10 @@ runFunctionParseTests = runTests $ Test.do
   test "a qualifier directly behind a reference is rejected" $
     parseErrorDetails "fn bad(q: &affine qbit) {}" `shouldBe`
       parseErrorAt (1, 12) (1, 18) (behindReference "affine")
+
+  test "a qualifier directly behind `&&` is rejected" $
+    parseErrorDetails "fn bad(q: &&affine qbit) {}" `shouldBe`
+      parseErrorAt (1, 13) (1, 19) (behindReference "affine")
 
   test "a qualifier directly behind a mutable reference is rejected" $
     parseErrorDetails "fn bad(q: &mut linear qbit) {}" `shouldBe`

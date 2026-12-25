@@ -82,3 +82,26 @@ parseReferenceType parseNestedType typeNodeId ampBounds nodeId tokens suffix =
         (MkAstInfo borrowNodeId (sourceSpan ampBounds)) SharedBorrow
    in wrapReferenceType typeNodeId borrow ampBounds $
         parseReferentType parseNestedType afterBorrowNodeId tokens suffix
+
+||| Parses the types beginning with `&&`, which is two `&` where a type starts, as
+||| in Rust: `&&T` is a shared reference to `&T`, and `&&mut T` is one to `&mut T`.
+||| Tested by: `fn borrow_twice(shared: &&i32, mutable: &&mut i32) {}`.
+export
+parseReferenceToReferenceType :
+     SourceFileName
+  => {0 root : List (Bounded Token)}
+  -> (parseNestedType : StrictSuffixEntry SurfaceTy root)
+  -> NodeId
+  -> Bounds
+  -> StrictSuffixEntry SurfaceTy root
+parseReferenceToReferenceType parseNestedType typeNodeId doubleAmpersandBounds
+    nodeId tokens suffix =
+  let (outerAmpersandBounds, innerAmpersandBounds) =
+        boundsOfBothAmpersands doubleAmpersandBounds
+      (outerBorrowNodeId, afterOuterBorrowNodeId) = reserveNodeId nodeId
+      (innerTypeNodeId, afterInnerTypeNodeId) = reserveNodeId afterOuterBorrowNodeId
+      outerBorrow = surfaceAstNode
+        (MkAstInfo outerBorrowNodeId (sourceSpan outerAmpersandBounds)) SharedBorrow
+   in wrapReferenceType typeNodeId outerBorrow outerAmpersandBounds $
+        parseReferenceType parseNestedType innerTypeNodeId innerAmpersandBounds
+          afterInnerTypeNodeId tokens suffix

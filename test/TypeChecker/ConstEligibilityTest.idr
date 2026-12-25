@@ -108,6 +108,21 @@ ineligibleTests = Test.do
     signaturesAndBodiesOutcome "fn g() -> usize { 0 } const fn f() -> u32 { let mut a = [1u32, 2]; a[g()] = 3; a[0] }"
       `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 70))
 
+  -- As in Rust, only the comparisons of primitives are const.
+  test "a comparison of two tuples, arrays or unit values is not const" $
+    ( signaturesAndBodiesOutcome "const A: (i32, i32) = (1, 2); const B: bool = A == A;"
+    , signaturesAndBodiesOutcome "const B: bool = () == ();"
+    , signaturesAndBodiesOutcome "const B: bool = &(1, 2) == &(1, 2);"
+    , signaturesAndBodiesOutcome "const fn f(a: [i32; 2]) -> bool { a < a }"
+    , signaturesAndBodiesOutcome "fn f() { let a = [0; if () == () { 1 } else { 2 }]; }"
+    ) `shouldBe`
+      ( rejectedWith (NotAConstantExpression (spanAt 1 47))
+      , rejectedWith (NotAConstantExpression (spanAt 1 17))
+      , rejectedWith (NotAConstantExpression (spanAt 1 17))
+      , rejectedWith (NotAConstantExpression (spanAt 1 35))
+      , rejectedWith (NotAConstantExpression (spanAt 1 25))
+      )
+
 -- Each test puts a non-const call in one child position the walk visits, so a walk
 -- that skipped that subtree would accept the program.
 ineligibleChildPositionTests : List TestResult

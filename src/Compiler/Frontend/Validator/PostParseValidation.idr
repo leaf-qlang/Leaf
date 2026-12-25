@@ -349,12 +349,13 @@ Interpolation ValidationError where
 --------------------------------------------------------------------------------
 -- Validation context
 --------------------------------------------------------------------------------
--- The little positional state the walk threads. Note the Rust rule encoded
--- at the while/for sites below: the CONDITION of a while and the ITERATOR
--- expression of a for are validated with insideLoop = False -- a break
--- there does not target the loop it syntactically sits in. Types carry no
--- context: the only expressions inside them, array lengths, always start
--- from arrayLengthContext.
+-- The little positional state the walk threads. Note the Rust rules encoded
+-- at the while/for sites below: the CONDITION of a while is validated with
+-- insideLoop = False -- a break there may target no loop, not even one
+-- around the while. The ITERATOR expression of a for runs before the loop, so
+-- a break there targets a loop around the for. Types carry no context: the
+-- only expressions inside them, array lengths, always start from
+-- arrayLengthContext.
 --------------------------------------------------------------------------------
 
 record ValidationContext where
@@ -786,15 +787,15 @@ mutual
 
       ExprIf ifNode                       => validateClassicalIf context ifNode
 
-      -- Loop bodies set insideLoop; while conditions and for iterator
-      -- expressions do NOT count as inside the loop they head.
+      -- Loop bodies set insideLoop. A while condition counts as inside no
+      -- loop, and a for iterator expression as where the for stands.
       ExprLoop loopBody =>
         validateBlock ({ insideLoop := True } context) loopBody
       ExprWhile loopCondition loopBody =>
            validateExpression ({ insideLoop := False } context) loopCondition
         ++ validateBlock ({ insideLoop := True } context) loopBody
       ExprFor _ iterable loopBody =>
-           validateExpression ({ insideLoop := False } context) iterable
+           validateExpression context iterable
         ++ validateBlock ({ insideLoop := True } context) loopBody
 
       -- A loop written inside an array length may be left with `break` or

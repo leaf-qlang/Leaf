@@ -69,6 +69,8 @@ operandTypeFromExpectedReferencedType resolvedReferencedType operand@(MkAstNode 
       (ExprBlock _, _) => Just resolvedReferencedType
       (ExprIf _, _) => Just resolvedReferencedType
       (ExprLoop _, _) => Just resolvedReferencedType
+      (ExprUnary (MkAstNode _ _ UnaryNegate) _, _) => Just resolvedReferencedType
+      (ExprUnary (MkAstNode _ _ UnaryLogicalNot) _, _) => Just resolvedReferencedType
       (ExprMatch _, _) => notImplemented __FILE__ {function = "operandTypeFromExpectedReferencedType"} {feature = "match"}
       _ => Nothing
 
@@ -78,8 +80,8 @@ operandTypeFromExpectedReferencedType resolvedReferencedType operand@(MkAstNode 
 ||| the expected types of its parts, so that each part may be coerced: with `&[&[i32]]`
 ||| expected, both elements of `&[&[1, 2], &[3]]` become `&[i32]`. A tuple takes its
 ||| component types, and an array the element type of an array or a slice type, whatever
-||| its length. A repetition, a block, an `if` and a `loop` take the whole type, unless it
-||| is a slice type, which none of them can have. An inner borrow does the same for its own
+||| its length. A repetition, a block, an `if`, a `loop`, a `-` and a `!` take the whole type,
+||| unless it is a slice type, which none of them can have. An inner borrow does the same for its own
 ||| operand and keeps its own type: `& &[1, 2]` is a `& &[i32; 2]`, and no `& &[i32]`.
 ||| Every other operand, a place above all, keeps its own type. So does an operand whose
 ||| expected type holds an open general variable, which the operand's first part would fix,
@@ -225,3 +227,64 @@ typeDereference dereferenceSpan operandType = do
           pure referencedType
     TcVariable AnyTypeDomain variableId => reportCouldNotInferOperandType variableId
     _ => reportInvalidUnaryOperand UnaryDereference dereferenceSpan resolvedOperandType
+
+--------------------------------------------------------------------------------
+-- Pass B: unary operators where a type is expected
+--------------------------------------------------------------------------------
+
+||| Whether the type that is expected of `-e` or `!e` is also expected of `e`: as in Rust, it
+||| is when `e` is a block, a `loop` or another `-` or `!`, and when it is an `if`, provided
+||| that the expected type is known.
+export
+typeExpectedOfUnaryOperationReachesOperand : (expectedTypeIsKnown : Bool) -> (operand : ResolvedExpr) -> Bool
+typeExpectedOfUnaryOperationReachesOperand expectedTypeIsKnown (MkAstNode _ _ operandNode) =
+  case operandNode of
+    ExprBlock _ => True
+    ExprIf _ => expectedTypeIsKnown
+    ExprLoop _ => True
+    ExprUnary (MkAstNode _ _ UnaryNegate) _ => True
+    ExprUnary (MkAstNode _ _ UnaryLogicalNot) _ => True
+    _ => False
+
+mutual
+  ||| Checks the `-` and `!` operations that produce the value of an expression standing where
+  ||| a type is expected, known or not yet. The expression has been inferred. As in Rust, an
+  ||| operand that the expected type reaches must have the type of the operation, so the
+  ||| operator may not read through a reference there: with `r: &i32`, `let a = -{ r };` is a
+  ||| TypeMismatch at the block, while `-r` and `-{ *r }` are accepted. What is expected of a
+  ||| block is expected of its tail, and a known type is expected of each branch of an `if`. A
+  ||| `break` in a `loop` has its own value checked.
+  export
+  checkUnaryOperationsWhereTypeIsExpected : (expectedTypeIsKnown : Bool) -> (inferredExpression : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) ()
+  checkUnaryOperationsWhereTypeIsExpected expectedTypeIsKnown inferredExpression@(MkAstNode _ _ expressionNode) =
+    case expressionNode of
+      ExprUnary (MkAstNode _ _ UnaryNegate) operand => checkOperandHasTypeOfOperation expectedTypeIsKnown inferredExpression (assert_smaller inferredExpression operand)
+      ExprUnary (MkAstNode _ _ UnaryLogicalNot) operand => checkOperandHasTypeOfOperation expectedTypeIsKnown inferredExpression (assert_smaller inferredExpression operand)
+      ExprBlock block => checkUnaryOperationsInBlockTail expectedTypeIsKnown (assert_smaller inferredExpression block)
+      ExprIf ifNode => when expectedTypeIsKnown $ checkUnaryOperationsInBranches (assert_smaller inferredExpression ifNode)
+      _ => pure ()
+
+  checkOperandHasTypeOfOperation : (expectedTypeIsKnown : Bool) -> (operation : ResolvedExpr) -> (operand : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) ()
+  checkOperandHasTypeOfOperation expectedTypeIsKnown operation operand =
+    when (typeExpectedOfUnaryOperationReachesOperand expectedTypeIsKnown operand) $ do
+      operandType <- recordedResolvedExpressionType operand
+      case operandType of
+        TcReferenceType _ _ => do
+          operationType <- recordedResolvedExpressionType operation
+          reportTypeMismatch operand.astInfo.span operationType operandType
+        _ => checkUnaryOperationsWhereTypeIsExpected expectedTypeIsKnown operand
+
+  checkUnaryOperationsInBlockTail : (expectedTypeIsKnown : Bool) -> Block ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) ()
+  checkUnaryOperationsInBlockTail expectedTypeIsKnown block@(MkAstNode _ _ (MkBlockNode _ _ finalExpression)) =
+    case finalExpression of
+      Just tailExpression => checkUnaryOperationsWhereTypeIsExpected expectedTypeIsKnown (assert_smaller block tailExpression)
+      Nothing => pure ()
+
+  -- Only a known expected type reaches the branches of an `if`.
+  checkUnaryOperationsInBranches : ClassicalIfNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) ()
+  checkUnaryOperationsInBranches (MkClassicalIfNode _ thenBlock elseBranch) = do
+    checkUnaryOperationsInBlockTail True thenBlock
+    case elseBranch of
+      Nothing => pure ()
+      Just (ElseBlock elseBlock) => checkUnaryOperationsInBlockTail True elseBlock
+      Just (ElseChainedIf (MkAstNode _ _ chainedIfNode)) => checkUnaryOperationsInBranches chainedIfNode

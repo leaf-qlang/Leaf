@@ -311,6 +311,12 @@ runPostParseValidationTests = runTests $ Test.do
     validationMessages "fn f() {continue;}" `shouldBe`
       Right [messageAt (1, 9) "`continue` found outside of a loop"]
 
+  -- As in Rust, the iterable of a `for` runs before its loop, and the condition
+  -- of a `while` can jump out of no loop at all.
+  test "a break in the iterable of a for leaves only a loop around the for" $
+    (validationMessages "fn f() { loop { for i in break { } } }", validationMessages "fn f() { for i in break { } }") `shouldBe`
+      (Right [], Right [messageAt (1, 19) "`break` found outside of a loop"])
+
   -- One message shows that the block is validated, and validated once.
   test "a break in a block inside a dereference target is rejected once" $
     validationMessages "fn f() { *{ break; r } = 1; }" `shouldBe`

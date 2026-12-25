@@ -38,8 +38,8 @@ castIsPermitted sourcePrimitive targetPrimitive =
 
 reportInvalidCast : (castSpan : SourceSpan) -> (sourceType : TcType) -> (targetType : LeafType) -> StateT TypeCheckerState (Either CheckFailure) a
 reportInvalidCast castSpan sourceType targetLeafType = do
-  resolvedSourceType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables sourceType)
-  case resolvedTcTypeToDiagnosticLeafType resolvedSourceType of
+  shownSourceType <- liftInferenceOperationIntoTypeChecker (leafTypeToShowInError sourceType)
+  case shownSourceType of
     Just sourceLeafType => liftTypeError (InvalidCast sourceLeafType targetLeafType castSpan)
     Nothing => liftTypeError (CannotInferType castSpan)
 
@@ -100,13 +100,20 @@ giveUnsuffixedFloatLiteralItsCastTargetType castOperand sourceType targetLeafTyp
 ||| deferred type rule check, since the variable may still become a type that does not
 ||| cast to `T`: an {integer} source may become `bit`, and a {float} source an angle. As
 ||| in Rust, a source of type `!` never produces a value, so it casts to every primitive
-||| type, as in `(return 1) as i32`, and to an owned qubit.
+||| type, as in `(return 1) as i32`, and to an owned qubit. A source typed by an open general
+||| variable, or by a reference to one, is a deferred check too: later code may still decide
+||| its type, and the cast itself does not.
 export
 typeCast : (castSpan : SourceSpan) -> (sourceType : TcType) -> (targetType : LeafType) -> StateT TypeCheckerState (Either CheckFailure) TcType
 typeCast castSpan sourceType targetLeafType = do
-  checkOperandTypeCanBeInferred sourceType
   resolvedSourceType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables sourceType)
   case (resolvedSourceType, targetLeafType) of
+    (TcVariable AnyTypeDomain _, _) => do
+      recordDeferredTypeRuleCheck (DeferredCastCheck castSpan sourceType targetLeafType)
+      pure (leafTypeToTcType targetLeafType)
+    (TcReferenceType _ (TcVariable AnyTypeDomain _), _) => do
+      recordDeferredTypeRuleCheck (DeferredCastCheck castSpan sourceType targetLeafType)
+      pure (leafTypeToTcType targetLeafType)
     (TcPrimitiveType sourcePrimitive, LeafPrimitiveType targetPrimitive) =>
       if castIsPermitted sourcePrimitive targetPrimitive
         then pure (leafTypeToTcType targetLeafType)

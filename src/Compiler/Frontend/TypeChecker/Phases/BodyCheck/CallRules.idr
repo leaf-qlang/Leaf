@@ -26,18 +26,20 @@ import Compiler.Frontend.TypeChecker.TypeError
 
 ||| The parameter and result types of a callee whose type is a function type. As in Rust,
 ||| a callee whose type is a reference to a function type, through any number of
-||| references, calls the function it refers to: `let r = &g; r(1)`. A callee typed by an
-||| open general variable, or by references to one, is CannotInferType at that variable's
-||| report span, as an operand is. Any other callee type is NotCallable at the call.
+||| references, calls the function it refers to: `let r = &g; r(1)`. The callee's type must
+||| be known at the call, so one typed by an open general variable, or by references to one,
+||| is CannotInferType at that variable's report span. Any other callee type is NotCallable
+||| at the call.
 export
 calledFunctionParameterAndResultTypes : (callSpan : SourceSpan) -> (calleeType : TcType) -> StateT TypeCheckerState (Either CheckFailure) (List TcType, TcType)
 calledFunctionParameterAndResultTypes callSpan calleeType = do
   resolvedCalleeType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables calleeType)
   case typeBehindAllReferences resolvedCalleeType of
     TcFunctionType _ _ parameterTypes resultType => pure (parameterTypes, resultType)
-    calledTypeBehindReferences => do
-      checkOperandTypeCanBeInferred calledTypeBehindReferences
-      case resolvedTcTypeToDiagnosticLeafType resolvedCalleeType of
+    TcVariable AnyTypeDomain variableId => reportCouldNotInferOperandType variableId
+    _ => do
+      shownCalleeType <- liftInferenceOperationIntoTypeChecker (leafTypeToShowInError resolvedCalleeType)
+      case shownCalleeType of
         Just calleeLeafType => liftTypeError (NotCallable calleeLeafType callSpan)
         Nothing => liftTypeError (CannotInferType callSpan)
 

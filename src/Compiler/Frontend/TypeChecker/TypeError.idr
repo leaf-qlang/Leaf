@@ -40,8 +40,8 @@ data TypeError
   | InvalidQuantumPattern String SourceSpan                    -- explanation of the invalid pattern: mixing integer and basis-string patterns in one qmatch, using _ in smatch.
   | CyclicDeclaration (List String) SourceSpan                 -- symbols involved in a declaration dependency cycle
   -- Constant evaluation
-  | NotAConstantExpression SourceSpan                          -- non-const or indirect call, for loop or quantum operation in a const context, a mutable reference in a constant's value,
-                                                               -- or an angle from NaN, an infinity or a literal of 10^309 or more
+  | NotAConstantExpression SourceSpan                          -- non-const or indirect call, for loop, quantum operation or comparison of non-primitives in a const context,
+                                                               -- a mutable reference in a constant's value, or an angle from NaN, an infinity or a literal of 10^309 or more
   | IncorrectArrayLengthType LeafType SourceSpan               -- type of a length, repeat count or qalloc count that is not usize
   | ArithmeticOverflow LeafType SourceSpan                     -- type of the overflowing operation, ex: 255u8 + 1 or 1u8 << 8
   | DivisionByZeroInConstant SourceSpan                        -- in a constant, or in a function's body when the divisor is known

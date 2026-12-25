@@ -31,8 +31,8 @@ import Compiler.Frontend.TypeChecker.TypeError
 
 reportPatternShapeMismatch : (patternKind : String) -> SourceSpan -> (valueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
 reportPatternShapeMismatch patternKind sourceSpan valueType = do
-  resolvedValueType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables valueType)
-  case resolvedTcTypeToDiagnosticLeafType resolvedValueType of
+  shownValueType <- liftInferenceOperationIntoTypeChecker (leafTypeToShowInError valueType)
+  case shownValueType of
     Just valueLeafType => liftTypeError (PatternShapeMismatch patternKind valueLeafType sourceSpan)
     Nothing => liftTypeError (CannotInferType sourceSpan)
 
@@ -52,9 +52,9 @@ constantTypeHasOnlyOneValue constantType =
     recur : TcType -> Bool
     recur componentType = constantTypeHasOnlyOneValue (assert_smaller constantType componentType)
 
-||| A name that resolved to a constant, written where a binder could stand (in a `let`
-||| pattern, as a `for` binder or as a parameter name), is a pattern that compares the
-||| value with the constant. As in Rust, the constant must have the value's type, and the
+||| A name that resolved to a constant, written where a binder could stand (in the pattern
+||| of a `let` or a `for`, or as a parameter name), is a pattern that compares the value
+||| with the constant. As in Rust, the constant must have the value's type, and the
 ||| pattern must match every value: a constant does when its type has only one value, such as
 ||| `()`, `((), ())` or `[i32; 0]`, and any other is RefutableBindingPattern. The pattern
 ||| introduces no local and never retypes the constant.
@@ -139,60 +139,15 @@ recordPatternTypeBehindReferences referenceTypesToReachValue passedBorrowKind (M
     recordElementPatternType elementBorrowKind (elementPattern, elementType) =
       recordPatternTypeBehindReferences referenceTypesToReachValue elementBorrowKind (assert_smaller patternNode elementPattern) elementType
 
--- What matchedTypeWithNeverTypesOpened returns once it knows the resolved type.
-openNeverTypesOfResolvedType : Pattern ResolvedAstPhase -> (resolvedMatchedType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
-openNeverTypesOfResolvedType matchingPattern@(MkAstNode patternInfo _ patternNode) resolvedMatchedType =
-  case (patternNode, resolvedMatchedType) of
-    (PatternWildcard, _) => pure resolvedMatchedType
-    (PatternName _ _, _) => pure resolvedMatchedType
-    (_, TcNeverType) => liftInferenceOperationIntoTypeChecker (freshTypeVariable patternInfo.span AnyTypeDomain)
-    (_, TcReferenceType _ TcNeverType) => pure resolvedMatchedType
-    (_, TcReferenceType borrowKind referencedType) =>
-      TcReferenceType borrowKind <$> openNeverTypesOfResolvedType matchingPattern (assert_smaller resolvedMatchedType referencedType)
-    (PatternTuple elementPatterns, TcTupleType componentTypes) =>
-      if length componentTypes == length elementPatterns
-        then TcTupleType <$> traverse openNeverTypesOfElement (zip elementPatterns componentTypes)
-        else pure resolvedMatchedType
-    -- The elements share one type, so what one element pattern opens is open for them all.
-    (PatternArray elementPatterns, TcArrayType elementType arrayLength) => do
-      openedElementType <- foldlM (\openedSoFar, elementPattern => openNeverTypesOfElement (elementPattern, openedSoFar)) elementType elementPatterns
-      pure (TcArrayType openedElementType arrayLength)
-    -- A constant gives a shape to every part of the value, so each `!` in it is opened.
-    (PatternPath _, TcTupleType componentTypes) =>
-      TcTupleType <$> traverse openNeverTypesOfPart componentTypes
-    (PatternPath _, TcArrayType elementType arrayLength) => do
-      openedElementType <- openNeverTypesOfPart elementType
-      pure (TcArrayType openedElementType arrayLength)
-    _ => pure resolvedMatchedType
-  where
-    openNeverTypesOfElement : (Pattern ResolvedAstPhase, TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
-    openNeverTypesOfElement (elementPattern, elementType) =
-      openNeverTypesOfResolvedType (assert_smaller matchingPattern elementPattern) elementType
-
-    openNeverTypesOfPart : (partType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
-    openNeverTypesOfPart partType =
-      openNeverTypesOfResolvedType matchingPattern (assert_smaller resolvedMatchedType partType)
-
-||| The type of a value that a pattern matches, with a fresh general variable for each `!`
-||| in it that a tuple, array, unit or constant pattern matches. As in Rust, `!` coerces to
-||| any type, so such a pattern gives it a shape, and other code must decide the types of the
-||| parts: `let (a, b) = return;` is CannotInferType at the pattern, unless code such as
-||| `let c: (i32, i32) = (a, b);` follows. A name or `_` leaves the `!` it matches as it is.
-||| So does any pattern when the `!` is the type of a borrowed value itself, which is not
-||| coerced: `let (a, b) = &return;` is a PatternShapeMismatch.
-export
-matchedTypeWithNeverTypesOpened : Pattern ResolvedAstPhase -> (matchedType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
-matchedTypeWithNeverTypesOpened matchingPattern matchedType = do
-  resolvedMatchedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables matchedType)
-  openNeverTypesOfResolvedType matchingPattern resolvedMatchedType
-
-||| Gives a `let` pattern the type of the value it binds, in which
-||| matchedTypeWithNeverTypesOpened has opened each `!` that the pattern gives a shape. A
-||| tuple or array pattern splits that type across its sub-patterns: a tuple or an array with
-||| another element count is WrongPatternArity, and a value of another shape is
-||| PatternShapeMismatch. A unit pattern matches only `()`, and any other value is a
-||| TypeMismatch. A value whose type is still open takes the pattern's shape, with fresh
-||| variables for the parts. A `for` binder, a bare name, gets its element type the same way.
+||| Gives the pattern of a `let` the type of the value it matches, and that of a `for` the
+||| type of an element. A tuple or array pattern splits that type across its sub-patterns:
+||| a tuple or an array with another element count is WrongPatternArity, and a value of
+||| another shape is PatternShapeMismatch. A unit pattern matches only `()`, and any other
+||| value is a TypeMismatch. A value whose type is still open takes the pattern's shape,
+||| with fresh variables for the parts. So does a value that never finishes, whose type
+||| openTypeIfNever has opened: as in Rust, other code must decide the types of the parts,
+||| so `let (a, b) = return;` is CannotInferType at the pattern unless code such as `let c:
+||| (i32, i32) = (a, b);` follows.
 |||
 ||| A tuple, array or unit pattern looks through the references around the value it
 ||| matches, as in Rust, and each name in it then binds a reference to its part:

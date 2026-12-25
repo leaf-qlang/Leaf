@@ -49,9 +49,12 @@ isOpenRangeTerminator (TokSym SymRBracket) = True
 isOpenRangeTerminator (TokSym SymRBrace)   = True
 isOpenRangeTerminator _                    = False
 
-||| Tokens before which `return` and `break` take no value. Before any other
-||| token they read one, so `return as i32` does not parse, but `(return) as i32`
-||| does.
+||| Tokens before which `return` and `break` take no value: the ones that close or
+||| separate expressions and, as in Rust, `as` and the binary operators that begin
+||| no expression, so `return == x` compares `(return)` with `x`. Before any other
+||| token they read a value: `return - 1` returns `-1`. The operators `<`, `<<`,
+||| `|` and `||` begin an expression in Rust but not in Leaf, so `return < x` does
+||| not parse, but `(return) < x` does.
 public export
 isOptionalValueTerminator : Token -> Bool
 isOptionalValueTerminator (TokSym SymSemi)     = True
@@ -59,4 +62,15 @@ isOptionalValueTerminator (TokSym SymComma)    = True
 isOptionalValueTerminator (TokSym SymRParen)   = True
 isOptionalValueTerminator (TokSym SymRBracket) = True
 isOptionalValueTerminator (TokSym SymRBrace)   = True
+isOptionalValueTerminator (TokSym SymSlash)    = True
+isOptionalValueTerminator (TokSym SymPercent)  = True
+isOptionalValueTerminator (TokSym SymPlus)     = True
+isOptionalValueTerminator (TokSym SymShr)      = True
+isOptionalValueTerminator (TokSym SymCaret)    = True
+isOptionalValueTerminator (TokSym SymEqEq)     = True
+isOptionalValueTerminator (TokSym SymNotEq)    = True
+isOptionalValueTerminator (TokSym SymLe)       = True
+isOptionalValueTerminator (TokSym SymGt)       = True
+isOptionalValueTerminator (TokSym SymGe)       = True
+isOptionalValueTerminator (TokKw KwAs)         = True
 isOptionalValueTerminator _                    = False

@@ -26,19 +26,19 @@ import Compiler.Frontend.TypeChecker.TypeError
 -- without evaluating it, as in Rust's const rules. The walk visits every
 -- branch, so a non-const call cannot hide behind `if false` or behind
 -- short-circuiting, and reports NotAConstantExpression at the first offending
--- call, `for` loop or quantum operation in source order.
+-- call, comparison, `for` loop or quantum operation in source order.
 --
--- Eligible: classical literals and names, primitive operators and casts,
--- blocks, `let` and `let mut`, assignment and compound assignment, `if`,
--- `loop`, `while`, `break`, `continue` and `return`, tuples, arrays and
--- repetition, ranges, indexing, tuple indexing and slicing, borrows and
--- dereferences. A call is eligible only when it resolves directly to a
--- `const fn`, or to a prelude or builtin overload that has a ConstOperation; a
--- call through a function value is never eligible, even when its target is
--- known. Borrows are not restricted here: a mutable reference that would end up
--- in a constant's value is rejected when ConstEval publishes the value. Array
--- lengths inside written types are constant contexts of their own and are not
--- visited.
+-- Eligible: classical literals and names, operators on primitives and on
+-- references to primitives, casts, blocks, `let` and `let mut`, assignment and
+-- compound assignment, `if`, `loop`, `while`, `break`, `continue` and `return`,
+-- tuples, arrays and repetition, ranges, indexing, tuple indexing and slicing,
+-- borrows and dereferences. A call is eligible only when it resolves directly
+-- to a `const fn`, or to a prelude or builtin overload that has a
+-- ConstOperation; a call through a function value is never eligible, even when
+-- its target is known. Borrows are not restricted here: a mutable reference
+-- that would end up in a constant's value is rejected when ConstEval publishes
+-- the value. Array lengths inside written types are constant contexts of their
+-- own and are not visited.
 --------------------------------------------------------------------------------
 
 ||| The compile-time operation of a checked call to a prelude function, selected
@@ -85,12 +85,26 @@ classifyConstCall typeTables topLevelItems callInfo callArguments =
     Just ValueCall => Nothing
     Just (MethodCall _) => notImplemented __FILE__ {function = "classifyConstCall"} {feature = "method calls in constant expressions"}
 
+||| Whether a binary operator can take a checked operand at compile time: a
+||| primitive or a reference to one, and an operand of type `!`, which never
+||| gives the operator a value. Only a comparison takes any other operand, such
+||| as a tuple, an array or `()`, and, as in Rust, that comparison is not const.
+binaryOperandIsConst : TypeTables -> (operand : ResolvedExpr) -> Bool
+binaryOperandIsConst typeTables operand =
+  case lookup operand.astInfo.nodeId typeTables.expressionTypes of
+    Just (LeafPrimitiveType _) => True
+    Just LeafNeverType => True
+    Just (LeafReferenceType _ (LeafPrimitiveType _)) => True
+    Just (LeafReferenceType _ LeafNeverType) => True
+    Just _ => False
+    Nothing => unreachable __FILE__ {function = "binaryOperandIsConst"} {reason = "pass B records a type for every checked expression"}
+
 mutual
   ||| `Right ()` when a checked constant initializer, array length or repeat
   ||| count may be evaluated at compile time, otherwise NotAConstantExpression at
-  ||| its first offending call, `for` loop or quantum operation in source order. It
-  ||| reads the types and call resolutions pass B recorded and, for a called
-  ||| top-level function, its declaration in `topLevelItems`.
+  ||| its first offending call, comparison, `for` loop or quantum operation in
+  ||| source order. It reads the types and call resolutions pass B recorded and,
+  ||| for a called top-level function, its declaration in `topLevelItems`.
   export
   checkConstEligibilityOfExpression : TypeTables -> (topLevelItems : SortedMap SymbolId ResolvedItem) -> ResolvedExpr -> Either TypeError ()
   checkConstEligibilityOfExpression typeTables topLevelItems (MkAstNode expressionInfo _ expressionNode) =
@@ -126,6 +140,8 @@ mutual
         checkNestedExpression indexExpression
       ExprUnary _ operand => checkNestedExpression operand
       ExprBinary _ leftOperand rightOperand => do
+        unless (binaryOperandIsConst typeTables leftOperand && binaryOperandIsConst typeTables rightOperand) $
+          Left (NotAConstantExpression expressionInfo.span)
         checkNestedExpression leftOperand
         checkNestedExpression rightOperand
       ExprRange rangeStart _ rangeEnd => do

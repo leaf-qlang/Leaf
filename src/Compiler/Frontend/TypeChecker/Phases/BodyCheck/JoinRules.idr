@@ -25,6 +25,13 @@ joinTypesAndReturnNothingIfIncompatible sourceSpan firstAlternativeType secondAl
   resolvedFirstAlternativeType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables firstAlternativeType)
   resolvedSecondAlternativeType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables secondAlternativeType)
   case (resolvedFirstAlternativeType, resolvedSecondAlternativeType) of
+    -- As in Rust, an open general type that joins a `!` defaults to `!`.
+    (TcNeverType, TcVariable AnyTypeDomain secondVariableId) => do
+      liftInferenceOperationIntoTypeChecker (recordVariableDefaultsToNever secondVariableId)
+      pure (Just resolvedSecondAlternativeType)
+    (TcVariable AnyTypeDomain firstVariableId, TcNeverType) => do
+      liftInferenceOperationIntoTypeChecker (recordVariableDefaultsToNever firstVariableId)
+      pure (Just resolvedFirstAlternativeType)
     (TcNeverType, _) => pure (Just resolvedSecondAlternativeType)
     (_, TcNeverType) => pure (Just resolvedFirstAlternativeType)
     (TcTupleType (firstHeadType ::: firstTailTypes), TcTupleType (secondHeadType ::: secondTailTypes)) => do

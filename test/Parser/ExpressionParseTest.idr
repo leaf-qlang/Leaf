@@ -246,6 +246,23 @@ runExpressionParseTests = runTests $ Test.do
     parseAndPrettyPrintStrict "fn unary() {-x; !x; &x; &mut x}" `shouldBe`
       Right "fn unary() { (-x); (!x); (&x); (&mut x) }"
 
+  test "`&&` before an operand is two borrows" $
+    parseAndPrettyPrintStrict "fn unary() {&&x; &&mut x; &&&x; &&&&x; -&&x.y; g(&&x)}" `shouldBe`
+      Right ("fn unary() { (&(&x)); (&(&mut x)); (&(&(&x))); (&(&(&(&x)))); " ++
+             "(-(&(&x.y))); g((&(&x))) }")
+
+  test "`&&` after an operand is a logical and, whose right operand may be two borrows" $
+    parseAndPrettyPrintStrict "fn logic() {a && b; a &&b; a && &&b; a &&& b}" `shouldBe`
+      Right "fn logic() { (a && b); (a && b); (a && (&(&b))); (a && (&b)) }"
+
+  test "`&&` and two separate `&` have the same node identifiers" $
+    parseAndListNodeIds "fn f() { &&x; &&mut x; }" `shouldBe`
+      parseAndListNodeIds "fn f() { & &x; & &mut x; }"
+
+  test "`&&` requires an operand" $
+    parseErrorDetails "fn f() { let r = &&; }" `shouldBe`
+      parseErrorAt (1, 20) (1, 21) "expected 'an expression', but got symbol ;"
+
   test "unary operators nest and bind looser than postfix operators" $
     parseAndPrettyPrintStrict "fn unary() {!!flag; -f(x); &values[i]}" `shouldBe`
       Right "fn unary() { (!(!flag)); (-f(x)); (&values[i]) }"
@@ -364,9 +381,13 @@ runExpressionParseTests = runTests $ Test.do
     parseErrorDetails "fn f() {for x y {}}" `shouldBe`
       parseErrorAt (1, 15) (1, 16) "expected 'in', but got identifier \"y\""
 
-  test "for expressions require a binder before in" $
+  test "for expressions require a pattern before in" $
     parseErrorDetails "fn f() {for in values {}}" `shouldBe`
-      parseErrorAt (1, 13) (1, 15) "expected 'for loop binder name', but got keyword in"
+      parseErrorAt (1, 13) (1, 15) "expected 'a pattern', but got keyword in"
+
+  test "a for expression takes every pattern that a let takes" $
+    printsUnchangedStrict ("fn control() { for (a, _) in pairs { } for [x, mut y] in rows { } for ((a, b), c) in nested { } " ++
+                           "for _ in values { } for () in units { } for mut i in values { } }")
 
   test "non-final block-like expression statements need no semicolon" $
     printsUnchangedStrict ("fn control() { if ready { work(); } loop { break; " ++
@@ -402,6 +423,18 @@ runExpressionParseTests = runTests $ Test.do
     printsUnchangedStrict ("fn exits() { (return); ((break)); call(return); call(1, break); (1, return); [return]; [0, break]; " ++
                            "values[return]; [0; return]; { return } }")
 
+  -- As in Rust, `-`, `*` and `&` begin a value, and the operators here do not.
+  test "break and return without a value end before as and the operators that begin no expression" $
+    parseAndPrettyPrintStrict ("fn exits() {return == x; return != x; return <= x; return > x; return >= x; return + x; return / x; " ++
+                               "return % x; return ^ x; return >> x; return as i32; loop {break == x;} return - x; return *x; return &x;}") `shouldBe`
+      Right ("fn exits() { (return == x); (return != x); (return <= x); (return > x); (return >= x); (return + x); (return / x); " ++
+             "(return % x); (return ^ x); (return >> x); (return as i32); loop { (break == x); } return (-x); return (*x); return (&x); }")
+
+  testEach "a return without a value needs parentheses before an operator that begins an expression in Rust" parseErrorDetails
+    [ ("fn f() {return < x;}", parseErrorAt (1, 16) (1, 17) "expected 'an expression', but got symbol <")
+    , ("fn f() {return || x;}", parseErrorAt (1, 16) (1, 18) "expected 'an expression', but got symbol ||")
+    ]
+
   -- Heads of if, while and for
 
   -- As in Rust, the head of `if`, `while` or `for` does not allow struct
@@ -412,6 +445,12 @@ runExpressionParseTests = runTests $ Test.do
     , ("fn f() {for i in 0..N {}}", Right "fn f() { for i in 0..N { } }")
     , ("fn f() {if !FLAG {}}", Right "fn f() { if !FLAG { } }")
     ]
+
+  -- As in Rust, a `return` takes the block as its value, and so does a `break`
+  -- in parentheses.
+  test "a break without a value ends before the block of a head" $
+    parseAndPrettyPrintLax "fn f() {loop {if break {} while break {} for i in break {} if (break {}) {}}}" `shouldBe`
+      Right "fn f() { loop { if break { } while break { } for i in break { } if (break { }) { } } }"
 
   testEach "struct literals stay unsupported inside a head's nested expressions" parseErrorDetails
     [ ("fn f() {if g(X {}) {}}", parseErrorAt (1, 14) (1, 15) "Struct literal expressions are not yet supported.")

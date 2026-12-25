@@ -16,10 +16,11 @@ import Compiler.Frontend.Syntax.Operator
 -- TcType mirrors LeafType constructor for constructor, but may still contain
 -- unknowns while a function body or const initializer is still being checked:
 -- an unknown type (TcVariable), such as the type of an unsuffixed literal, of the
--- elements of an empty array, of an unannotated, uninitialized local, or of a part
--- that a pattern takes from a value whose type is still open; and the quantum usage
--- of an owned qbit whose type was fixed from a referenced type, which states no
--- quantum usage (UnknownQuantumUsage).
+-- elements of an empty array, of an unannotated local without a value or with one
+-- that never finishes, of an operation that waits for an operand type
+-- (PendingOperation), or of a part that a pattern takes from a value whose type is
+-- still open; and the quantum usage of an owned qbit whose type was fixed from a
+-- referenced type, which states no quantum usage (UnknownQuantumUsage).
 --------------------------------------------------------------------------------
 
 public export
@@ -30,7 +31,8 @@ data TcQuantumUsage
 -- The set of types that an unknown type (TcVariable) may still turn out to be.
 public export
 data TypeVariableDomain
-  = AnyTypeDomain                            -- any type, such as that of an empty array's elements or of an unannotated, uninitialized local; has no default
+  = AnyTypeDomain                            -- any type, such as that of an empty array's elements or of an unannotated, uninitialized local; has no default,
+                                             -- except that one given to a value of type `!` defaults to `!` (InferenceState.variablesDefaultingToNever)
   | IntegerLiteralDomain                     -- any integer type or bit, defaults to i32
   | FloatLiteralDomain                       -- f32, f64, angle32 or angle64, defaults to f64
 
@@ -71,7 +73,9 @@ data InferenceVariableState
 -- hasOwnedQbit in Compiler.Frontend.TypeChecker.Type. resolvedTcTypeToDiagnosticLeafType
 -- gives the LeafType a diagnostic shows: an open {integer} variable shows as i32, an open
 -- {float} one as f64 and an unknown quantum usage as linear, and a type holding an open
--- general variable has none.
+-- general variable has none. leafTypeToShowInError in
+-- Compiler.Frontend.TypeChecker.InferenceVariables adds that an open general variable that
+-- defaults to `!` shows as `!`.
 --------------------------------------------------------------------------------
 
 export

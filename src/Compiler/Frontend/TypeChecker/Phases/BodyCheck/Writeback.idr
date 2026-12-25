@@ -20,6 +20,7 @@ import Compiler.Frontend.TypeChecker.Phases.BodyCheck.AggregateRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ReferenceRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.AssignmentRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ControlFlowRules
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.PendingOperations
 import Compiler.Frontend.TypeChecker.TypeError
 
 %default total
@@ -29,8 +30,10 @@ import Compiler.Frontend.TypeChecker.TypeError
 --------------------------------------------------------------------------------
 
 ||| Writeback for the body, const initializer or isolated constant expression just
-||| checked, in this order: default every open variable that has a default, and report a
-||| general variable still open as CannotInferType at its report span; check the recorded
+||| checked, in this order: default every open variable that has a default; complete the
+||| pending operations whose operand types that decides, which may leave new variables to
+||| default, and report a general variable still open as CannotInferType at its report span,
+||| so that no operation is left pending; check the recorded
 ||| `linear` qualifiers, apply each deferred type rule check's rule to its operands' final
 ||| types, and range-check the integer literals typed by a variable, now that their types
 ||| are final; commit expression, pattern and binder types, and classify the storage of each
@@ -38,6 +41,8 @@ import Compiler.Frontend.TypeChecker.TypeError
 export
 writeBackInferenceResults : StateT TypeCheckerState (Either CheckFailure) ()
 writeBackInferenceResults = do
+  ignore (liftInferenceOperationIntoTypeChecker defaultOpenVariables)
+  completePendingOperations
   openGeneralVariableId <- liftInferenceOperationIntoTypeChecker defaultOpenVariables
   checkerState <- get
   let inferenceState = checkerState.inferenceState
@@ -89,11 +94,7 @@ writeBackInferenceResults = do
         UnaryBorrow SharedBorrow => unreachable __FILE__ {function = "writeBackInferenceResults"} {reason = "a shared borrow is never a deferred type rule check"}
         UnaryDereference => ignore (typeDereference operationSpan operandType)
     checkDeferredTypeRuleCheck (DeferredBinaryOperatorCheck operationSpan writtenOperator binaryOperator leftType rightType) =
-      if binaryOperator `elem` [BinaryAdd, BinarySubtract, BinaryMultiply, BinaryDivide, BinaryRemainder]
-        then ignore (typeArithmeticOperation writtenOperator binaryOperator operationSpan leftType rightType)
-        else if binaryOperator `elem` [BinaryShiftLeft, BinaryShiftRight]
-          then ignore (typeShiftOperation writtenOperator binaryOperator operationSpan leftType rightType)
-          else unreachable __FILE__ {function = "writeBackInferenceResults"} {reason = "only arithmetic operators and shifts record a deferred binary operator check"}
+      ignore (typeBinaryOperation writtenOperator binaryOperator operationSpan leftType rightType)
     checkDeferredTypeRuleCheck (DeferredCastCheck castSpan sourceType targetLeafType) =
       ignore (typeCast castSpan sourceType targetLeafType)
     -- The literal has the type of its suffix, the type expected of it or the type of its

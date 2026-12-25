@@ -44,6 +44,7 @@ import Compiler.Frontend.TypeChecker.Phases.BodyCheck.CallRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.BuiltinCallRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ControlFlowRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.BindingRules
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.PendingOperations
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Writeback
 import Compiler.Frontend.TypeChecker.TypeError
 import Compiler.Frontend.TypeChecker.WrittenTypes
@@ -98,7 +99,10 @@ checkInIsolatedConstContext checkConstantExpression = do
 
 mutual
   ||| Infers an expression's type and records it for the expression's node. An expression
-  ||| of type `!` never finishes, so the path through it has diverged, as in Rust.
+  ||| of type `!` never finishes, so the path through it has diverged, as in Rust. A name does
+  ||| not have that type after `let a = return;`: its open type only defaults to `!`. The
+  ||| expression may have decided the operand types of earlier operations, which are then
+  ||| completed, so that the rule that uses the expression sees their types.
   inferExpression : ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) TcType
   inferExpression (MkAstNode expressionInfo expressionMetadata expressionNode) = do
     expressionType <- inferExpressionNodeType expressionInfo expressionNode
@@ -106,6 +110,7 @@ mutual
     case expressionType of
       TcNeverType => setCurrentPathDiverges True
       _ => pure ()
+    completePendingOperations
     pure expressionType
 
   ||| The type of one expression node; inferExpression records it.
@@ -132,7 +137,11 @@ mutual
       ExprBuiltin builtin => reportBuiltinOutsideCalleePosition expressionInfo.span builtin
       ExprSelf selfReceiver => notImplemented __FILE__ {function = "inferExpression"} {feature = "self"}
       ExprParenthesized inner => unreachable __FILE__ {function = "inferExpression"} {reason = "parenthesized expressions should have been removed during the desugaring phase"}
-      ExprTuple elements => TcTupleType <$> traverse inferSizedNestedExpression elements
+      ExprTuple elements => do
+        elementTypes <- traverse inferSizedNestedExpression elements
+        openedElementTypes <- liftInferenceOperationIntoTypeChecker $
+          traverse (\(element, elementType) => openTypeIfNever element.astInfo.span elementType) (zip elements elementTypes)
+        pure (TcTupleType openedElementTypes)
       -- An empty array gets a general element variable, which an expected type or a
       -- later use may solve. Otherwise the elements' types are joined, so a mismatch
       -- is reported at the first element that does not fit the ones before it, or, as
@@ -150,6 +159,7 @@ mutual
               foldlM
                 (\elementsJoinedSoFar, laterElement => do
                   laterElementType <- inferLaterJoinedValue elementsJoinedSoFar.typeOfFirstValue (assert_smaller expressionNode laterElement)
+                  checkUnaryOperationsWhereTypeIsExpected False laterElement
                   checkValueTypeHoldsNoSliceByValue laterElement.astInfo.span laterElementType
                   referenceTypesToReachLaterElement <- referenceTypesToReachPlace laterElement
                   let laterElementValue = MkJoinedValue laterElement.astInfo.nodeId laterElement.astInfo.span referenceTypesToReachLaterElement {isReborrowed = False}
@@ -158,9 +168,11 @@ mutual
                 remainingElements
             checkReborrowsOfCompletedJoin joinedElements
             recordReborrowsOfCompletedJoin joinedElements
-            pure (TcArrayType joinedElements.commonType (length elements))
+            elementType <- liftInferenceOperationIntoTypeChecker (openTypeIfNever expressionInfo.span joinedElements.commonType)
+            pure (TcArrayType elementType (length elements))
       ExprRepeatedArray element count => do
-        elementType <- inferSizedNestedExpression element
+        inferredElementType <- inferSizedNestedExpression element
+        elementType <- liftInferenceOperationIntoTypeChecker (openTypeIfNever element.astInfo.span inferredElementType)
         repeatCount <- evalConstExprNat count
         checkRepeatedElementTypeIsCopyable element.astInfo.span repeatCount elementType
         pure (TcArrayType elementType repeatCount)
@@ -200,17 +212,9 @@ mutual
           (UnaryNegate, _) => do
             operandType <- inferNestedExpression operand
             typeNegation expressionInfo.span operandType
-          -- As in Rust, `!` rejects a local of type `!` and a part of one, though it accepts
-          -- an operand that never finishes: `!return 1` is valid, and `!a` after `let a =
-          -- return 1;` is not.
-          (UnaryLogicalNot, MkAstNode _ _ operandNode) => do
+          (UnaryLogicalNot, _) => do
             operandType <- inferNestedExpression operand
-            resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables operandType)
-            case (resolvedOperandType, operandNode) of
-              (TcNeverType, ExprName _) => reportInvalidUnaryOperand UnaryLogicalNot expressionInfo.span resolvedOperandType
-              (TcNeverType, ExprIndex _ _) => reportInvalidUnaryOperand UnaryLogicalNot expressionInfo.span resolvedOperandType
-              (TcNeverType, ExprTupleIndex _ _) => reportInvalidUnaryOperand UnaryLogicalNot expressionInfo.span resolvedOperandType
-              _ => typeLogicalNot expressionInfo.span operandType
+            typeLogicalNot expressionInfo.span operandType
           (UnaryBorrow borrowKind, _) => do
             borrowedType <- inferNestedExpression operand
             referenceType <- typeBorrow expressionInfo.span borrowKind borrowedType
@@ -224,31 +228,35 @@ mutual
       -- The right operand of `&&` and `||` may not run, so, as in Rust, the path after the
       -- operator has diverged only when it had diverged after the left operand.
       ExprBinary (MkAstNode _ _ binaryOperator) left right => do
-        leftType <- inferNestedExpression left
+        let operandsAreExpectedToBeBool = binaryOperator `elem` [BinaryLogicalAnd, BinaryLogicalOr]
+        leftType : TcType <-
+          if operandsAreExpectedToBeBool
+            then inferExpressionGivingExpectedTypeToOpenType (TcPrimitiveType TypPrimBool) (assert_smaller expressionNode left)
+            else inferNestedExpression left
         checkerStateAfterLeftOperand <- get
         let pathDivergedAfterLeftOperand = checkerStateAfterLeftOperand.inferenceState.currentPathDiverges
-        rightType <- inferNestedExpression right
-        when (binaryOperator `elem` [BinaryLogicalAnd, BinaryLogicalOr]) $
+        let operandsAreCompared = binaryOperator `elem` [BinaryEqual, BinaryNotEqual, BinaryLess, BinaryLessEqual, BinaryGreater, BinaryGreaterEqual]
+        resolvedLeftType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables leftType)
+        let maybeTypeToCheckRightAgainst : Maybe TcType = if operandsAreCompared then typeRightOperandOfComparisonIsCheckedAgainst binaryOperator resolvedLeftType else Nothing
+        rightType : TcType <-
+          case maybeTypeToCheckRightAgainst of
+            Just expectedRightType => do
+              checkNestedExpression expectedRightType right
+              pure expectedRightType
+            Nothing =>
+              if operandsAreExpectedToBeBool
+                then inferExpressionGivingExpectedTypeToOpenType (TcPrimitiveType TypPrimBool) (assert_smaller expressionNode right)
+                else do
+                  inferredRightType <- inferNestedExpression right
+                  checkUnaryOperationsWhereTypeIsExpected False right
+                  -- A right operand of type `!` takes the type that the left one compares with,
+                  -- as in `c == return`, and defaults to `!` where that decides none.
+                  if operandsAreCompared
+                    then liftInferenceOperationIntoTypeChecker (openTypeIfNever right.astInfo.span inferredRightType)
+                    else pure inferredRightType
+        when operandsAreExpectedToBeBool $
           setCurrentPathDiverges pathDivergedAfterLeftOperand
-        case binaryOperator of
-          BinaryAdd => typeArithmeticOperation (show binaryOperator) binaryOperator expressionInfo.span leftType rightType
-          BinarySubtract => typeArithmeticOperation (show binaryOperator) binaryOperator expressionInfo.span leftType rightType
-          BinaryMultiply => typeArithmeticOperation (show binaryOperator) binaryOperator expressionInfo.span leftType rightType
-          BinaryDivide => typeArithmeticOperation (show binaryOperator) binaryOperator expressionInfo.span leftType rightType
-          BinaryRemainder => typeArithmeticOperation (show binaryOperator) binaryOperator expressionInfo.span leftType rightType
-          BinaryBitAnd => typeBitwiseOperation (show binaryOperator) binaryOperator expressionInfo.span leftType rightType
-          BinaryBitOr => typeBitwiseOperation (show binaryOperator) binaryOperator expressionInfo.span leftType rightType
-          BinaryBitXor => typeBitwiseOperation (show binaryOperator) binaryOperator expressionInfo.span leftType rightType
-          BinaryLogicalAnd => typeLogicalOperation binaryOperator expressionInfo.span leftType rightType
-          BinaryLogicalOr => typeLogicalOperation binaryOperator expressionInfo.span leftType rightType
-          BinaryEqual => typeComparisonOperation binaryOperator expressionInfo.span leftType rightType
-          BinaryNotEqual => typeComparisonOperation binaryOperator expressionInfo.span leftType rightType
-          BinaryGreater => typeComparisonOperation binaryOperator expressionInfo.span leftType rightType
-          BinaryGreaterEqual => typeComparisonOperation binaryOperator expressionInfo.span leftType rightType
-          BinaryLess => typeComparisonOperation binaryOperator expressionInfo.span leftType rightType
-          BinaryLessEqual => typeComparisonOperation binaryOperator expressionInfo.span leftType rightType
-          BinaryShiftLeft => typeShiftOperation (show binaryOperator) binaryOperator expressionInfo.span leftType rightType
-          BinaryShiftRight => typeShiftOperation (show binaryOperator) binaryOperator expressionInfo.span leftType rightType
+        typeBinaryOperation (show binaryOperator) binaryOperator expressionInfo.span leftType rightType
       -- As in Rust, both endpoints have one type, the range's element type: the end is
       -- checked against the start's type. Endpoints may have any type; `for` and
       -- indexing constrain it where the range is used. The parser rejects `a..=` and
@@ -259,23 +267,20 @@ mutual
         case (maybeStart, maybeEnd) of
           (Just start, Just end) => do
             startType <- inferSizedNestedExpression start
-            resolvedStartType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables startType)
-            case resolvedStartType of
-              -- A start of type `!` never produces a value, so, as in Rust, the end alone
-              -- gives the element type: `(return 1)..5` has the type of `5`.
-              TcNeverType => do
-                endType <- inferSizedNestedExpression end
-                pure (TcRangeType (BoundedRange rangeOperator) endType)
-              _ => do
-                checkNestedExpression startType end
-                checkValueTypeHoldsNoSliceByValue end.astInfo.span startType
-                pure (TcRangeType (BoundedRange rangeOperator) startType)
+            -- A start of type `!` never produces a value, so, as in Rust, the end decides
+            -- the element type: `(return 1)..5` has the type of `5`.
+            elementType <- liftInferenceOperationIntoTypeChecker (openTypeIfNever end.astInfo.span startType)
+            checkNestedExpression elementType end
+            checkValueTypeHoldsNoSliceByValue end.astInfo.span elementType
+            pure (TcRangeType (BoundedRange rangeOperator) elementType)
           (Just start, Nothing) => do
             startType <- inferSizedNestedExpression start
-            pure (TcRangeType FromRange startType)
+            elementType <- liftInferenceOperationIntoTypeChecker (openTypeIfNever start.astInfo.span startType)
+            pure (TcRangeType FromRange elementType)
           (Nothing, Just end) => do
             endType <- inferSizedNestedExpression end
-            pure (TcRangeType (ToRange rangeOperator) endType)
+            elementType <- liftInferenceOperationIntoTypeChecker (openTypeIfNever end.astInfo.span endType)
+            pure (TcRangeType (ToRange rangeOperator) elementType)
           -- `..` has no endpoint to give it an element type. Its only use is as a slice
           -- index, so its element type is the index type `usize`.
           (Nothing, Nothing) => pure (TcRangeType FullRange (TcPrimitiveType TypPrimUsize))
@@ -287,7 +292,9 @@ mutual
         giveUnsuffixedFloatLiteralItsCastTargetType operand sourceType targetLeafType
         typeCast expressionInfo.span sourceType targetLeafType
       ExprBlock block => inferBlockType block
-      ExprIf ifNode => (.commonType) <$> inferClassicalIfType ifNode
+      ExprIf ifNode => do
+        joinedBranches <- inferClassicalIfType ifNode
+        liftInferenceOperationIntoTypeChecker (openTypeIfNever expressionInfo.span joinedBranches.commonType)
       ExprQIf ifNode => notImplemented __FILE__ {function = "inferExpression"} {feature = "qif"}
       ExprSIf ifNode => notImplemented __FILE__ {function = "inferExpression"} {feature = "sif"}
       ExprMatch matchNode => notImplemented __FILE__ {function = "inferExpression"} {feature = "match"}
@@ -312,7 +319,7 @@ mutual
         case checkerStateAfterBody.inferenceState.enclosingLoops of
           ValueLoop (Just joinedBreakValueType) :: _ => do
             setCurrentPathDiverges (pathDivergedBeforeLoop || not checkerStateAfterBody.inferenceState.innermostLoopHasBreakThatLetsItFinish)
-            pure joinedBreakValueType
+            liftInferenceOperationIntoTypeChecker (openTypeIfNever expressionInfo.span joinedBreakValueType)
           ValueLoop Nothing :: _ => do
             setCurrentPathDiverges True
             pure TcNeverType
@@ -338,8 +345,7 @@ mutual
         checkerStateAfterIterable <- get
         let pathDivergedAfterIterable = checkerStateAfterIterable.inferenceState.currentPathDiverges
         elementType <- forLoopElementType iterable.astInfo.span iterableType
-        matchedElementType <- matchedTypeWithNeverTypesOpened forPattern elementType
-        recordLetPatternType [] forPattern matchedElementType
+        recordLetPatternType [] forPattern elementType
         pushEnclosingLoop UnitLoop
         bodyType <- inferBlockType forBody
         checkAssignabilityAndRecordCoercions (blockTailSpanOrBlockSpan forBody) (blockTailNodeIdOrBlockNodeId forBody) TcUnitType bodyType
@@ -387,6 +393,7 @@ mutual
                 (Nothing, _, _) => pure TcUnitType
                 (Just value, TcNeverType, False) => inferNestedExpression value
                 (Just value, typeOfFirstValue, _) => inferLaterJoinedValue typeOfFirstValue (assert_smaller expressionNode value)
+            traverse_ (checkUnaryOperationsWhereTypeIsExpected False) breakValue
             checkValueTypeHoldsNoSliceByValue breakValueSpan breakValueType
             checkerStateAfterBreakValue <- get
             unless checkerStateAfterBreakValue.inferenceState.currentPathDiverges $
@@ -413,6 +420,7 @@ mutual
                 (Just value, Nothing) => inferNestedExpression value
                 (Just value, Just TcNeverType) => inferNestedExpression value
                 (Just value, Just typeOfEarlierBreaks) => inferLaterJoinedValue typeOfEarlierBreaks (assert_smaller expressionNode value)
+            traverse_ (checkUnaryOperationsWhereTypeIsExpected False) breakValue
             checkValueTypeHoldsNoSliceByValue breakValueSpan breakValueType
             checkerStateAfterBreakValue <- get
             unless checkerStateAfterBreakValue.inferenceState.currentPathDiverges $
@@ -471,6 +479,7 @@ mutual
       inferSizedNestedExpression : ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) TcType
       inferSizedNestedExpression nestedExpression = do
         nestedExpressionType <- inferNestedExpression nestedExpression
+        checkUnaryOperationsWhereTypeIsExpected False nestedExpression
         checkValueTypeHoldsNoSliceByValue nestedExpression.astInfo.span nestedExpressionType
         pure nestedExpressionType
 
@@ -496,6 +505,40 @@ mutual
             pure (TcPrimitiveType TypPrimParam)
           (MkAstNode _ _ (ExprName _), _) => liftTypeError (WrongArgumentCount 1 (length callArguments) expressionInfo.span)
           _ => unreachable __FILE__ {function = "inferExpression"} {reason = "isPreludeParamFunction recognizes only a name as the Param callee"}
+
+  ||| Infers an expression where `expectedType` is expected. When its type is open, it becomes
+  ||| the expected type. As in Rust, the type expected of `-e` or `!e` is also expected of a
+  ||| block, an `if`, a `loop` or another `-` or `!` in `e`, whose type must then fit too, but
+  ||| does not decide the type of a name or of a part of one: after `let v = [];`, `let b: bool
+  ||| = !{ v[i] };` makes the elements of `v` `bool`s, and `let b: bool = !v[i];` is
+  ||| CannotInferType.
+  inferExpressionGivingExpectedTypeToOpenType : (expectedType : TcType) -> ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) TcType
+  inferExpressionGivingExpectedTypeToOpenType expectedType expression@(MkAstNode expressionInfo _ expressionNode) = do
+    expectedTypeIsKnown <- typeHoldsNoOpenGeneralVariable expectedType
+    expressionType : TcType <-
+      case expressionNode of
+        ExprUnary (MkAstNode _ _ UnaryNegate) operand =>
+          if typeExpectedOfUnaryOperationReachesOperand expectedTypeIsKnown operand
+            then do
+              operandType <- inferExpressionGivingExpectedTypeToOpenType expectedType (assert_smaller expression operand)
+              negationType <- typeNegation expressionInfo.span operandType
+              recordExpressionType expressionInfo.nodeId negationType
+              pure negationType
+            else inferExpression expression
+        ExprUnary (MkAstNode _ _ UnaryLogicalNot) operand =>
+          if typeExpectedOfUnaryOperationReachesOperand expectedTypeIsKnown operand
+            then do
+              operandType <- inferExpressionGivingExpectedTypeToOpenType expectedType (assert_smaller expression operand)
+              logicalNotType <- typeLogicalNot expressionInfo.span operandType
+              recordExpressionType expressionInfo.nodeId logicalNotType
+              pure logicalNotType
+            else inferExpression expression
+        _ => do
+          inferredType <- inferExpression expression
+          giveExpectedTypeToOpenType expressionInfo.span expectedType inferredType
+          pure inferredType
+    checkUnaryOperationsWhereTypeIsExpected expectedTypeIsKnown expression
+    pure expressionType
 
   ||| A call of a declared function or of a function-typed value. The callee is typed first,
   ||| so a callee that cannot be called is reported before the argument count, and the
@@ -526,7 +569,8 @@ mutual
             recordCallResolution callInfo.nodeId callResolution
             pure resultType
 
-  ||| As in Rust, a block with a tail has the tail's type, even when the tail is unreachable.
+  ||| As in Rust, a block with a tail has the tail's type, even when the tail is unreachable,
+  ||| but the type of a tail that never finishes is left open, as openTypeIfNever says.
   ||| A block without a tail is `!` when its path has diverged, and `()` otherwise. A block
   ||| starts on a path that has not diverged, so an unreachable block still has its own type.
   ||| The block produces its tail's value, so the tail may not be an unsized slice.
@@ -541,7 +585,7 @@ mutual
         Just tailExpression => do
           tailType <- inferExpression (assert_smaller block tailExpression)
           checkValueTypeHoldsNoSliceByValue tailExpression.astInfo.span tailType
-          pure tailType
+          liftInferenceOperationIntoTypeChecker (openTypeIfNever tailExpression.astInfo.span tailType)
         Nothing => do
           checkerStateAfterStatements <- get
           pure (if checkerStateAfterStatements.inferenceState.currentPathDiverges then TcNeverType else TcUnitType)
@@ -552,7 +596,7 @@ mutual
 
   checkCondition : (constructName : String) -> (condition : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) ()
   checkCondition constructName condition@(MkAstNode conditionInfo _ _) = do
-    conditionType <- inferExpression condition
+    conditionType <- inferExpressionGivingExpectedTypeToOpenType (TcPrimitiveType TypPrimBool) condition
     checkConditionType constructName conditionInfo.span conditionInfo.nodeId conditionType
 
   ||| An `if` with an `else` joins the types of its branches, reporting a mismatch at the
@@ -670,7 +714,7 @@ mutual
     resolvedFirstValueType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables firstValueType)
     case valueNode of
       ExprLoop loopBody => do
-        loopType <- inferLoopWithSuggestedType resolvedFirstValueType loopBody
+        loopType <- inferLoopWithSuggestedType resolvedFirstValueType valueInfo.span loopBody
         recordExpressionType valueInfo.nodeId loopType
         pure loopType
       _ =>
@@ -718,8 +762,8 @@ mutual
   ||| and the earlier values are then coerced to it: with `m`, `n: &mut i32` and `s: &i32`,
   ||| the loop in `[m, loop { if c { break n; } break s; }]` is a `&i32`. The path is tracked
   ||| as for a `loop` without a suggested type.
-  inferLoopWithSuggestedType : (suggestedType : TcType) -> (loopBody : Block ResolvedAstPhase) -> StateT TypeCheckerState (Either CheckFailure) TcType
-  inferLoopWithSuggestedType suggestedType loopBody = do
+  inferLoopWithSuggestedType : (suggestedType : TcType) -> (loopSpan : SourceSpan) -> (loopBody : Block ResolvedAstPhase) -> StateT TypeCheckerState (Either CheckFailure) TcType
+  inferLoopWithSuggestedType suggestedType loopSpan loopBody = do
     checkerStateBeforeLoop <- get
     let pathDivergedBeforeLoop = checkerStateBeforeLoop.inferenceState.currentPathDiverges
     let enclosingLoopHadBreakThatLetsItFinish = checkerStateBeforeLoop.inferenceState.innermostLoopHasBreakThatLetsItFinish
@@ -736,7 +780,9 @@ mutual
         setCurrentPathDiverges (pathDivergedBeforeLoop || not checkerStateAfterBody.inferenceState.innermostLoopHasBreakThatLetsItFinish)
         checkReborrowsOfCompletedJoin breakValues
         recordReborrowsOfCompletedJoin breakValues
-        pure (if aBreakHasBeenSeen then breakValues.commonType else TcNeverType)
+        if aBreakHasBeenSeen
+          then liftInferenceOperationIntoTypeChecker (openTypeIfNever loopSpan breakValues.commonType)
+          else pure TcNeverType
       _ => unreachable __FILE__ {function = "inferLoopWithSuggestedType"} {reason = "the loop's own ValueLoopWithSuggestedType is not the innermost enclosing loop after its body"}
 
   ||| Checks an expression against an expected type and records the expression's own type.
@@ -749,8 +795,10 @@ mutual
   ||| value, as in Rust, so that each of them may be coerced; their types are not joined.
   ||| An `if` and a `loop` do so only when the expected type holds no open general
   ||| variable. A borrow of a new value checks that value against the type that
-  ||| expectedTypeOfBorrowedOperand takes from the expected reference. Every other
-  ||| construct is inferred and then checked with checkAssignabilityAndRecordCoercions.
+  ||| expectedTypeOfBorrowedOperand takes from the expected reference. A `!`, and a `-` on
+  ||| anything but a literal, may pass the expected type on to their operand, as
+  ||| inferExpressionGivingExpectedTypeToOpenType says, and are then checked, as every other
+  ||| construct is once inferred, with checkAssignabilityAndRecordCoercions.
   ||| Every caller passes the expected type of a coercion site (such as an argument, an
   ||| annotated `let`, an assigned value, a constant's initializer, a returned value or a
   ||| `break` value) or of a part of one, so, as in Rust, a reference in a place is
@@ -884,6 +932,12 @@ mutual
           Nothing => do
             inferredType <- inferExpression resolvedExpression
             checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType inferredType
+      ExprUnary (MkAstNode _ _ UnaryNegate) _ => do
+        negationType <- inferExpressionGivingExpectedTypeToOpenType expectedType resolvedExpression
+        checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType negationType
+      ExprUnary (MkAstNode _ _ UnaryLogicalNot) _ => do
+        logicalNotType <- inferExpressionGivingExpectedTypeToOpenType expectedType resolvedExpression
+        checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType logicalNotType
       ExprMatch _ => notImplemented __FILE__ {function = "checkExpression"} {feature = "match"}
       -- Only this arm types a place, so it alone can reborrow one. A local's name or a call
       -- is reached through no reference, so the reborrow check accepts it. Both types are
@@ -986,9 +1040,9 @@ mutual
 
   ||| The qualifiers and the initializer marker are checked before the initializer. With an
   ||| annotation, the initializer is checked against it; without one, the initializer's type
-  ||| is inferred, and each `!` in it that the pattern gives a shape is opened. A binding
-  ||| without an initializer takes its annotation, or else a fresh general variable that
-  ||| later uses may constrain.
+  ||| is inferred, and left open by openTypeIfNever when the initializer never finishes. A
+  ||| binding without an initializer takes its annotation, or else a fresh general variable
+  ||| that later uses may constrain.
   checkLetStatement : LetBindingNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) ()
   checkLetStatement (MkLetBindingNode letQualifiers letPattern letTypeAnnotation letInitializer) = do
     traverse_ (checkStageOneLetQualifier letPattern.astInfo.nodeId) letQualifiers
@@ -1005,8 +1059,9 @@ mutual
         -- used through a reference.
         (Nothing, Just initializer) => do
           initializerType <- inferExpression (assert_smaller letInitializer initializer.initializerValue)
+          checkUnaryOperationsWhereTypeIsExpected False initializer.initializerValue
           checkValueTypeHoldsNoSliceByValue initializer.initializerValue.astInfo.span initializerType
-          matchedTypeWithNeverTypesOpened letPattern initializerType
+          liftInferenceOperationIntoTypeChecker (openTypeIfNever letPattern.astInfo.span initializerType)
         (Just expectedType, Nothing) => pure expectedType
         (Nothing, Nothing) => liftInferenceOperationIntoTypeChecker (freshTypeVariable letPattern.astInfo.span AnyTypeDomain)
     referenceTypesToReachInitializer <-
@@ -1066,39 +1121,27 @@ mutual
       AssignValue => do
         checkValueTypeHoldsNoSliceByValue targetInfo.span placeType
         checkExpression placeType assignmentValue
-      AssignAdd => checkCompoundAssignment typeArithmeticOperation BinaryAdd placeType
-      AssignSubtract => checkCompoundAssignment typeArithmeticOperation BinarySubtract placeType
-      AssignMultiply => checkCompoundAssignment typeArithmeticOperation BinaryMultiply placeType
-      AssignDivide => checkCompoundAssignment typeArithmeticOperation BinaryDivide placeType
-      AssignRemainder => checkCompoundAssignment typeArithmeticOperation BinaryRemainder placeType
-      AssignBitAnd => checkCompoundAssignment typeBitwiseOperation BinaryBitAnd placeType
-      AssignBitOr => checkCompoundAssignment typeBitwiseOperation BinaryBitOr placeType
-      AssignBitXor => checkCompoundAssignment typeBitwiseOperation BinaryBitXor placeType
-      AssignShiftLeft => checkCompoundAssignment typeShiftOperation BinaryShiftLeft placeType
-      AssignShiftRight => checkCompoundAssignment typeShiftOperation BinaryShiftRight placeType
+      AssignAdd => checkCompoundAssignment BinaryAdd placeType
+      AssignSubtract => checkCompoundAssignment BinarySubtract placeType
+      AssignMultiply => checkCompoundAssignment BinaryMultiply placeType
+      AssignDivide => checkCompoundAssignment BinaryDivide placeType
+      AssignRemainder => checkCompoundAssignment BinaryRemainder placeType
+      AssignBitAnd => checkCompoundAssignment BinaryBitAnd placeType
+      AssignBitOr => checkCompoundAssignment BinaryBitOr placeType
+      AssignBitXor => checkCompoundAssignment BinaryBitXor placeType
+      AssignShiftLeft => checkCompoundAssignment BinaryShiftLeft placeType
+      AssignShiftRight => checkCompoundAssignment BinaryShiftRight placeType
     unless writeCheckRecordedForWriteback $
       checkWriteThroughReferences targetInfo.span referenceTypesWrittenThrough
     where
-      -- The operand checks come first, so an open variable is reported at its binding, as
-      -- the rule would report it. The rule's result is the place's own type unless the
-      -- rule reads through the place, so rejecting such a place is enough for it to fit.
-      checkCompoundAssignment :
-           (operatorRule : String -> BinaryOperator -> SourceSpan -> TcType -> TcType -> StateT TypeCheckerState (Either CheckFailure) TcType)
-        -> BinaryOperator
-        -> (placeType : TcType)
-        -> StateT TypeCheckerState (Either CheckFailure) ()
-      checkCompoundAssignment operatorRule binaryOperator placeType = do
+      checkCompoundAssignment : BinaryOperator -> (placeType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+      checkCompoundAssignment binaryOperator placeType = do
         valueType <- inferExpression assignmentValue
-        checkOperandTypeCanBeInferred placeType
-        checkOperandTypeCanBeInferred valueType
-        resolvedPlaceType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables placeType)
-        case resolvedPlaceType of
-          TcReferenceType SharedBorrow referencedType =>
-            when (isJust (primitiveReadThroughReference referencedType)) $
-              reportInvalidBinaryOperands (show assignmentOperator) statementSpan placeType valueType
-          _ => pure ()
-        ignore (operatorRule (show assignmentOperator) binaryOperator statementSpan placeType valueType)
+        checkUnaryOperationsWhereTypeIsExpected False assignmentValue
+        checkCompoundAssignmentOperands (show assignmentOperator) binaryOperator statementSpan placeType valueType
 
+  ||| A statement may decide the operand types of operations before it, as `let d: [i32; 0] =
+  ||| v;` does for an earlier `v[i] + 1`, so they are completed after it.
   checkStatement : Statement ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) ()
   checkStatement (MkAstNode statementAstInfo (MkProvenanceMetadata provenance) statementNode) = do
     case statementNode of
@@ -1111,6 +1154,7 @@ mutual
         checkValueTypeHoldsNoSliceByValue statementExpression.astInfo.span statementType
       -- A block-like expression without `;` before the end of its block must be `()` or `!`, as in Rust.
       StatementExpression statementExpression => checkExpression TcUnitType statementExpression
+    completePendingOperations
 
 checkBlock : Block ResolvedAstPhase ->  StateT TypeCheckerState (Either CheckFailure) ()
 checkBlock (MkAstNode blockAstInfo (MkProvenanceMetadata provenance) (MkBlockNode blockInnerDocs blockStatements finalExpression)) = do

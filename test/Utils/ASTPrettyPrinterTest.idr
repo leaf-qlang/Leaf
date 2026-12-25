@@ -232,11 +232,23 @@ runASTPrettyPrinterTests = runTests $ Test.do
     printsAsWritten ("fn f() { g(x, return); h.m(return); let a = [1, return]; " ++
                      "let t = (1, return); let u = (return,); loop { g(break); } }")
 
-  -- After a `return` or `break` without a value, an operator, a postfix or the
-  -- `{` of a head would be read as the start of its value.
-  test "return and break without a value are parenthesized where something follows them" $
-    printsAsWritten ("fn f() { (return) + a; (return).m(); (return)[0]; let x = (return) as u8; let r = (return)..; " ++
-                     "if (return) { } loop { while (break) { } } }")
+  -- After a `return` or `break` without a value, a postfix, `..` or an operator
+  -- that begins an expression in Leaf or in Rust would be read as the start of
+  -- its value.
+  test "a break without a value is parenthesized where what follows could begin its value" $
+    let source = "fn f() { loop { (break) - a; (break) < a; (break) && a; (break).m(); (break)[0]; let r = (break)..; } }"
+        fragments = ["(break) - a", "(break) < a", "(break) && a", "(break).m()", "(break)[0]", "(break).."]
+    in (canonicalHasAll fragments source, roundTripFailures source) `shouldBe` (Right (), Right [])
+
+  test "a break without a value is not parenthesized before as, other operators and the block of a head" $
+    let source = ("fn f() { loop { (break) + a; (break) == a; let x = (break) as u8; " ++
+                  "if (break) { } while (break) { } for i in (break) { } } }")
+        fragments = ["break + a", "break == a", "break as u8", "if break {", "while break {", "for i in break {"]
+    in (canonicalHasAll fragments source, roundTripFailures source) `shouldBe` (Right (), Right [])
+
+  -- Unlike a `break`, a `return` in a head would read the block as its value.
+  test "a return without a value before the block of a head is parenthesized" $
+    showExpr PrettyLax (surface (ExprWhile (surface (ExprReturn Nothing)) emptyBlock)) `shouldBe` "while (return) { }"
 
   test "lists lose their trailing comma" $
     parseAndPrettyPrintLax "fn f() { g(x, y,); let a = [1, 2,]; let b = [1, return,]; }"
@@ -249,7 +261,8 @@ runASTPrettyPrinterTests = runTests $ Test.do
   -- before keywords, depends on these exact sets. If this fails, revisit those
   -- printer rules.
   test "the parser's terminator rules are the ones the printer is written for" $
-    (misclassified isOptionalValueTerminator [SymSemi, SymComma, SymRParen, SymRBracket, SymRBrace],
+    (misclassified isOptionalValueTerminator [ SymSemi, SymComma, SymRParen, SymRBracket, SymRBrace, SymSlash, SymPercent, SymPlus
+                                             , SymShr, SymCaret, SymEqEq, SymNotEq, SymLe, SymGt, SymGe ],
      misclassified isOpenRangeTerminator [SymSemi, SymComma, SymRParen, SymRBracket, SymRBrace])
       `shouldBe` ([], [])
 
@@ -261,6 +274,10 @@ runASTPrettyPrinterTests = runTests $ Test.do
 
   test "repeated prefix operators are spaced apart" $
     printsAsWritten "fn f() { - -x; a - - -b; & &x; !!x; }"
+
+  test "`&&` before an operand or a type is printed as two borrows" $
+    parseAndPrettyPrintLax "fn f(r: &&mut i32) { &&x; a && &&b; }"
+      `shouldBe` Right "fn f(r: & &mut i32) { & &x; a && & &b; }"
 
   test "a dereference needs no space after another prefix operator" $
     printsAsWritten "fn f() { **x; -*x; *-x; &*x; &mut *x; *&x; !*x; a * *b; }"

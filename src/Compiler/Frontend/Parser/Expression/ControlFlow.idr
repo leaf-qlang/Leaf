@@ -14,6 +14,7 @@ import Compiler.Frontend.Syntax.Pattern
 import Compiler.Frontend.Parser.Block
 import Compiler.Frontend.Parser.Error
 import Compiler.Frontend.Parser.Helper
+import Compiler.Frontend.Parser.Pattern
 import Compiler.Frontend.Parser.RuleTypes
 
 %default total
@@ -85,46 +86,41 @@ parseWhileExpression whileBounds smaller nodeId tokens suffix (SA recur) =
              finalNodeId)
             finalTokens
 
-||| Parses `name in expression` and a braced body after the `for` keyword.
+||| Parses `pattern in expression` and a braced body after the `for` keyword. The
+||| pattern is any that a `let` takes.
 ||| Tested by:
-||| `fn control() {loop {break}; while ready {continue}; for x in values {x}}`.
+||| `fn control() {for x in values {x}; for (a, _) in pairs {a}}`.
 export
 parseForExpression :
      {0 root : List (Bounded Token)}
   -> Bounds
   -> NestedRule True SurfaceExpr root
-parseForExpression _ _ _ [] _ _ = Fail0 (B EOI NoBounds)
-parseForExpression forBounds smaller nodeId
-    ((B (TokIdent binderText) binderBounds) ::
-     (B (TokKw KwIn) _) :: remaining) suffix (SA recur) =
+parseForExpression forBounds smaller nodeId tokens suffix acc@(SA recur) =
   let (expressionNodeId, afterExpressionNodeId) = reserveNodeId nodeId
-      (patternNodeId, afterPatternNodeId) = reserveNodeId afterExpressionNodeId
-      (binderName, afterNameNodeId) = makeName binderText binderBounds afterPatternNodeId
-      binderPattern = surfaceAstNode (MkAstInfo patternNodeId (sourceSpan binderBounds))
-                               (PatternName Nothing binderName)
-      0 iterableWithin = suffixWithinStrict (uncons $ uncons Same) suffix
-   in case succT $
-             smaller.entry HeadExpression afterNameNodeId remaining iterableWithin of
+   in case parsePattern afterExpressionNodeId tokens acc of
         Fail0 parseError => Fail0 parseError
-        Succ0 (iterable, afterIterableNodeId) afterIterable @{iterableSuffix} =>
-          case succT $
-                 parseBracedBlockWithin smaller afterIterableNodeId afterIterable
-                   (weaken (suffixWithinStrict iterableSuffix suffix))
-                   recur of
-            Fail0 parseError => Fail0 parseError
-            Succ0 (loopBody, finalNodeId) finalTokens =>
-              Succ0
-                (surfaceAstNode
-                  (MkAstInfo expressionNodeId
-                    (mergeSpans (sourceSpan forBounds) loopBody.astInfo.span))
-                  (ExprFor binderPattern iterable loopBody),
-                 finalNodeId)
-                finalTokens
-parseForExpression _ _ _ ((B (TokIdent _) _) :: (B token bounds) :: _) _ _ =
-  Fail0 (B (Expected ["in"] (describeToken token)) bounds)
-parseForExpression _ _ _ [B (TokIdent _) _] _ _ = Fail0 (B EOI NoBounds)
-parseForExpression _ _ _ ((B token bounds) :: _) _ _ =
-  Fail0 (B (Expected ["for loop binder name"] (describeToken token)) bounds)
+        Succ0 _ [] => Fail0 (B EOI NoBounds)
+        Succ0 (loopPattern, afterPatternNodeId) ((B (TokKw KwIn) _) :: afterIn) @{patternSuffix} =>
+          let 0 afterInSuffix = trans (uncons Same) patternSuffix
+              0 afterInWithin = suffixWithinStrict afterInSuffix suffix
+           in case smaller.entry HeadExpression afterPatternNodeId afterIn afterInWithin of
+                Fail0 parseError => Fail0 parseError
+                Succ0 (iterable, afterIterableNodeId) afterIterable @{iterableSuffix} =>
+                  let 0 afterIterableSuffix = trans iterableSuffix afterInSuffix
+                      0 afterIterableWithin = suffixWithinStrict afterIterableSuffix suffix
+                   in case parseBracedBlockWithin smaller afterIterableNodeId afterIterable
+                             (weaken afterIterableWithin) (recur @{afterIterableSuffix}) of
+                        Fail0 parseError => Fail0 parseError
+                        Succ0 (loopBody, finalNodeId) finalTokens @{bodySuffix} =>
+                          Succ0
+                            (surfaceAstNode
+                              (MkAstInfo expressionNodeId
+                                (mergeSpans (sourceSpan forBounds) loopBody.astInfo.span))
+                              (ExprFor loopPattern iterable loopBody),
+                             finalNodeId)
+                            finalTokens @{trans bodySuffix afterIterableSuffix}
+        Succ0 _ ((B unexpected unexpectedBounds) :: _) =>
+          Fail0 (B (Expected ["in"] (describeToken unexpected)) unexpectedBounds)
 
 ||| Parses a classical `if` after its keyword, including chained `else if` and
 ||| an optional `else` block.
@@ -197,11 +193,13 @@ parseIfExpression ifBounds smaller nodeId tokens suffix (SA recur) =
 parseOptionalExitExpression :
      {0 root : List (Bounded Token)}
   -> (Maybe SurfaceExpr -> ExpressionNode SurfaceAstPhase)
+  -> (blockIsNeverItsValue : Bool)
   -> Bounds
   -> NestedRule False SurfaceExpr root
-parseOptionalExitExpression makeExit keywordBounds smaller nodeId tokens suffix _ =
+parseOptionalExitExpression makeExit blockIsNeverItsValue keywordBounds smaller nodeId tokens suffix _ =
   let (expressionNodeId, afterExpressionNodeId) = reserveNodeId nodeId in
-  if nextTokenSatisfies isOptionalValueTerminator tokens
+  if nextTokenSatisfies isOptionalValueTerminator tokens ||
+     (blockIsNeverItsValue && nextTokenSatisfies (== TokSym SymLBrace) tokens)
     then
       Succ0
         (surfaceAstNode
@@ -221,14 +219,19 @@ parseOptionalExitExpression makeExit keywordBounds smaller nodeId tokens suffix 
              finalNodeId)
             finalTokens @{weaken valueSuffix}
 
-||| Parses the optional value of a `break` expression after its keyword.
-||| Tested by: `fn exits() {break 1; continue; return; return value}`.
+||| Parses the optional value of a `break` expression after its keyword. As in Rust, a
+||| `break` in the head of an `if`, `while` or `for` leaves the block after it to the
+||| head, so `if break { }` has an empty body. A `return` there takes the block as its
+||| value.
+||| Tested by: `fn exits() {break 1; continue; return; return value; if break {}}`.
 export
 parseBreakExpression :
      {0 root : List (Bounded Token)}
   -> Bounds
   -> NestedRule False SurfaceExpr root
-parseBreakExpression = parseOptionalExitExpression ExprBreak
+parseBreakExpression breakBounds smaller =
+  let blockIsNeverItsValue = not smaller.structLiteralsAllowed
+   in parseOptionalExitExpression ExprBreak blockIsNeverItsValue breakBounds smaller
 
 ||| Builds a value-less `continue` expression after its keyword.
 ||| Tested by: `fn exits() {break 1; continue; return; return value}`.
@@ -252,4 +255,6 @@ parseReturnExpression :
      {0 root : List (Bounded Token)}
   -> Bounds
   -> NestedRule False SurfaceExpr root
-parseReturnExpression = parseOptionalExitExpression ExprReturn
+parseReturnExpression =
+  let blockIsNeverItsValue = False
+   in parseOptionalExitExpression ExprReturn blockIsNeverItsValue

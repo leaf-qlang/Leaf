@@ -77,9 +77,23 @@ data DeferredTypeRuleCheck
   | DeferredConditionCheck String SourceSpan NodeId TcType                      -- construct name (if, while), condition span, condition node, condition type
   | DeferredRepeatedElementCheck SourceSpan Nat TcType                          -- element span, repeat count, element type
   | DeferredForRangeCheck SourceSpan TcType TcType                              -- iterable span, range type, range element type
-  | DeferredUnsizedValueCheck SourceSpan TcType                                 -- value span, type of a value that holds a slice whose element type is still open
+  | DeferredUnsizedValueCheck SourceSpan TcType                                 -- value span, type of a value that holds an open general variable
   | DeferredWriteThroughReferencesCheck SourceSpan (List TcType)                -- assignment target span, the reference types the write goes through
   | DeferredMutableBorrowThroughReferencesCheck SourceSpan (List TcType)        -- borrow span, the reference types the mutably borrowed place is reached through
+
+||| An operation that waits for an operand type: one of its operands has an open general type
+||| or is a reference to a value of one. As in Rust, later code may still decide the type:
+||| after `let v = [];`, the sum in `let b = v[i] + 1;` waits until `let d: [i32; 0] = v;`
+||| makes its left operand an `i32`. Until then its expression has the result type given here,
+||| which is `bool` for a comparison, `&&` and `||`, and otherwise open. completePendingOperations
+||| applies the operation's rule once the operand types are known.
+public export
+data PendingOperation
+  = PendingUnaryOperation SourceSpan UnaryOperator TcType TcType                  -- operation span, operator, operand type, result type
+  | PendingBinaryOperation SourceSpan String BinaryOperator TcType TcType TcType  -- operation span, operator as written (`+` or `+=`), operator, left and right operand types, result type
+  | PendingCompoundAssignment SourceSpan String BinaryOperator TcType TcType      -- assignment span, operator as written, operator, type of the assigned place, value type
+  | PendingIndexing SourceSpan TcType ResolvedExpr TcType TcType                  -- indexing span, type of the indexed value, index, index type, result type
+  | PendingForIteration SourceSpan TcType TcType                                  -- iterable span, iterable type, type of the elements that the loop takes
 
 public export
 record InferenceState where                                          -- per function, const initializer or isolated const context, emptied by writeback
@@ -100,16 +114,21 @@ record InferenceState where                                          -- per func
   deferredTypeRuleChecks      : List DeferredTypeRuleCheck           -- the checks left to writeback: type rules (operators, casts, conditions, repeat
                                                                      -- expressions, `for` ranges, unsized values, writes and mutable borrows through
                                                                      -- references) whose types were still open, and the range check of every float literal
+  pendingOperations           : List PendingOperation                -- the operations that wait for an operand type, the latest first
   enclosingLoops              : List LoopContext                     -- stack of loops surrounding the code that pass B is checking right now, innermost first
   linearQualifiers            : List (SourceSpan, NodeId)            -- each `let linear` qualifier's span and its pattern's NodeId, checked at writeback
   anyTypeDomainVariableSpans  : SortedMap Nat SourceSpan             -- where an error about each AnyTypeDomain variable is reported: CannotInferType when it stays
                                                                      -- open or an operand needs its type, UnsizedValue when it would take a slice type
   variablesWithLetReportSpan  : SortedSet Nat                        -- AnyTypeDomain variables whose report span a let already moved to its pattern
+  variablesDefaultingToNever  : SortedSet Nat                        -- AnyTypeDomain variables that were given to a value of type `!`: writeback fixes one that
+                                                                     -- is still open to `!`
+  variablesThatMayBecomeSlices : SortedSet Nat                       -- AnyTypeDomain variables that stand only for what an indexing with an index of open type
+                                                                     -- yields: a slice when the index turns out to be a range. Any other one stands for a value
 
  
 public export
 emptyInferenceState : InferenceState
-emptyInferenceState = MkInferenceState Nothing 0 False False empty empty empty empty [] [] [] [] empty Data.SortedSet.empty
+emptyInferenceState = MkInferenceState Nothing 0 False False empty empty empty empty [] [] [] [] [] empty Data.SortedSet.empty Data.SortedSet.empty Data.SortedSet.empty
 
 public export
 record TypeCheckerState where
@@ -205,6 +224,11 @@ export
 recordDeferredTypeRuleCheck : DeferredTypeRuleCheck -> StateT TypeCheckerState (Either CheckFailure) ()
 recordDeferredTypeRuleCheck deferredTypeRuleCheck =
   modify $ \currentState => { inferenceState.deferredTypeRuleChecks := deferredTypeRuleCheck :: currentState.inferenceState.deferredTypeRuleChecks } currentState
+
+export
+recordPendingOperation : PendingOperation -> StateT TypeCheckerState (Either CheckFailure) ()
+recordPendingOperation pendingOperation =
+  modify $ \currentState => { inferenceState.pendingOperations := pendingOperation :: currentState.inferenceState.pendingOperations } currentState
 
 export
 setCurrentPathDiverges : (pathDiverges : Bool) -> StateT TypeCheckerState (Either CheckFailure) ()
