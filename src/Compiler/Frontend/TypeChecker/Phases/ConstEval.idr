@@ -96,10 +96,11 @@ data PendingWork : (awaited : Type) -> Type where
 constEvaluationStepBudget : Nat
 constEvaluationStepBudget = 1000000
 
-||| Runs the evaluation of an expression with fresh local storage, until it has a
-||| value, an operation fails, or the step budget runs out, which is
-||| ConstEvaluationLimitExceeded at the expression. The value comes with the
-||| memory, whose storage its references reach, and the fuel left.
+||| Runs the evaluation of an expression with fresh local storage, until it has
+||| a value, it stops with an error or on a symbol that is not checked yet, or
+||| the step budget runs out, which is ConstEvaluationLimitExceeded at the
+||| expression. The value comes with the memory, whose storage its references
+||| reach, and the fuel left.
 runEvaluation : TypeCheckerState -> (evaluatedExpression : ResolvedExpr) -> Either CheckFailure (MachineValue, MachineMemory, Nat)
 runEvaluation checkerState evaluatedExpression =
   run constEvaluationStepBudget (evaluateExpression checkerState evaluatedExpression) NothingLeft (MkMachineMemory (MkMachineScope empty []) empty 0)

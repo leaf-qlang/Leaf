@@ -40,8 +40,8 @@ supportKindListsAreEqualAsSets : List SupportKind -> List SupportKind -> Bool
 supportKindListsAreEqualAsSets firstSupportKinds secondSupportKinds =
   all (`elem` secondSupportKinds) firstSupportKinds && all (`elem` firstSupportKinds) secondSupportKinds
 
-||| Whether a type, once resolved, holds no open general variable, so that every part of it is known
-||| (an open `{integer}` or `{float}` variable counts as known).
+||| Whether a type, once resolved, holds no open general variable, so that every part of it
+||| is known (an open `{integer}` or `{float}` variable counts as known).
 export
 typeHoldsNoOpenGeneralVariable : TcType -> StateT TypeCheckerState (Either CheckFailure) Bool
 typeHoldsNoOpenGeneralVariable tcType = do
@@ -369,9 +369,11 @@ reportCouldNotInferOperandType variableId = do
     Just reportSpan => liftTypeError (CannotInferType reportSpan)
     Nothing => unreachable __FILE__ {function = "reportCouldNotInferOperandType"} {reason = "general variable " ++ show variableId ++ " has no report span"}
 
-||| Whether an operation can apply its rule to an operand: False for one typed by a general
-||| variable that is still open, or by a reference to one, since an operator may read through
-||| a reference. An open `{integer}` or `{float}` variable counts as known.
+||| Whether an operand's type is known well enough for an operation to apply its rule: False
+||| for a general variable that is still open, and for a reference to one, since an operator
+||| may read through a reference. An open `{integer}` or `{float}` variable counts as known.
+||| A comparison and a unary operator need more, as
+||| decideOpenOperandTypesAndReturnWhetherBothAreKnown and unaryOperandTypeIsKnown say.
 export
 operandTypeIsKnown : (operandType : TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
 operandTypeIsKnown operandType = do

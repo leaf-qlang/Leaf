@@ -162,8 +162,8 @@ applyAngleOperator binaryOperator angleType (leftNumerator, leftDenominator) (ri
        BinaryLessEqual => MachineBool (leftScaledNumerator <= rightScaledNumerator)
        _ => unreachable __FILE__ {function = "applyAngleOperator"} {reason = "pass B applies only +, - and comparisons to two angles"}
 
-||| A binary operator other than `&&` and `||` on its two operands' values. Only an
-||| integer operation can fail.
+||| A binary operator other than `&&` and `||` on two numbers, `bit`s, angles or
+||| `bool`s. Only an integer operation can fail.
 export
 applyBinaryOperator : (operationSpan : SourceSpan) -> BinaryOperator -> (leftValue : MachineValue) -> (rightValue : MachineValue) -> Either TypeError MachineValue
 applyBinaryOperator operationSpan binaryOperator leftValue rightValue =
@@ -172,7 +172,7 @@ applyBinaryOperator operationSpan binaryOperator leftValue rightValue =
     (MachineInteger leftType leftInteger, MachineInteger _ rightInteger) => applyIntegerOperator operationSpan binaryOperator leftType leftInteger rightInteger
     (MachineFloat floatType leftFloat, MachineFloat _ rightFloat) => Right (applyFloatOperator binaryOperator floatType leftFloat rightFloat)
     (MachineAngle angleType leftAngle, MachineAngle _ rightAngle) => Right (applyAngleOperator binaryOperator angleType leftAngle rightAngle)
-    _ => unreachable __FILE__ {function = "applyBinaryOperator"} {reason = "pass B applies binary operators other than shifts only to two primitives of one type, and an operand is read through its reference before the operator applies"}
+    _ => unreachable __FILE__ {function = "applyBinaryOperator"} {reason = "pass B gives a shift two integers and every other binary operator two primitives of one type, read through their references first, except a comparison of other operands, which ConstEligibility rejects and KnownValuesCheck leaves unknown"}
 
 ||| An integer cast to a type other than its own: to an integer type, truncated
 ||| or extended by `truncateToIntegerType`; to `f64`, through Idris's own conversion,

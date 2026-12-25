@@ -39,7 +39,8 @@ import Compiler.Frontend.TypeChecker.Phases.ConstEval.Operations
 --   * a literal and a constant are known, and so is a local declared without
 --     `mut` once it is given a known value;
 --   * the result of an operator, a cast, a block, a projection or an `if` is
---     known when the values that decide it are;
+--     known when the values that decide it are, except that of a comparison of
+--     tuples, arrays or units, which in Rust is a call;
 --   * a tuple, an array and a repetition are known element by element;
 --   * anything else is unknown: a parameter, a `mut` local, the result of a call
 --     or a loop, a range, a reference with whatever is read through it, and,
@@ -213,8 +214,9 @@ checkShiftCount operationSpan shiftedType shiftCount =
     _ => unreachable __FILE__ {function = "checkShiftCount"} {reason = "pass B shifts only integers"}
 
 ||| The result of a binary operator other than `&&` and `||`, or the error it
-||| always fails with. It is known when both operands are; a division and a shift
-||| can fail on their right operand alone.
+||| always fails with. It is known when both operands are known primitives. A
+||| comparison of tuples, arrays or units is left unknown, since in Rust it is a
+||| call. A division and a shift can fail on their right operand alone.
 applyOperatorToKnownValues : (operationSpan : SourceSpan) -> BinaryOperator -> (leftType : LeafType) -> (leftValue : KnownValue) -> (rightValue : KnownValue) -> Either TypeError KnownValue
 applyOperatorToKnownValues operationSpan binaryOperator leftType leftValue rightValue =
   case (leftValue, rightValue) of
@@ -243,8 +245,9 @@ checkCompoundAssignment statementSpan assignmentOperator targetType assignedValu
     _ => Right ()
 
 ||| The element that `a[i]` reads. A known index is checked against an array's
-||| length, which its type gives, also behind references; a slice's length and a
-||| range index are left to the running program.
+||| length, which its type gives, also behind references. A slice's length is
+||| known only as the program runs, and a range index is not checked here:
+||| typeIndexing has checked the endpoints written as literals.
 elementAtKnownIndex : (indexingSpan : SourceSpan) -> (indexedType : LeafType) -> (indexedValue : KnownValue) -> (indexValue : KnownValue) -> Either TypeError KnownValue
 elementAtKnownIndex indexingSpan indexedType indexedValue indexValue =
   case indexValue of

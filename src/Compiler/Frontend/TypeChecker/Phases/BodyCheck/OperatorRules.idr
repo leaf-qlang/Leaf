@@ -29,11 +29,12 @@ reportInvalidUnaryOperand unaryOperator operationSpan resolvedOperandType = do
     Just operandLeafType => liftTypeError (InvalidUnaryOperand (show unaryOperator) operandLeafType operationSpan)
     Nothing => liftTypeError (CannotInferType operationSpan)
 
-||| The referent an operator reads through a reference: a classical primitive, or an
-||| {integer} or {float} variable. An operator's rule is applied only once the referent's type
-||| is known, so the variable is never an open general one. Leaf's `&qbit` is exclusive, not
-||| shared, so a qubit is not read through. Any other referent is not read through, and the
-||| operator rejects the reference itself.
+||| The referent that an arithmetic, bitwise, shift or unary operator reads through a
+||| reference: a classical primitive, or an {integer} or {float} variable. Leaf's `&qbit` is
+||| exclusive, not shared, so a qubit is not read through. Any other referent is not read
+||| through either, and the operator rejects the reference itself, once the referent's type
+||| is known. A comparison reads through references by its own rule,
+||| typeComparisonOperation.
 primitiveReadThroughReference : (resolvedReferencedType : TcType) -> Maybe TcType
 primitiveReadThroughReference resolvedReferencedType =
   case resolvedReferencedType of
@@ -340,9 +341,12 @@ typeShiftOperation writtenOperator shiftOperator operationSpan leftType rightTyp
 ||| As in Rust, the left operand of a comparison may decide open parts of the right operand's
 ||| type, once its own type is known: in `x == v[i]` with `x: i32`, the right operand becomes
 ||| an `i32`, and in `(x, 1) == v[i]` it becomes a tuple. Where the left operand compares with
-||| several types, as an array and a reference do by `==` and `!=`, only what their elements or
-||| referents compare with is decided: `&x == &v[i]` makes `v[i]` an `i32`, and with `r: &i32`,
-||| `r == v[i]` decides nothing. A right operand never decides the left one.
+||| several types, as an array and a reference do by `==` and `!=`, only what their elements
+||| or referents compare with is decided: `&x == &v[i]` makes `v[i]` an `i32`, and with
+||| `r: &i32`, `r == v[i]` decides nothing. A right operand in turn decides a general variable
+||| in the left one's type only where the left one, or an element or a referent of it, is
+||| known to compare with its own type alone: `(v[i], 1) == (x, 1)` makes `v[i]` an `i32`,
+||| while `v[i] == x` and `&v[i] == &x` leave it open.
 decideOpenRightOperandOfComparison : BinaryOperator -> (operationSpan : SourceSpan) -> (leftType : TcType) -> (rightType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 decideOpenRightOperandOfComparison comparisonOperator operationSpan leftType rightType = do
   resolvedLeftType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables leftType)

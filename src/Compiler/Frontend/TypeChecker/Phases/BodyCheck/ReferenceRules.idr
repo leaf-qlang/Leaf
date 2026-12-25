@@ -76,16 +76,16 @@ operandTypeFromExpectedReferencedType resolvedReferencedType operand@(MkAstNode 
 
 ||| The type to check a borrow's operand against where `expectedType` is expected of the
 ||| borrow, or Nothing when the operand keeps the type inferred for it. As in Rust, a
-||| borrow's operand is not coerced itself, but an operand that builds a new value takes
-||| the expected types of its parts, so that each part may be coerced: with `&[&[i32]]`
+||| borrow's operand is not coerced itself, but an operand that builds a new value takes the
+||| expected types of its parts, so that each part may be coerced: with `&[&[i32]]`
 ||| expected, both elements of `&[&[1, 2], &[3]]` become `&[i32]`. A tuple takes its
-||| component types, and an array the element type of an array or a slice type, whatever
-||| its length. A repetition, a block, an `if`, a `loop`, a `-` and a `!` take the whole type,
-||| unless it is a slice type, which none of them can have. An inner borrow does the same for its own
-||| operand and keeps its own type: `& &[1, 2]` is a `& &[i32; 2]`, and no `& &[i32]`.
-||| Every other operand, a place above all, keeps its own type. So does an operand whose
-||| expected type holds an open general variable, which the operand's first part would fix,
-||| or an owned qubit, whose quantum usage no referenced type states.
+||| component types, and an array the element type of an array or a slice type, whatever its
+||| length. A repetition, a block, an `if`, a `loop`, a `-` and a `!` take the whole type,
+||| unless it is a slice type, which none of them can have. An inner borrow does the same
+||| for its own operand and keeps its own type: `& &[1, 2]` is a `& &[i32; 2]`, and no
+||| `& &[i32]`. Every other operand, a place above all, keeps its own type. So does an
+||| operand whose expected type holds an open general variable, which the operand's first
+||| part would fix, or an owned qubit, whose quantum usage no referenced type states.
 export
 expectedTypeOfBorrowedOperand : (expectedType : TcType) -> (operand : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) (Maybe TcType)
 expectedTypeOfBorrowedOperand expectedType operand = do

@@ -287,8 +287,8 @@ valuesInOrder earlierValuesLastFirst (expression :: laterExpressions) = do
 
 ||| Evaluates a call of a prelude function or a builtin, whose operation is
 ||| applied to its arguments' values, evaluated left to right. `len` measures its
-||| argument's place, or the place its references lead to, so an array is not
-||| read and a slice, which has no value of its own, can be measured.
+||| argument's place, or the place its references lead to, so that a slice, which
+||| has no value of its own, can be measured.
 evaluateConstOperation : TypeTables -> (callInfo : AstInfo) -> ConstOperation -> List ResolvedExpr -> Evaluation MachineValue
 evaluateConstOperation typeTables callInfo constOperation arguments =
   case (constOperation, arguments) of

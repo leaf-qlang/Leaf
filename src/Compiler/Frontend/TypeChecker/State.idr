@@ -77,16 +77,21 @@ data DeferredTypeRuleCheck
   | DeferredConditionCheck String SourceSpan NodeId TcType                      -- construct name (if, while), condition span, condition node, condition type
   | DeferredRepeatedElementCheck SourceSpan Nat TcType                          -- element span, repeat count, element type
   | DeferredForRangeCheck SourceSpan TcType TcType                              -- iterable span, range type, range element type
-  | DeferredUnsizedValueCheck SourceSpan TcType                                 -- value span, type of a value that holds an open general variable
+  | DeferredUnsizedValueCheck SourceSpan TcType                                 -- value span, the value's type, which holds an open general variable
   | DeferredWriteThroughReferencesCheck SourceSpan (List TcType)                -- assignment target span, the reference types the write goes through
   | DeferredMutableBorrowThroughReferencesCheck SourceSpan (List TcType)        -- borrow span, the reference types the mutably borrowed place is reached through
 
-||| An operation that waits for an operand type: one of its operands has an open general type
-||| or is a reference to a value of one. As in Rust, later code may still decide the type:
-||| after `let v = [];`, the sum in `let b = v[i] + 1;` waits until `let d: [i32; 0] = v;`
-||| makes its left operand an `i32`. Until then its expression has the result type given here,
-||| which is `bool` for a comparison, `&&` and `||`, and otherwise open. completePendingOperations
-||| applies the operation's rule once the operand types are known.
+||| An operation that waits for the type of an operand, an index or an iterable: that type,
+||| or the type that an operand or an iterable refers to when it is a reference, is a
+||| general variable that is still open. A comparison also waits while any part of an
+||| operand type is one. A `-` or a `!` waits only while its operand is a reference to one,
+||| or a shared reference to an unsuffixed literal whose type is open: an operand whose own
+||| type is open is CannotInferType at once. As in Rust, later code may still decide the
+||| type: after `let v = [];`, the sum in `let b = v[i] + 1;` waits until
+||| `let d: [i32; 0] = v;` makes its left operand an `i32`. Until then an operation that is
+||| an expression has the result type given here, which is `bool` for a comparison, `&&` and
+||| `||`, and otherwise open. completePendingOperations applies the operation's rule once
+||| the types it waits for are known.
 public export
 data PendingOperation
   = PendingUnaryOperation SourceSpan UnaryOperator TcType TcType                  -- operation span, operator, operand type, result type

@@ -260,9 +260,9 @@ mutual
       -- As in Rust, both endpoints have one type, the range's element type: the end is
       -- checked against the start's type. Endpoints may have any type; `for` and
       -- indexing constrain it where the range is used. The parser rejects `a..=` and
-      -- `..=` without an end, so an inclusive operator always has one. A range holds its
-      -- endpoints by value, and when the start is a slice whose element type is still open,
-      -- checking the end may fix that type, so the slice is then reported at the end.
+      -- `..=` without an end, so an inclusive operator always has one. A range holds
+      -- its endpoints by value, and when the start's type is still open, checking the
+      -- end may show it to be or to hold a slice, which is then reported at the end.
       ExprRange maybeStart (MkAstNode _ _ rangeOperator) maybeEnd =>
         case (maybeStart, maybeEnd) of
           (Just start, Just end) => do
@@ -604,8 +604,9 @@ mutual
   ||| marked DesugaredElseBlock. Such an `if` has type `()`, so its block must be `()` or
   ||| `!`, as in Rust. The path after the `if` has diverged when the condition diverged or
   ||| every branch did; an `if` without `else` may skip its block. Returns the joined
-  ||| branches: their common type is the `if`'s type, and the branches of a chained `if` are
-  ||| among them, so a coercion to that type is recorded at each branch's own value.
+  ||| branches: their common type is the `if`'s type, which the caller leaves open when it
+  ||| is `!`, and the branches of a chained `if` are among them, so a coercion to that type
+  ||| is recorded at each branch's own value.
   inferClassicalIfType : ClassicalIfNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) ValuesJoinedSoFar
   inferClassicalIfType (MkClassicalIfNode ifCondition ifThenBlock ifElseBranch) = do
     checkCondition "if" ifCondition
@@ -797,14 +798,14 @@ mutual
   ||| variable. A borrow of a new value checks that value against the type that
   ||| expectedTypeOfBorrowedOperand takes from the expected reference. A `!`, and a `-` on
   ||| anything but a literal, may pass the expected type on to their operand, as
-  ||| inferExpressionGivingExpectedTypeToOpenType says, and are then checked, as every other
-  ||| construct is once inferred, with checkAssignabilityAndRecordCoercions.
-  ||| Every caller passes the expected type of a coercion site (such as an argument, an
-  ||| annotated `let`, an assigned value, a constant's initializer, a returned value or a
-  ||| `break` value) or of a part of one, so, as in Rust, a reference in a place is
-  ||| implicitly reborrowed where a reference is expected, and an exclusive one is
-  ||| recorded as such: `inc(rs[0])` borrows `&mut *rs[0]`. The explicit borrow's rule
-  ||| applies to a `&mut`: with `rs: &[&mut i32]` it is
+  ||| inferExpressionGivingExpectedTypeToOpenType says, and are then checked, as every
+  ||| other construct is once inferred, with checkAssignabilityAndRecordCoercions. Every
+  ||| caller passes the expected type of a coercion site (such as an argument, an
+  ||| annotated `let`, an assigned value, a constant's initializer, a returned value, a
+  ||| `break` value or the right operand of a comparison) or of a part of one, so, as in
+  ||| Rust, a reference in a place is implicitly reborrowed where a reference is expected,
+  ||| and an exclusive one is recorded as such: `inc(rs[0])` borrows `&mut *rs[0]`. The
+  ||| explicit borrow's rule applies to a `&mut`: with `rs: &[&mut i32]` it is
   ||| MutableBorrowThroughSharedReference at the place, as `inc(&mut *rs[0])` is. The
   ||| place's own reference is the `&mut` that the expected type requires, and
   ||| checkAssignabilityAndRecordCoercions checks any reference inside it, so only the
