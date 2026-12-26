@@ -114,6 +114,7 @@ unifyQuantumUsagesAndReturnWhetherTheyMatch expectedQuantumUsage actualQuantumUs
 ||| Gives every bare qubit, one without a quantum usage qualifier, in an owned position of
 ||| the type, one not behind a reference or inside a function type, a fresh unknown
 ||| quantum usage qualifier.
+export
 addUnknownQuantumUsageToBareOwnedQbits : (resolvedType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
 addUnknownQuantumUsageToBareOwnedQbits resolvedType =
   case resolvedType of

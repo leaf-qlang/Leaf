@@ -56,7 +56,7 @@ runTcTypeTests : IO Bool
 runTcTypeTests = runTests $ Test.do
 
   test "a value holds each component of its tuple type and the element type of its array, slice or range type" $
-    map (map show . partsHeldByValue) [tuple [i32, ref bool, i32], array u8 3, slice u8, range FullRange usize, linearQbit]
+    map (map show . partsHeldByValue) [tuple [i32, ref bool, i32], array u8 3, slice u8, range FullRange usize, affineQbit]
       `shouldBe` [map show (the (List TcType) [i32, ref bool, i32]), [show (the TcType u8)], [show (the TcType u8)], [show (the TcType usize)], [show (the TcType bareQbit)]]
 
   -- Owned qubits
@@ -109,7 +109,7 @@ runTcTypeTests = runTests $ Test.do
   test "the first slice held by value is the outermost one of the first part that has one" $
     map (map show . firstSliceTypeHeldByValue)
       [ slice i32, slice (slice i32), tuple [bool, ref (slice u8), array (slice i32) 2, slice bool]
-      , range FullRange (slice i32), TcQuantumQualifiedType (KnownQuantumUsage QuantumUsageLinear) (slice bareQbit) ]
+      , range FullRange (slice i32), TcQuantumQualifiedType (KnownQuantumUsage QuantumUsageAffine) (slice bareQbit) ]
       `shouldBe` map (Just . show) (the (List TcType) [slice i32, slice (slice i32), slice i32, slice i32, slice bareQbit])
 
   test "a slice behind a reference or in a function's signature is not held by value" $
@@ -142,12 +142,12 @@ runTcTypeTests = runTests $ Test.do
     map show (the (List TcType) [ref i32, ref (ref i32), ref (refMut i32), refMut i32, refMut (ref i32)])
       `shouldBe` ["&i32", "& &i32", "& &mut i32", "&mut i32", "&mut &i32"]
 
-  test "a known quantum usage is shown for an owned qubit and in a function's signature, but not behind a reference" $
+  test "a linear qubit is shown as `qbit`, and an affine one as `affine qbit` when it is owned or in a function's signature, but not behind a reference" $
     map show
       [ linearQbit, affineQbit, tuple [linearQbit, i32], TcQuantumQualifiedType (UnknownQuantumUsage 0) bareQbit
-      , ref linearQbit, refMut (tuple [linearQbit, i32]), ref (array linearQbit 2)
+      , ref affineQbit, refMut (tuple [affineQbit, i32]), ref (array linearQbit 2)
       , ref (fnType EffectUnitary [linearQbit] affineQbit) ]
       `shouldBe`
-      [ "linear qbit", "affine qbit", "(linear qbit, i32)", "qbit"
+      [ "qbit", "affine qbit", "(qbit, i32)", "qbit"
       , "&qbit", "&mut (qbit, i32)", "&[qbit; 2]"
-      , "&unitary fn(linear qbit) -> affine qbit" ]
+      , "&unitary fn(qbit) -> affine qbit" ]

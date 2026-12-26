@@ -39,6 +39,8 @@ data LeafType
 
 %runElab derive "LeafType" [Eq]
 
+||| Shows a type as an error message prints it. As in source code, a `qbit` without a
+||| qualifier is a linear one, so only `affine` is printed.
 export
 showLeafType : LeafType -> String
 showLeafType leafType =
@@ -61,7 +63,8 @@ showLeafType leafType =
         (case supportKinds of
            [] => ""
            declaredSupportKinds => " supports " ++ joinBy ", " (map show declaredSupportKinds))
-    LeafQuantumQualifiedType quantumUsageQualifier qualifiedType => show quantumUsageQualifier ++ " " ++ recur qualifiedType
+    LeafQuantumQualifiedType QuantumUsageLinear qualifiedType => recur qualifiedType
+    LeafQuantumQualifiedType QuantumUsageAffine qualifiedType => "affine " ++ recur qualifiedType
     LeafStringLiteralType => "string literal"
     LeafNeverType => "!"
   where

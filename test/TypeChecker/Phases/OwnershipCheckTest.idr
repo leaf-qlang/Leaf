@@ -159,6 +159,22 @@ partialMoveTests = Test.do
     typeCheckOutcome "fn f(qs: &[qbit]) { discard(qs[0]); }"
       `shouldBe` rejectedWith (MoveOutOfBorrow (spanAt 1 29))
 
+  test "an array of qubits cannot be moved out through a reference, wherever inference decides its type" $
+    ( typeCheckOutcome "fn f() { let r = &[[]]; let x = r[0]; let _: &[[qbit; 0]; 1] = r; let y = [x, r[0]]; }"
+    , typeCheckOutcome "fn f() { let r = &[[]]; let _: &[[qbit; 0]; 1] = r; let x = r[0]; let y = [x, r[0]]; }"
+    ) `shouldBe`
+      ( rejectedWith (MoveOutOfBorrow (spanAt 1 33))
+      , rejectedWith (MoveOutOfBorrow (spanAt 1 61))
+      )
+
+  test "a tuple component that holds qubits cannot be moved out through a reference, wherever inference decides its type" $
+    ( typeCheckOutcome "fn f() { let r = &([], 1); let x = r.0; let _: &([qbit; 0], i32) = r; let y = [x, r.0]; }"
+    , typeCheckOutcome "fn f() { let r = &([], 1); let _: &([qbit; 0], i32) = r; let x = r.0; let y = [x, r.0]; }"
+    ) `shouldBe`
+      ( rejectedWith (MoveOutOfBorrow (spanAt 1 36))
+      , rejectedWith (MoveOutOfBorrow (spanAt 1 66))
+      )
+
   test "a moved array element can be replaced at a constant index" $
     typeCheckOutcome "fn f() { let mut qs = qalloc(2); discard(qs[0]); qs[0] = qalloc(); discard(qs); }"
       `shouldBe` accepted

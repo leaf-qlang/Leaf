@@ -3065,43 +3065,38 @@ referenceTests = Test.do
       , accepted
       )
 
-  -- With `r: &[(qbit, i32); 0]` written, `p.0` is a `qbit` without a qualifier too.
-  test "a for over a borrowed array or slice gives no linear qubit, also when inference makes the array's qubits linear" $
+  -- In the next four tests, moving the qubit out through the reference is MoveOutOfBorrow in pass C.
+  test "a component of an element that a for takes from a borrowed array or slice is a linear qubit" $
     ( signaturesAndBodiesOutcome "fn f() { let e = []; let r = &e; let b: [(qbit, i32); 0] = e; for p in r { let u: qbit = p.0; } }"
     , signaturesAndBodiesOutcome "fn f() { let e = []; let r = &e[..]; let b: [(qbit, i32); 0] = e; for p in r { let u: qbit = p.0; } }"
     ) `shouldBe`
-      ( rejectedWith (TypeMismatch linearQbit bareQbit (spanAt 1 90))
-      , rejectedWith (TypeMismatch linearQbit bareQbit (spanAt 1 94))
-      )
+      (accepted, accepted)
 
-  -- With `r: &[qbit; 3]` written, `r[0]` is a `qbit` without a qualifier too.
-  test "an index through a reference gives no linear qubit, also when inference makes the qubits linear after the borrow" $
+  test "an index through a reference gives a linear qubit, wherever inference decides the type of the qubits" $
     ( signaturesAndBodiesOutcome "fn f(q: [qbit; 3]) { let x; let r = &x; x = q; let u: qbit = r[0]; }"
     , signaturesAndBodiesOutcome "fn f(q: [qbit; 3]) { let x; let r = &x; let s = &r; x = q; let u: qbit = s[0]; }"
     , signaturesAndBodiesOutcome "fn f(q: [(qbit, i32); 3]) { let x; let r = &x; x = q; let u: qbit = r[0].0; }"
     , signaturesAndBodiesOutcome "fn f(q: [qbit; 3]) { let x; let r = &x; x = q; let u: qbit = r[..][0]; }"
     , signaturesAndBodiesOutcome "fn f(i: usize) { let e = []; let r = &e[..]; let b: [qbit; 0] = e; let u: qbit = r[i]; }"
+    , signaturesAndBodiesOutcome "fn f() { let r = &[[]]; let x = r[0]; let s: &[[qbit; 0]; 1] = r; let y = [x, r[0]]; }"
+    , signaturesAndBodiesOutcome "fn f() { let r = &[[]]; let s: &[[qbit; 0]; 1] = r; let x = r[0]; let y = [x, r[0]]; }"
+    , bimap show (localBindingTypes "u") (signaturesAndBodiesTables "fn f(r: &[qbit; 3]) { let u = r[0]; }")
     ) `shouldBe`
-      ( rejectedWith (TypeMismatch linearQbit bareQbit (spanAt 1 62))
-      , rejectedWith (TypeMismatch linearQbit bareQbit (spanAt 1 74))
-      , rejectedWith (TypeMismatch linearQbit bareQbit (spanAt 1 69))
-      , rejectedWith (TypeMismatch linearQbit bareQbit (spanAt 1 62))
-      , rejectedWith (TypeMismatch linearQbit bareQbit (spanAt 1 82))
-      )
+      (accepted, accepted, accepted, accepted, accepted, accepted, accepted, Right [linearQbit])
 
-  test "an index through a reference that waits for the index's type gives no linear qubit either" $
+  test "an index through a reference that waits for the index's type gives a linear qubit too" $
     signaturesAndBodiesOutcome "fn f(q: [qbit; 3]) { let x; let r = &x; x = q; let mut a = return; let u: qbit = r[a]; a = 0; }"
-      `shouldBe` rejectedWith (TypeMismatch linearQbit bareQbit (spanAt 1 82))
+      `shouldBe` accepted
 
-  test "a tuple index through a reference gives no linear qubit, also when inference makes the qubit linear after the borrow" $
+  test "a tuple index through a reference gives a linear qubit, wherever inference decides the type of the qubit" $
     ( signaturesAndBodiesOutcome "fn f(t: (qbit, i32)) { let x; let r = &x; x = t; let u: qbit = r.0; }"
     , signaturesAndBodiesOutcome "fn f(t: (qbit, i32)) { let x; let r = &x; let s = &r; x = t; let u: qbit = s.0; }"
     , signaturesAndBodiesOutcome "fn f(t: ([qbit; 2], i32)) { let x; let r = &x; x = t; let u: qbit = r.0[1]; }"
+    , signaturesAndBodiesOutcome "fn f() { let r = &([], 1); let x = r.0; let s: &([qbit; 0], i32) = r; let y = [x, r.0]; }"
+    , signaturesAndBodiesOutcome "fn f() { let r = &([], 1); let s: &([qbit; 0], i32) = r; let x = r.0; let y = [x, r.0]; }"
+    , bimap show (localBindingTypes "u") (signaturesAndBodiesTables "fn f(r: &(qbit, i32)) { let u = r.0; }")
     ) `shouldBe`
-      ( rejectedWith (TypeMismatch linearQbit bareQbit (spanAt 1 64))
-      , rejectedWith (TypeMismatch linearQbit bareQbit (spanAt 1 76))
-      , rejectedWith (TypeMismatch linearQbit bareQbit (spanAt 1 69))
-      )
+      (accepted, accepted, accepted, accepted, accepted, Right [linearQbit])
 
   test "a qubit reached through a reference can be borrowed, and a classical component read, when inference makes the qubit linear after the borrow" $
     ( signaturesAndBodiesOutcome "fn f(q: [qbit; 3]) { let x; let r = &x; x = q; let u: &qbit = &r[0]; let v: &[qbit] = &r[1..]; }"

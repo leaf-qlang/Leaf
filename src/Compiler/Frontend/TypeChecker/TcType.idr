@@ -23,7 +23,8 @@ import Compiler.Frontend.Syntax.Operator
 -- that never finishes, of an operation that waits for an operand type
 -- (PendingOperation), or of a part that a pattern takes from a value whose type is
 -- still open; and the quantum usage of an owned qbit whose type was fixed from a
--- referenced type, which states no quantum usage (UnknownQuantumUsage).
+-- referenced type, or of one that an index or a tuple index reads through a reference,
+-- since a referenced type states no quantum usage (UnknownQuantumUsage).
 --------------------------------------------------------------------------------
 
 public export
@@ -273,10 +274,11 @@ leafTypeToTcType leafType =
 -- Showing checker-internal types
 --------------------------------------------------------------------------------
 
-||| Shows a type as showLeafType shows a LeafType, with `_` for a part that is not known. Like a
-||| LeafType, a reference states no quantum usage for what it refers to, although the variable
-||| of a part that was open at the borrow may since have been fixed to a qualified qbit. A
-||| function type's parameter and result types state their own.
+||| Shows a type as showLeafType shows a LeafType, with `_` for a part that is not known. A
+||| linear qbit is shown as `qbit` and an affine one as `affine qbit`. Like a LeafType, a
+||| reference states no quantum usage for what it refers to, although the variable of a part
+||| that was open at the borrow may since have been fixed to a qualified qbit. A function
+||| type's parameter and result types state their own.
 showTcType : (behindReference : Bool) -> TcType -> String
 showTcType behindReference tcType =
   case tcType of
@@ -300,7 +302,7 @@ showTcType behindReference tcType =
            declaredSupportKinds => " supports " ++ joinBy ", " (map show declaredSupportKinds))
     TcQuantumQualifiedType quantumUsage qualifiedType =>
       (case (behindReference, quantumUsage) of
-         (False, KnownQuantumUsage quantumUsageQualifier) => show quantumUsageQualifier ++ " "
+         (False, KnownQuantumUsage QuantumUsageAffine) => "affine "
          _ => "") ++ recur behindReference qualifiedType
     TcNeverType => "!"
     TcStringLiteralType => "string literal"

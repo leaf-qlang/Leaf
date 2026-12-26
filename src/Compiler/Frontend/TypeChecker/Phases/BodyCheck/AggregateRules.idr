@@ -30,14 +30,16 @@ reportNotIndexable indexingSpan resolvedIndexedType = do
   liftTypeError (NotIndexable shownIndexedType indexingSpan)
 
 ||| The type whose elements or components an indexing or a tuple indexing reads: the type of
-||| the indexed value itself, or the type behind all the references around it. A reference does
-||| not own the qubits it refers to, so behind one the type has no linear or affine qualifiers,
-||| also when inference added them to the borrowed value after the borrow.
-typeOfIndexedAggregate : (resolvedIndexedType : TcType) -> TcType
+||| the indexed value itself, or the type behind all the references around it. As in Rust, an
+||| element or a component has the same type whether or not it is reached through a reference:
+||| with `r: &[qbit; 3]`, `r[0]` is a `linear qbit`. A reference type states no quantum usage
+||| for the qubits it refers to, so each of them gets an unknown one here. Moving such a qubit
+||| out through the reference is MoveOutOfBorrow, which is pass C's check.
+typeOfIndexedAggregate : (resolvedIndexedType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
 typeOfIndexedAggregate resolvedIndexedType =
   case resolvedIndexedType of
-    TcReferenceType _ referencedType => removeQuantumUsageFromResolvedType (typeBehindAllReferences referencedType)
-    _ => resolvedIndexedType
+    TcReferenceType _ referencedType => addUnknownQuantumUsageToBareOwnedQbits (typeBehindAllReferences referencedType)
+    _ => pure resolvedIndexedType
 
 ||| The value of an index or slice endpoint written as an integer literal, such as `3`
 ||| or `3usize`. Only such an index is checked against a known array length here. A literal
@@ -69,7 +71,8 @@ export
 typeIndexing : (indexingSpan : SourceSpan) -> (indexedType : TcType) -> (index : ResolvedExpr) -> (indexType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TypingRuleAnswer
 typeIndexing indexingSpan indexedType index indexType = do
   resolvedIndexedType <- resolveTcTypeThroughFixedVariables indexedType
-  (elementType, knownArrayLength) <- case typeOfIndexedAggregate resolvedIndexedType of
+  indexedAggregateType <- typeOfIndexedAggregate resolvedIndexedType
+  (elementType, knownArrayLength) <- case the TcType indexedAggregateType of
     TcArrayType elementType arrayLength => pure (elementType, Just arrayLength)
     TcSliceType elementType => pure (elementType, Nothing)
     TcVariable AnyTypeDomain variableId => reportCouldNotInferOperandType variableId
@@ -122,7 +125,8 @@ export
 typeTupleIndexing : (tupleIndexingSpan : SourceSpan) -> (tupleType : TcType) -> (componentIndex : Nat) -> StateT TypeCheckerState (Either CheckFailure) TcType
 typeTupleIndexing tupleIndexingSpan tupleType componentIndex = do
   resolvedTupleType <- resolveTcTypeThroughFixedVariables tupleType
-  case typeOfIndexedAggregate resolvedTupleType of
+  indexedAggregateType <- typeOfIndexedAggregate resolvedTupleType
+  case indexedAggregateType of
     TcTupleType componentTypes =>
       case getAt componentIndex (forget componentTypes) of
         Just componentType => pure componentType
