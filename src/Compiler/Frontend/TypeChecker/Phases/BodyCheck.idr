@@ -792,7 +792,8 @@ mutual
   ||| A literal, possibly under a unary minus, takes the expected primitive when it can. A
   ||| tuple checked against a tuple type of the same arity checks each element against its
   ||| component type, and has the expected type; an array checked against an array type of
-  ||| the same length does the same with the element type. A repetition checked against an
+  ||| the same length does the same with the element type, unless that type is itself an open
+  ||| general variable, when its elements are joined instead. A repetition checked against an
   ||| array type checks its element against the element type. A block, an `if` and a
   ||| `loop` pass the expected type into each block's tail, each branch and each `break`
   ||| value, as in Rust, so that each of them may be coerced; their types are not joined.
@@ -864,6 +865,14 @@ mutual
       ExprArray elements => do
         resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
         case resolvedExpectedType of
+          -- As in Rust, an expected element type that is still open expects nothing of the
+          -- elements: checking them in turn would fix it to the first one's type, where a join
+          -- finds the type they share. With a `k` whose type is open, `a: &[i32; 1]` and
+          -- `s: &[i32]`, `[[k; 2], [a, s]]` makes `k` a `&[i32]`. An element type with only an
+          -- open part is still passed on: `a` is coerced in `[[(s, k)], [(a, k)]]`.
+          TcArrayType (TcVariable AnyTypeDomain _) _ => do
+            inferredType <- inferExpression resolvedExpression
+            checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType inferredType
           TcArrayType expectedElementType expectedLength =>
             if expectedLength == length elements
               then do

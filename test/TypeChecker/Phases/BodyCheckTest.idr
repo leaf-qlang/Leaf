@@ -1879,6 +1879,28 @@ operationWaitingForOperandTypeTests = Test.do
       , rejectedWith (TypeMismatch (ref (array i32 1)) (ref (array i32 2)) (spanAt 1 99))
       )
 
+  test "the elements of an array join when the element type expected of them is open" $
+    ( bimap show (localBindingTypes "t") (signaturesAndBodiesTables "fn f(a: &[i32; 1], s: &[i32]) { for k in [] { let t = [[k; 2], [a, s]]; } }")
+    , bimap show (localBindingTypes "t") (signaturesAndBodiesTables "fn f(a: &[i32; 1], s: &[i32]) { for k in [] { let t = [[k; 2], [s, a]]; } }")
+    , bimap show (localBindingTypes "t") (signaturesAndBodiesTables "fn f(a: &[i32; 1], s: &[i32]) { for k in [] { let mut t = [k; 2]; t = [a, s]; } }")
+    , bimap show (localBindingTypes "t") (signaturesAndBodiesTables "fn f(m: &mut i32, s: &i32) { for k in [] { let t = [[k; 2], [m, s]]; } }")
+    , bimap show (localBindingTypes "t") (signaturesAndBodiesTables "const fn g(x: i32) {} fn h(x: i32) {} fn f() { for k in [] { let mut t = [k; 2]; t = [g, h]; } }")
+    ) `shouldBe`
+      ( Right [array (array (ref (slice i32)) 2) 2]
+      , Right [array (array (ref (slice i32)) 2) 2]
+      , Right [array (ref (slice i32)) 2]
+      , Right [array (array (ref i32) 2) 2]
+      , Right [array (fnType EffectGeneral [i32] unit) 2]
+      )
+
+  test "the elements of an array are checked against an expected element type that only has an open part" $
+    signaturesAndBodiesOutcome "fn f(a: &[i32; 1], s: &[i32]) { for k in [] { let t = [[(s, k)], [(a, k)]]; let z: i32 = k; } }"
+      `shouldBe` accepted
+
+  test "elements that join to another type than the one they decide for the expected element type are rejected at the array" $
+    signaturesAndBodiesOutcome "fn f(a: &[i32; 1], s: &[i32]) { for k in [] { let t = [[k; 2], [{ let z: &[i32] = k; a }, a]]; } }"
+      `shouldBe` rejectedWith (TypeMismatch (array (ref (slice i32)) 2) (array (ref (array i32 1)) 2) (spanAt 1 64))
+
   test "a function joins the functions before it also when an earlier element decided the type of the first" $
     signaturesAndBodiesOutcome "fn f(a: [classical fn(); 1], h: fn(), u: usize) { for k in [] { let t = [(k, a[k]), (u, loop { }), (u, h)]; } }" `shouldBe` accepted
 
