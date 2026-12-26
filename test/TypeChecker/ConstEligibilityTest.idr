@@ -191,6 +191,10 @@ ineligibleChildPositionTests = Test.do
     signaturesAndBodiesOutcome "fn g() -> u32 { 1 } const X: u32 = (g(), 2).1;"
       `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 37))
 
+  test "a non-const call in a dereferenced reference is rejected" $
+    signaturesAndBodiesOutcome "fn g() -> i32 { 1 } const X: i32 = *&g();"
+      `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 38))
+
   test "a non-const call in a let initializer is rejected" $
     signaturesAndBodiesOutcome "fn g() -> u32 { 1 } const X: u32 = { let y = g(); y };"
       `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 46))

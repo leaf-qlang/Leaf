@@ -12,13 +12,13 @@ import Compiler.Frontend.Resolver.Helper
 import Compiler.Frontend.Resolver.ResolveScopesAndNames
 import Compiler.Frontend.Resolver.Validate
 import Compiler.Frontend.TypeChecker.ConstEligibility
+import Compiler.Frontend.TypeChecker.ConstEval
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.EffectOrder
 import Compiler.Frontend.TypeChecker.Helper
 import Compiler.Frontend.TypeChecker.InferenceVariables
 import Compiler.Frontend.TypeChecker.Numeric
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck
-import Compiler.Frontend.TypeChecker.Phases.ConstEval
 import Compiler.Frontend.TypeChecker.Phases.EffectsCheck
 import Compiler.Frontend.TypeChecker.Phases.OwnershipCheck
 import Compiler.Frontend.TypeChecker.Phases.SignatureCheck

@@ -34,29 +34,29 @@ parsePrimaryAndPostfix smaller nodeId tokens suffix acc@(SA recur) =
         parsePostfixExpression primary smaller afterPrimaryNodeId afterPrimary
           (suffixWithin primarySuffix suffix) recur
 
-||| Wraps a parsed operand as a unary-operator expression with the given operator node.
-wrapUnaryOperand :
+||| Wraps a parsed operand in the expression that the prefix before it makes.
+wrapOperandAfterPrefix :
      SourceFileName
   => {0 tokens : List (Bounded Token)}
   -> (expressionNodeId : NodeId)
-  -> (unaryOperatorNode : SurfaceAstNode UnaryOperator)
+  -> (prefixSpan : SourceSpan)
+  -> (expressionOfOperand : SurfaceExpr -> ExpressionNode SurfaceAstPhase)
   -> Res True Token tokens CustomParseError (SurfaceExpr, Nat)
   -> Res True Token tokens CustomParseError (SurfaceExpr, Nat)
-wrapUnaryOperand _ _ (Fail0 parseError) = Fail0 parseError
-wrapUnaryOperand expressionNodeId unaryOperatorNode
+wrapOperandAfterPrefix _ _ _ (Fail0 parseError) = Fail0 parseError
+wrapOperandAfterPrefix expressionNodeId prefixSpan expressionOfOperand
     (Succ0 (operand, finalNodeId) finalTokens) =
   Succ0
     (surfaceAstNode
-      (MkAstInfo expressionNodeId
-        (mergeSpans unaryOperatorNode.astInfo.span operand.astInfo.span))
-      (ExprUnary unaryOperatorNode operand),
+      (MkAstInfo expressionNodeId (mergeSpans prefixSpan operand.astInfo.span))
+      (expressionOfOperand operand),
      finalNodeId)
     finalTokens
 
 mutual
   ||| Builds a unary-operator expression node around an already-classified
   ||| operator and recurses to parse its operand. Shared by every unary
-  ||| prefix form so each `parseUnaryExpression` clause only has to say which
+  ||| operator so each `parseUnaryExpression` clause only has to say which
   ||| operator it matched and how many tokens that took.
   ||| Tested by: `fn unary() {-x; !x; &x; &mut x}`.
   parseUnaryOperand :
@@ -70,7 +70,7 @@ mutual
         (operatorNodeId, afterOperatorNodeId) = reserveNodeId afterExpressionNodeId
         unaryOperatorNode = surfaceAstNode
           (MkAstInfo operatorNodeId (sourceSpan operatorBounds)) operatorValue
-     in wrapUnaryOperand expressionNodeId unaryOperatorNode $
+     in wrapOperandAfterPrefix expressionNodeId (sourceSpan operatorBounds) (ExprUnary unaryOperatorNode) $
           parseUnaryExpression smaller afterOperatorNodeId remaining suffix acc
 
   ||| Builds the shared borrow of a second borrow and recurses to parse the operand of
@@ -90,13 +90,14 @@ mutual
         outerBorrowNode = surfaceAstNode
           (MkAstInfo operatorNodeId (sourceSpan outerBorrowBounds))
           (UnaryBorrow SharedBorrow)
-     in wrapUnaryOperand expressionNodeId outerBorrowNode $
+     in wrapOperandAfterPrefix expressionNodeId (sourceSpan outerBorrowBounds) (ExprUnary outerBorrowNode) $
           parseUnaryOperand innerBorrowBounds (UnaryBorrow innerBorrowKind) smaller
             afterOperatorNodeId remaining suffix acc
 
   ||| Parses prefix negation, logical not, shared borrow, mutable borrow, dereference, or a
-  ||| postfix expression. `&mut` and `&&`, which is two borrows here, are matched directly;
-  ||| every other prefix operator is one token, dispatched through `unaryOperator`.
+  ||| postfix expression. `&mut`, `&&`, which is two borrows here, and `*`, which makes a
+  ||| place, are matched directly; every other prefix operator is one token, dispatched
+  ||| through `unaryOperator`.
   ||| Tested by: `fn unary() {-x; !x; &x; &mut x; *x; &&x; &&mut x}`.
   parseUnaryExpression :
        {0 root : List (Bounded Token)}
@@ -125,6 +126,13 @@ mutual
      in succT $
           parseBorrowOfBorrow outerAmpersandBounds innerAmpersandBounds SharedBorrow
             smaller nodeId remaining (suffixWithin (uncons Same) suffix) recur
+  parseUnaryExpression smaller nodeId
+      ((B (TokSym SymStar) starBounds) :: remaining) suffix (SA recur) =
+    let (expressionNodeId, afterExpressionNodeId) = reserveNodeId nodeId
+     in succT $
+          wrapOperandAfterPrefix expressionNodeId (sourceSpan starBounds) (ExprPlace . PlaceDereference) $
+            parseUnaryExpression smaller afterExpressionNodeId remaining
+              (suffixWithin (uncons Same) suffix) recur
   parseUnaryExpression smaller nodeId
       ((B (TokSym symbol) operatorBounds) :: remaining)
       suffix (SA recur) =

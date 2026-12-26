@@ -113,7 +113,6 @@ walkPattern parentNodeId (MkAstNode patternInfo _ patternNode) =
       PatternPath (MkAstNode pathInfo _ (MkResolvedPathNode _ (_ :: _) _)) =>
         uncoveredConstruct pathInfo "path patterns"
       PatternLiteral _ => neutral
-      PatternParenthesized innerPattern => walkPattern patternInfo.nodeId innerPattern
       PatternTuple elementPatterns => concatMap (walkPattern patternInfo.nodeId) elementPatterns
       PatternArray elementPatterns => concatMap (walkPattern patternInfo.nodeId) elementPatterns
       PatternStruct _ _ => uncoveredConstruct patternInfo "struct patterns"
@@ -126,11 +125,10 @@ mutual
     scopedNode parentNodeId "expression" expressionInfo <+>
       (case expressionNode of
         ExprLiteral _ => neutral
-        ExprName valueName => resolvedName ValuePosition expressionInfo valueName
+        ExprPlace placeNode => walkPlace ValuePosition expressionInfo placeNode
         ExprPath _ => uncoveredConstruct expressionInfo "value paths"
         ExprBuiltin _ => neutral
         ExprSelf _ => uncoveredConstruct expressionInfo "self"
-        ExprParenthesized innerExpression => walkExpression expressionInfo.nodeId innerExpression
         ExprTuple tupleElements => concatMap (walkExpression expressionInfo.nodeId) tupleElements
         ExprArray arrayElements => concatMap (walkExpression expressionInfo.nodeId) arrayElements
         ExprRepeatedArray repeatedElement repeatCount =>
@@ -142,11 +140,6 @@ mutual
           walkExpression expressionInfo.nodeId receiver <+>
           scopedNode expressionInfo.nodeId "member name" methodName.astInfo <+>
           concatMap (walkExpression expressionInfo.nodeId) methodArguments
-        ExprField fieldObject fieldName =>
-          walkExpression expressionInfo.nodeId fieldObject <+> scopedNode expressionInfo.nodeId "member name" fieldName.astInfo
-        ExprTupleIndex indexedTuple _ => walkExpression expressionInfo.nodeId indexedTuple
-        ExprIndex indexedObject indexExpression =>
-          walkExpression expressionInfo.nodeId indexedObject <+> walkExpression expressionInfo.nodeId indexExpression
         ExprUnary _ operand => walkExpression expressionInfo.nodeId operand
         ExprBinary _ leftOperand rightOperand =>
           walkExpression expressionInfo.nodeId leftOperand <+> walkExpression expressionInfo.nodeId rightOperand
@@ -184,9 +177,8 @@ mutual
     walkExpression parentNodeId ifCondition <+>
     walkBlock parentNodeId ifThenBlock <+>
       (case ifElseBranch of
-        Nothing => neutral
-        Just (ElseBlock elseBlock) => walkBlock parentNodeId elseBlock
-        Just (ElseChainedIf (MkAstNode chainedIfInfo _ chainedIf)) =>
+        ElseBlock elseBlock => walkBlock parentNodeId elseBlock
+        ElseChainedIf (MkAstNode chainedIfInfo _ chainedIf) =>
           scopedNode parentNodeId "else-if" chainedIfInfo <+> walkClassicalIf chainedIfInfo.nodeId chainedIf)
 
   covering
@@ -212,17 +204,23 @@ mutual
         StatementExpression statementExpression => walkExpression statementInfo.nodeId statementExpression)
 
   covering
-  walkAssignmentTarget : (parentNodeId : NodeId) -> ResolvedAssignmentTarget -> ResolvedAstContents
+  walkAssignmentTarget : (parentNodeId : NodeId) -> ResolvedPlace -> ResolvedAstContents
   walkAssignmentTarget parentNodeId (MkAstNode targetInfo _ targetNode) =
-    scopedNode parentNodeId "assignment target" targetInfo <+>
-      (case targetNode of
-        AssignTargetName targetName => resolvedName AssignedNamePosition targetInfo targetName
-        AssignTargetIndex targetObject indexExpression =>
-          walkExpression targetInfo.nodeId targetObject <+> walkExpression targetInfo.nodeId indexExpression
-        AssignTargetField targetObject fieldName =>
-          walkExpression targetInfo.nodeId targetObject <+> scopedNode targetInfo.nodeId "member name" fieldName.astInfo
-        AssignTargetTupleIndex targetObject _ => walkExpression targetInfo.nodeId targetObject
-        AssignTargetDereference targetReference => walkExpression targetInfo.nodeId targetReference)
+    scopedNode parentNodeId "assignment target" targetInfo <+> walkPlace AssignedNamePosition targetInfo targetNode
+
+  ||| `position` is that of the place's own name; the names inside any other place are
+  ||| values that are read.
+  covering
+  walkPlace : (position : NamePosition) -> (placeInfo : AstInfo) -> PlaceNode ResolvedAstPhase -> ResolvedAstContents
+  walkPlace position placeInfo placeNode =
+    case placeNode of
+      PlaceName name => resolvedName position placeInfo name
+      PlaceIndex indexedObject index =>
+        walkExpression placeInfo.nodeId indexedObject <+> walkExpression placeInfo.nodeId index
+      PlaceField fieldObject fieldName =>
+        walkExpression placeInfo.nodeId fieldObject <+> scopedNode placeInfo.nodeId "member name" fieldName.astInfo
+      PlaceTupleIndex indexedTuple _ => walkExpression placeInfo.nodeId indexedTuple
+      PlaceDereference dereferencedReference => walkExpression placeInfo.nodeId dereferencedReference
 
   covering
   walkType : (parentNodeId : NodeId) -> ResolvedTy -> ResolvedAstContents
@@ -232,7 +230,6 @@ mutual
         TyPrimitive _ => neutral
         TyPath _ => uncoveredConstruct typeInfo "type paths"
         TyUnit => neutral
-        TyParenthesized innerType => walkType typeInfo.nodeId innerType
         TyTuple elementTypes => concatMap (walkType typeInfo.nodeId) elementTypes
         TyArray elementType sizeExpression =>
           walkType typeInfo.nodeId elementType <+> walkExpression typeInfo.nodeId sizeExpression
@@ -301,7 +298,7 @@ walkItem parentNodeId (MkAstNode itemInfo _ itemNode) =
       ItemFunction (MkFunctionDeclarationNode _ _ functionVisibility _ _ functionName functionParameters returnType _ contractClauses functionBody) =>
         resolvedName (FunctionNamePosition (map (.nodeValue) functionVisibility)) itemInfo functionName <+>
         concatMap (walkFunctionParameter itemInfo.nodeId) functionParameters <+>
-        concatMap (walkType itemInfo.nodeId) returnType <+>
+        walkType itemInfo.nodeId returnType <+>
         concatMap (walkContractClause itemInfo.nodeId) contractClauses <+>
         walkBlock itemInfo.nodeId functionBody)
 

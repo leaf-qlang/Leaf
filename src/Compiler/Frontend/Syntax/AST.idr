@@ -76,6 +76,26 @@ mutual
   TypedBlock = Block TypedAstPhase
 
   public export
+  Place : AstPhase -> Type
+  Place phase = AstNode phase (PlaceNode phase)
+
+  public export
+  SurfacePlace : Type
+  SurfacePlace = Place SurfaceAstPhase
+
+  public export
+  CanonicalPlace : Type
+  CanonicalPlace = Place CanonicalAstPhase
+
+  public export
+  ResolvedPlace : Type
+  ResolvedPlace = Place ResolvedAstPhase
+
+  public export
+  TypedPlace : Type
+  TypedPlace = Place TypedAstPhase
+
+  public export
   Statement : AstPhase -> Type
   Statement phase = AstNode phase (StatementNode phase)
 
@@ -191,6 +211,22 @@ mutual
   -- Function declarations
   ------------------------------------------------------------------------------
 
+  -- The surface phase keeps whether the effect and the return type were written.
+  -- Desugaring supplies the ones left out, so the later phases always have both.
+  public export
+  FunctionEffectFor : AstPhase -> Type
+  FunctionEffectFor SurfaceAstPhase   = Maybe (AstNode SurfaceAstPhase FunctionEffect)
+  FunctionEffectFor CanonicalAstPhase = AstNode CanonicalAstPhase FunctionEffect
+  FunctionEffectFor ResolvedAstPhase  = AstNode ResolvedAstPhase FunctionEffect
+  FunctionEffectFor TypedAstPhase     = AstNode TypedAstPhase FunctionEffect
+
+  public export
+  ReturnTypeFor : AstPhase -> Type
+  ReturnTypeFor SurfaceAstPhase   = Maybe SurfaceTy
+  ReturnTypeFor CanonicalAstPhase = CanonicalTy
+  ReturnTypeFor ResolvedAstPhase  = ResolvedTy
+  ReturnTypeFor TypedAstPhase     = TypedTy
+
   public export
   record FunctionDeclarationNode (phase : AstPhase) where
     constructor MkFunctionDeclarationNode
@@ -198,10 +234,10 @@ mutual
     functionAttributes : List (Attribute phase)
     functionVisibility : Maybe (AstNode phase VisibilityQualifier)
     functionConstness  : Maybe (AstNode phase FunctionConstness)
-    functionEffect     : Maybe (AstNode phase FunctionEffect)
+    functionEffect     : FunctionEffectFor phase
     functionName       : Name phase
     functionParameters : List (AstNode phase (FunctionParameterNode phase))
-    returnType         : Maybe (Ty phase (Expr phase))
+    returnType         : ReturnTypeFor phase
     supportClause      : List (AstNode phase SupportKind)
     contractClauses    : List (ContractClause phase (Expr phase))
     functionBody       : Block phase
@@ -414,45 +450,59 @@ mutual
     initializerMarker : AstNode phase InitializerMarker
     initializerValue  : Expr phase
 
-  -- target op value;  where op is =, +=, <<=, ... (never :=).
+  -- target op value;  where op is =, +=, <<=, ... (never :=). The target is a
+  -- place, not any expression, so `f() = 5;` is unrepresentable.
   public export
   record AssignmentNode (phase : AstPhase) where
     constructor MkAssignmentNode
-    assignmentTarget   : AstNode phase (AssignmentTargetNode phase)
+    assignmentTarget   : Place phase
     assignmentOperator : AstNode phase AssignmentOperator
     assignmentValue    : Expr phase
 
-  -- The assignable-place grammar, kept apart from general expressions:
-  --   x = 5;   x[0] = 10;   p.x = v;   t.0 = 3;   *r = 5;
-  -- Base positions are expressions (qs[i].0 = ... nests), but the OUTER
-  -- shape is one of exactly these five; `f() = 5;` is unrepresentable.
+  ------------------------------------------------------------------------------
+  -- Places
+  ------------------------------------------------------------------------------
+
+  -- An expression that names a place, as Rust's place expressions do:
+  --   x   x[0]   p.x   t.0   *r
+  -- An assignment writes to one (`x[0] = 10;`), and an expression that reads,
+  -- borrows or moves one holds it as ExprPlace. Base positions are expressions
+  -- (`qs[i].0` nests, and `f()[0]` is a part of a temporary value). A name may
+  -- also denote a constant or a function: that it has no place to assign is a
+  -- semantic check, not syntax.
   public export
-  data AssignmentTargetNode : (phase : AstPhase) -> Type where
+  data PlaceNode : (phase : AstPhase) -> Type where
 
-    AssignTargetName :
-         (targetName : Name phase)
-      -> AssignmentTargetNode phase
+    -- A lone identifier. PARSER RULE (mirroring PatternName/PatternPath):
+    -- one segment => PlaceName, multiple segments => ExprPath.
+    PlaceName :
+         (name : Name phase)
+      -> PlaceNode phase
 
-    AssignTargetIndex :
-         (targetObject    : Expr phase)
+    -- a[i], and also slicing: a[1..4] is PlaceIndex with a range index --
+    -- slicing is not a separate node, exactly as in Rust's AST. `&a[1..4]`
+    -- is ExprUnary borrow around this.
+    PlaceIndex :
+         (indexedObject   : Expr phase)
       -> (indexExpression : Expr phase)
-      -> AssignmentTargetNode phase
+      -> PlaceNode phase
 
-    AssignTargetField :
-         (targetObject : Expr phase)
-      -> (fieldName    : MemberName phase)
-      -> AssignmentTargetNode phase
+    -- p.x
+    PlaceField :
+         (fieldObject : Expr phase)
+      -> (fieldName   : MemberName phase)
+      -> PlaceNode phase
 
-    -- t.0 = 3;  index spelling preserved raw, like every numeric literal.
-    AssignTargetTupleIndex :
-         (targetObject      : Expr phase)
+    -- t.0 -- index spelling preserved raw, like every numeric literal.
+    PlaceTupleIndex :
+         (indexedTuple      : Expr phase)
       -> (tupleIndexRawText : String)
-      -> AssignmentTargetNode phase
+      -> PlaceNode phase
 
-    -- *r = 5;  writes the value behind the reference r.
-    AssignTargetDereference :
-         (targetReference : Expr phase)
-      -> AssignmentTargetNode phase
+    -- *r -- the place behind the reference r.
+    PlaceDereference :
+         (dereferencedReference : Expr phase)
+      -> PlaceNode phase
 
   ------------------------------------------------------------------------------
   -- Expressions
@@ -465,10 +515,8 @@ mutual
          (literal : Literal phase)
       -> ExpressionNode phase
 
-    -- A lone identifier. PARSER RULE (mirroring PatternName/PatternPath):
-    -- one segment => ExprName, multiple segments => ExprPath.
-    ExprName :
-         (valueName : Name phase)
+    ExprPlace :
+         (place : PlaceNode phase)
       -> ExpressionNode phase
 
     -- Data::Left, Person::new, my_library::helper -- what the path denotes
@@ -487,16 +535,17 @@ mutual
 
     -- `self` in method bodies. Carries the resolved SymbolId of the
     -- enclosing receiver parameter from ResolvedAstPhase onward, exactly as
-    -- NameFor does for ExprName/ExprPath -- see SelfFor in Name.idr.
+    -- NameFor does for PlaceName/ExprPath -- see SelfFor in Name.idr.
     ExprSelf :
          (selfReceiver : SelfFor phase)
       -> ExpressionNode phase
 
-    -- (e) -- kept distinct from (e,) [one-element ExprTuple]; discarded at
-    -- canonicalization. Same story as TyParenthesized/PatternParenthesized.
+    -- (e) -- kept distinct from (e,) [one-element ExprTuple]. Only the surface
+    -- phase has it: canonicalization discards the parentheses. Same story as
+    -- TyParenthesized/PatternParenthesized.
     ExprParenthesized :
-         (innerExpression : Expr phase)
-      -> ExpressionNode phase
+         (innerExpression : Expr SurfaceAstPhase)
+      -> ExpressionNode SurfaceAstPhase
 
     -- (a, b), (e,). At least one element; `()` is ExprLiteral LiteralUnit.
     ExprTuple :
@@ -536,26 +585,6 @@ mutual
          (receiver        : Expr phase)
       -> (methodName      : MemberName phase)
       -> (methodArguments : List (Expr phase))
-      -> ExpressionNode phase
-
-    -- p.x
-    ExprField :
-         (fieldObject : Expr phase)
-      -> (fieldName   : MemberName phase)
-      -> ExpressionNode phase
-
-    -- t.0 -- raw index spelling preserved.
-    ExprTupleIndex :
-         (indexedTuple      : Expr phase)
-      -> (tupleIndexRawText : String)
-      -> ExpressionNode phase
-
-    -- a[i], and also slicing: a[1..4] is ExprIndex with a range index --
-    -- slicing is not a separate node, exactly as in Rust's AST. `&a[1..4]`
-    -- is ExprUnary borrow around this.
-    ExprIndex :
-         (indexedObject   : Expr phase)
-      -> (indexExpression : Expr phase)
       -> ExpressionNode phase
 
     -- Operators are located so "cannot apply `+` here" points at the `+`.
@@ -673,7 +702,16 @@ mutual
     constructor MkClassicalIfNode
     ifCondition  : Expr phase
     ifThenBlock  : Block phase
-    ifElseBranch : Maybe (ClassicalElseNode phase)
+    ifElseBranch : ElseBranchFor phase
+
+  -- Desugaring gives an `if` without `else` an `else { () }` block, so only the
+  -- surface phase may lack the branch.
+  public export
+  ElseBranchFor : AstPhase -> Type
+  ElseBranchFor SurfaceAstPhase   = Maybe (ClassicalElseNode SurfaceAstPhase)
+  ElseBranchFor CanonicalAstPhase = ClassicalElseNode CanonicalAstPhase
+  ElseBranchFor ResolvedAstPhase  = ClassicalElseNode ResolvedAstPhase
+  ElseBranchFor TypedAstPhase     = ClassicalElseNode TypedAstPhase
 
   public export
   data ClassicalElseNode : (phase : AstPhase) -> Type where
@@ -1016,26 +1054,6 @@ ResolvedLetBinding = LetBinding ResolvedAstPhase
 public export
 TypedLetBinding : Type
 TypedLetBinding = LetBinding TypedAstPhase
-
-public export
-AssignmentTarget : AstPhase -> Type
-AssignmentTarget phase = AstNode phase (AssignmentTargetNode phase)
-
-public export
-SurfaceAssignmentTarget : Type
-SurfaceAssignmentTarget = AssignmentTarget SurfaceAstPhase
-
-public export
-CanonicalAssignmentTarget : Type
-CanonicalAssignmentTarget = AssignmentTarget CanonicalAstPhase
-
-public export
-ResolvedAssignmentTarget : Type
-ResolvedAssignmentTarget = AssignmentTarget ResolvedAstPhase
-
-public export
-TypedAssignmentTarget : Type
-TypedAssignmentTarget = AssignmentTarget TypedAstPhase
 
 public export
 ClassicalMatchArm : AstPhase -> Type

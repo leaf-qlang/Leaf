@@ -26,16 +26,27 @@ import Compiler.Frontend.TypeChecker.TypeError
 
 reportNotIndexable : (indexingSpan : SourceSpan) -> (resolvedIndexedType : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
 reportNotIndexable indexingSpan resolvedIndexedType = do
-  shownIndexedType <- liftInferenceOperationIntoTypeChecker (leafTypeToShowInError resolvedIndexedType)
-  case shownIndexedType of
-    Just indexedLeafType => liftTypeError (NotIndexable indexedLeafType indexingSpan)
-    Nothing => liftTypeError (CannotInferType indexingSpan)
+  shownIndexedType <- typeToShowInError resolvedIndexedType
+  liftTypeError (NotIndexable shownIndexedType indexingSpan)
+
+||| The type whose elements or components an indexing or a tuple indexing reads: the type of
+||| the indexed value itself, or the type behind all the references around it. A reference does
+||| not own the qubits it refers to, so behind one the type has no linear or affine qualifiers,
+||| also when inference added them to the borrowed value after the borrow.
+typeOfIndexedAggregate : (resolvedIndexedType : TcType) -> TcType
+typeOfIndexedAggregate resolvedIndexedType =
+  case resolvedIndexedType of
+    TcReferenceType _ referencedType => removeQuantumUsageFromResolvedType (typeBehindAllReferences referencedType)
+    _ => resolvedIndexedType
 
 ||| The value of an index or slice endpoint written as an integer literal, such as `3`
-||| or `3usize`. Only such an index is checked against a known array length here.
+||| or `3usize`. Only such an index is checked against a known array length here. A literal
+||| beyond the `usize` range has none, since writeback reports the literal itself, as in Rust.
 integerLiteralIndexValue : ResolvedExpr -> Maybe Nat
-integerLiteralIndexValue (MkAstNode _ _ (ExprLiteral (MkAstNode _ _ (LiteralIntegerRaw rawLiteralText)))) =
-  integerLiteralValue rawLiteralText
+integerLiteralIndexValue (MkAstNode _ _ (ExprLiteral (MkAstNode _ _ (LiteralIntegerRaw rawLiteralText)))) = do
+  literalValue <- integerLiteralValue rawLiteralText
+  guard (literalValue <= usizeMaximum)
+  pure literalValue
 integerLiteralIndexValue _ = Nothing
 
 ||| `a[i]` indexes an array or a slice, behind any number of references. The index is
@@ -46,9 +57,8 @@ integerLiteralIndexValue _ = Nothing
 ||| `rev` reversed selects no slice, so it is a TypeMismatch with `usize`. So is an index of
 ||| type `!`, although `!` fits where a type is expected: as in Rust, `a[return 1]` is
 ||| rejected and `a[{ return 1; 0 }]` is not. An index does not decide its own open type,
-||| which may still become `usize` or a range, so the indexing is then a pending operation
-||| with an open result type, which becomes a slice type when the index turns out to be a
-||| range. On an array, whose length is known, an integer-literal index or slice endpoint
+||| which may still become `usize` or a range, so the indexing then waits for it. No reference
+||| is an index, so a reference to a value of open type is rejected at once. On an array, whose length is known, an integer-literal index or slice endpoint
 ||| past the end is IndexOutOfBounds at the whole indexing expression, where rustc reports a
 ||| failed index, and literal endpoints that run backwards are BackwardsRange at the range.
 ||| Leaf is stricter than Rust here, which accepts such an index in code that never runs,
@@ -56,24 +66,21 @@ integerLiteralIndexValue _ = Nothing
 ||| runs. In a function's body, KnownValuesCheck checks an element index of an array when
 ||| its value is known, and any other index or range is checked as the program runs.
 export
-typeIndexing : (indexingSpan : SourceSpan) -> (indexedType : TcType) -> (index : ResolvedExpr) -> (indexType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
+typeIndexing : (indexingSpan : SourceSpan) -> (indexedType : TcType) -> (index : ResolvedExpr) -> (indexType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TypingRuleAnswer
 typeIndexing indexingSpan indexedType index indexType = do
-  resolvedIndexedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables indexedType)
-  (elementType, knownArrayLength) <- case typeBehindAllReferences resolvedIndexedType of
+  resolvedIndexedType <- resolveTcTypeThroughFixedVariables indexedType
+  (elementType, knownArrayLength) <- case typeOfIndexedAggregate resolvedIndexedType of
     TcArrayType elementType arrayLength => pure (elementType, Just arrayLength)
     TcSliceType elementType => pure (elementType, Nothing)
     TcVariable AnyTypeDomain variableId => reportCouldNotInferOperandType variableId
     _ => reportNotIndexable indexingSpan resolvedIndexedType
-  resolvedIndexType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables indexType)
+  resolvedIndexType <- resolveTcTypeThroughFixedVariables indexType
   case resolvedIndexType of
-    TcVariable AnyTypeDomain _ => do
-      openResultType <- liftInferenceOperationIntoTypeChecker (freshTypeVariableThatMayBecomeSlice indexingSpan)
-      recordPendingOperation (PendingIndexing indexingSpan indexedType index indexType openResultType)
-      pure openResultType
-    TcNeverType => liftTypeError (TypeMismatch (LeafPrimitiveType TypPrimUsize) LeafNeverType index.astInfo.span)
+    TcVariable AnyTypeDomain _ => pure WaitsForAType
+    TcNeverType => liftTypeError (TypeMismatch (TcPrimitiveType TypPrimUsize) TcNeverType index.astInfo.span)
     TcRangeType (ReversedRange _) _ => do
       checkAssignabilityAndRecordCoercions index.astInfo.span index.astInfo.nodeId (TcPrimitiveType TypPrimUsize) resolvedIndexType
-      pure elementType
+      pure (GivesType elementType)
     TcRangeType rangeShape _ => do
       checkAssignabilityAndRecordCoercions index.astInfo.span index.astInfo.nodeId (TcRangeType rangeShape (TcPrimitiveType TypPrimUsize)) resolvedIndexType
       case (knownArrayLength, index.nodeValue) of
@@ -83,7 +90,7 @@ typeIndexing indexingSpan indexedType index indexType = do
             Left typeError => liftTypeError typeError
             Right _ => pure ()
         _ => pure ()
-      pure (TcSliceType elementType)
+      pure (GivesType (TcSliceType elementType))
     _ => do
       checkAssignabilityAndRecordCoercions index.astInfo.span index.astInfo.nodeId (TcPrimitiveType TypPrimUsize) resolvedIndexType
       case (knownArrayLength, integerLiteralIndexValue index) of
@@ -91,7 +98,7 @@ typeIndexing indexingSpan indexedType index indexType = do
           when (indexValue >= arrayLength) $
             liftTypeError (IndexOutOfBounds (cast indexValue) arrayLength indexingSpan)
         _ => pure ()
-      pure elementType
+      pure (GivesType elementType)
 
 ||| A tuple index is written as a decimal integer without leading zeros: `t.0` and `t.12`,
 ||| but not `t.01`.
@@ -114,8 +121,8 @@ tupleComponentIndex tupleSpan indexText =
 export
 typeTupleIndexing : (tupleIndexingSpan : SourceSpan) -> (tupleType : TcType) -> (componentIndex : Nat) -> StateT TypeCheckerState (Either CheckFailure) TcType
 typeTupleIndexing tupleIndexingSpan tupleType componentIndex = do
-  resolvedTupleType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables tupleType)
-  case typeBehindAllReferences resolvedTupleType of
+  resolvedTupleType <- resolveTcTypeThroughFixedVariables tupleType
+  case typeOfIndexedAggregate resolvedTupleType of
     TcTupleType componentTypes =>
       case getAt componentIndex (forget componentTypes) of
         Just componentType => pure componentType
@@ -129,10 +136,8 @@ typeTupleIndexing tupleIndexingSpan tupleType componentIndex = do
 
 reportIncorrectArrayLengthType : (lengthSpan : SourceSpan) -> (resolvedLengthType : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
 reportIncorrectArrayLengthType lengthSpan resolvedLengthType = do
-  shownLengthType <- liftInferenceOperationIntoTypeChecker (leafTypeToShowInError resolvedLengthType)
-  case shownLengthType of
-    Just lengthLeafType => liftTypeError (IncorrectArrayLengthType lengthLeafType lengthSpan)
-    Nothing => liftTypeError (CannotInferType lengthSpan)
+  shownLengthType <- typeToShowInError resolvedLengthType
+  liftTypeError (IncorrectArrayLengthType shownLengthType lengthSpan)
 
 ||| An array length, a repeat count and a qubit count have type `usize`. As in Rust, a type
 ||| that is still open becomes `usize`, so an unsuffixed literal needs no suffix, but no other
@@ -141,7 +146,7 @@ reportIncorrectArrayLengthType lengthSpan resolvedLengthType = do
 export
 checkArrayLengthType : (lengthSpan : SourceSpan) -> (lengthType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkArrayLengthType lengthSpan lengthType = do
-  resolvedLengthType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables lengthType)
+  resolvedLengthType <- resolveTcTypeThroughFixedVariables lengthType
   case resolvedLengthType of
     TcNeverType => pure ()
     _ => do
@@ -156,17 +161,13 @@ checkArrayLengthType lengthSpan lengthType = do
 ||| must then be `Copy`, a value that cannot be copied may fill at most one element. A
 ||| qubit cannot be copied, and neither can an exclusive reference, a `&mut T` or a qbit
 ||| reference, so with more than one element the element type may hold neither an owned
-||| qubit nor an exclusive reference (`[r; 3]` with `r: &qbit`). An element type that still
-||| holds an open general variable may yet become a qubit or reach one, so it is recorded
-||| and checked at writeback, once it is final.
+||| qubit nor an exclusive reference (`[r; 3]` with `r: &qbit`). As in Rust, it is checked at
+||| writeback, once the element type is final.
 export
 checkRepeatedElementTypeIsCopyable : (elementSpan : SourceSpan) -> (repeatCount : Nat) -> (elementType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkRepeatedElementTypeIsCopyable elementSpan repeatCount elementType =
   when (repeatCount > 1) $ do
-    resolvedElementType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables elementType)
-    -- The conversion fails exactly when the type still holds an open general variable.
-    case resolvedTcTypeToDiagnosticLeafType resolvedElementType of
-      Just elementLeafType =>
-        when (resolvedTypeHoldsOwnedQbit resolvedElementType || resolvedTypeHoldsExclusiveReference resolvedElementType) $
-          liftTypeError (RepeatedElementNotCopyable elementLeafType elementSpan)
-      Nothing => recordDeferredTypeRuleCheck (DeferredRepeatedElementCheck elementSpan repeatCount elementType)
+    resolvedElementType <- resolveTcTypeThroughFixedVariables elementType
+    when (resolvedTypeHoldsOwnedQbit resolvedElementType || resolvedTypeHoldsExclusiveReference resolvedElementType) $ do
+      elementLeafType <- tcTypeToLeafType elementType
+      liftTypeError (RepeatedElementNotCopyable elementLeafType elementSpan)

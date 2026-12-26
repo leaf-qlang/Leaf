@@ -13,59 +13,30 @@ import Compiler.Frontend.Token
 %default total
 %language ElabReflection
 
--------------------------------------------------------------------------------------
--- Numeric overload classes
--------------------------------------------------------------------------------------
-public export
-data NumericClass
-  = NumericI8   | NumericI16  | NumericI32  | NumericI64  | NumericI128
-  | NumericU8   | NumericU16  | NumericU32  | NumericU64  | NumericU128 | NumericUsize
-  | NumericF32  | NumericF64
+--------------------------------------------------------------------------------
+-- The numeric types that the overloads of a prelude function accept
+--------------------------------------------------------------------------------
 
-%runElab derive "NumericClass" [Eq]
-
-export
-numericClassPrimitive : NumericClass -> TypPrimName
-numericClassPrimitive numericClass =
-  case numericClass of
-    NumericI8    => TypPrimI8
-    NumericI16   => TypPrimI16
-    NumericI32   => TypPrimI32
-    NumericI64   => TypPrimI64
-    NumericI128  => TypPrimI128
-    NumericU8    => TypPrimU8
-    NumericU16   => TypPrimU16
-    NumericU32   => TypPrimU32
-    NumericU64   => TypPrimU64
-    NumericU128  => TypPrimU128
-    NumericUsize => TypPrimUsize
-    NumericF32   => TypPrimF32
-    NumericF64   => TypPrimF64
-
-export
-signedNumericClasses : List NumericClass
-signedNumericClasses =
-  [ NumericI8, NumericI16, NumericI32, NumericI64, NumericI128
-  , NumericF32, NumericF64
+signedNumericPrimitives : List TypPrimName
+signedNumericPrimitives =
+  [ TypPrimI8, TypPrimI16, TypPrimI32, TypPrimI64, TypPrimI128
+  , TypPrimF32, TypPrimF64
   ]
 
-export
-floatNumericClasses : List NumericClass
-floatNumericClasses = [NumericF32, NumericF64]
+floatPrimitives : List TypPrimName
+floatPrimitives = [TypPrimF32, TypPrimF64]
 
-export
-integerNumericClasses : List NumericClass
-integerNumericClasses =
-  [ NumericI8, NumericI16, NumericI32, NumericI64, NumericI128
-  , NumericU8, NumericU16, NumericU32, NumericU64, NumericU128, NumericUsize
+integerPrimitives : List TypPrimName
+integerPrimitives =
+  [ TypPrimI8, TypPrimI16, TypPrimI32, TypPrimI64, TypPrimI128
+  , TypPrimU8, TypPrimU16, TypPrimU32, TypPrimU64, TypPrimU128, TypPrimUsize
   ]
 
-export
-everyNumericClass : List NumericClass
-everyNumericClass =
-  [ NumericI8, NumericI16, NumericI32, NumericI64, NumericI128
-  , NumericU8, NumericU16, NumericU32, NumericU64, NumericU128, NumericUsize
-  , NumericF32, NumericF64
+everyNumericPrimitive : List TypPrimName
+everyNumericPrimitive =
+  [ TypPrimI8, TypPrimI16, TypPrimI32, TypPrimI64, TypPrimI128
+  , TypPrimU8, TypPrimU16, TypPrimU32, TypPrimU64, TypPrimU128, TypPrimUsize
+  , TypPrimF32, TypPrimF64
   ]
 
 --------------------------------------------------------------------------------
@@ -74,11 +45,11 @@ everyNumericClass =
 
 public export
 data PreludeSignature
-  = GateSignature Nat Nat FunctionEffect             -- angle arguments, qbit arguments, then the lowest effect a function may have and still call the gate
-  | MathSignature Nat (List NumericClass) LeafType   -- arguments, all of one class, then the classes they may have (abs: signed integers/floats; min/max: all numeric;
-                                                     -- the rest: f32 and f64), then the type of each argument and of the result when the function is used as a value
-  | TurnsSignature (List NumericClass)               -- turns(1, 7): integers n and d; angle32 or angle64 from context, angle32 by default
-  | ParamSignature                                   -- Param("theta") : param, a direct call with one string literal
+  = GateSignature Nat Nat FunctionEffect   -- angle arguments, qbit arguments, then the lowest effect a function may have and still call the gate
+  | MathSignature Nat (List TypPrimName)   -- arguments, all of one type, then the types they may have (abs: signed integers/floats; min/max: all numeric;
+                                           -- the rest: f32 and f64)
+  | TurnsSignature (List TypPrimName)      -- turns(1, 7): integers n and d, then the types each of them may have; angle32 or angle64 from context, angle32 by default
+  | ParamSignature                         -- Param("theta") : param, a direct call with one string literal
 
 ||| The signature of a prelude function, or Nothing for `phase`, which is not supported.
 export
@@ -142,24 +113,24 @@ preludeSignature preludeFunction =
     PreludeGateGPHASE => Just (GateSignature 1 0 EffectUnitary)
     -- math: abs accepts signed integers and floats; min/max accept every
     -- numeric primitive; every other math function accepts f32 and f64
-    PreludeAbs   => Just (MathSignature 1 signedNumericClasses (LeafPrimitiveType TypPrimF64))
-    PreludeMin   => Just (MathSignature 2 everyNumericClass (LeafPrimitiveType TypPrimF64))
-    PreludeMax   => Just (MathSignature 2 everyNumericClass (LeafPrimitiveType TypPrimF64))
-    PreludeAcos  => Just (MathSignature 1 floatNumericClasses (LeafPrimitiveType TypPrimF64))
-    PreludeAsin  => Just (MathSignature 1 floatNumericClasses (LeafPrimitiveType TypPrimF64))
-    PreludeAtan  => Just (MathSignature 1 floatNumericClasses (LeafPrimitiveType TypPrimF64))
-    PreludeCeil  => Just (MathSignature 1 floatNumericClasses (LeafPrimitiveType TypPrimF64))
-    PreludeCos   => Just (MathSignature 1 floatNumericClasses (LeafPrimitiveType TypPrimF64))
-    PreludeExp   => Just (MathSignature 1 floatNumericClasses (LeafPrimitiveType TypPrimF64))
-    PreludeFloor => Just (MathSignature 1 floatNumericClasses (LeafPrimitiveType TypPrimF64))
-    PreludeLn    => Just (MathSignature 1 floatNumericClasses (LeafPrimitiveType TypPrimF64))
-    PreludeLog2  => Just (MathSignature 1 floatNumericClasses (LeafPrimitiveType TypPrimF64))
-    PreludeLog10 => Just (MathSignature 1 floatNumericClasses (LeafPrimitiveType TypPrimF64))
-    PreludeRound => Just (MathSignature 1 floatNumericClasses (LeafPrimitiveType TypPrimF64))
-    PreludeSin   => Just (MathSignature 1 floatNumericClasses (LeafPrimitiveType TypPrimF64))
-    PreludeSqrt  => Just (MathSignature 1 floatNumericClasses (LeafPrimitiveType TypPrimF64))
-    PreludeTan   => Just (MathSignature 1 floatNumericClasses (LeafPrimitiveType TypPrimF64))
-    PreludeTurns => Just (TurnsSignature integerNumericClasses)
+    PreludeAbs   => Just (MathSignature 1 signedNumericPrimitives)
+    PreludeMin   => Just (MathSignature 2 everyNumericPrimitive)
+    PreludeMax   => Just (MathSignature 2 everyNumericPrimitive)
+    PreludeAcos  => Just (MathSignature 1 floatPrimitives)
+    PreludeAsin  => Just (MathSignature 1 floatPrimitives)
+    PreludeAtan  => Just (MathSignature 1 floatPrimitives)
+    PreludeCeil  => Just (MathSignature 1 floatPrimitives)
+    PreludeCos   => Just (MathSignature 1 floatPrimitives)
+    PreludeExp   => Just (MathSignature 1 floatPrimitives)
+    PreludeFloor => Just (MathSignature 1 floatPrimitives)
+    PreludeLn    => Just (MathSignature 1 floatPrimitives)
+    PreludeLog2  => Just (MathSignature 1 floatPrimitives)
+    PreludeLog10 => Just (MathSignature 1 floatPrimitives)
+    PreludeRound => Just (MathSignature 1 floatPrimitives)
+    PreludeSin   => Just (MathSignature 1 floatPrimitives)
+    PreludeSqrt  => Just (MathSignature 1 floatPrimitives)
+    PreludeTan   => Just (MathSignature 1 floatPrimitives)
+    PreludeTurns => Just (TurnsSignature integerPrimitives)
     PreludeParam => Just ParamSignature
     PreludePhase => Nothing
 
@@ -167,7 +138,7 @@ preludeSignature preludeFunction =
 -- Compile-time operations of prelude functions and builtins
 --------------------------------------------------------------------------------
 -- A prelude function or builtin that may be called in a constant expression has a
--- ConstOperation for each of its const overloads. Of the calls to them, ConstEligibility
+-- ConstOperation, the same for all its overloads. Of the calls to them, ConstEligibility
 -- accepts exactly those that have one, and the ConstEval interpreter dispatches on it, so
 -- neither decides const-callability from a function's spelling or from the shape of its
 -- signature. As in Rust, abs, floor, ceil, round and the min and max of floats are const,
@@ -189,42 +160,29 @@ data ConstOperation
 
 %runElab derive "ConstOperation" [Show, Eq]
 
-||| The compile-time operation of a prelude function's overload, selected by the numeric
-||| classes of its arguments, one per argument in order: Nothing when that overload is
-||| not const or does not exist, a wrong argument count included. Each const entry lists
-||| the same overloads as its signature in preludeSignature: min and max have one overload
-||| per numeric class, both arguments of that class, while turns takes a numerator and a
-||| denominator of any two integer classes. The gates and Param have no numeric overloads
-||| and are never const.
+||| The compile-time operation of a prelude function, or Nothing when a call to it is not
+||| const. The function alone decides: every overload of a const function is const, and pass
+||| B has already checked that the arguments of the call select one.
 export
-constOperationOfPreludeFunCall : PreludeFunction -> (argumentClasses : List NumericClass) -> Maybe ConstOperation
-constOperationOfPreludeFunCall preludeFunction argumentClasses =
-  case (preludeFunction, argumentClasses) of
-    (PreludeAbs, [argumentClass]) =>
-      if argumentClass `elem` signedNumericClasses then Just ConstOperationAbs else Nothing
-    (PreludeMin, [leftClass, rightClass]) =>
-      if leftClass == rightClass then Just ConstOperationMin else Nothing
-    (PreludeMax, [leftClass, rightClass]) =>
-      if leftClass == rightClass then Just ConstOperationMax else Nothing
-    (PreludeFloor, [argumentClass]) =>
-      if argumentClass `elem` floatNumericClasses then Just ConstOperationFloor else Nothing
-    (PreludeCeil, [argumentClass]) =>
-      if argumentClass `elem` floatNumericClasses then Just ConstOperationCeil else Nothing
-    (PreludeRound, [argumentClass]) =>
-      if argumentClass `elem` floatNumericClasses then Just ConstOperationRound else Nothing
-    (PreludeTurns, [numeratorClass, denominatorClass]) =>
-      if (numeratorClass `elem` integerNumericClasses) && (denominatorClass `elem` integerNumericClasses)
-        then Just ConstOperationTurns
-        else Nothing
+constOperationOfPreludeFunCall : PreludeFunction -> Maybe ConstOperation
+constOperationOfPreludeFunCall preludeFunction =
+  case preludeFunction of
+    PreludeAbs   => Just ConstOperationAbs
+    PreludeMin   => Just ConstOperationMin
+    PreludeMax   => Just ConstOperationMax
+    PreludeFloor => Just ConstOperationFloor
+    PreludeCeil  => Just ConstOperationCeil
+    PreludeRound => Just ConstOperationRound
+    PreludeTurns => Just ConstOperationTurns
     _ => Nothing
 
-||| The compile-time operation of a builtin's overload, or Nothing when it is not const.
-||| Only `len` is: `rev` and the quantum builtins run only in a program.
+||| The compile-time operation of a builtin, or Nothing when a call to it is not const. Only
+||| `len` is: `rev` and the quantum builtins run only in a program.
 export
-constOperationOfBuiltinCall : Builtin -> BuiltinForm -> Maybe ConstOperation
-constOperationOfBuiltinCall builtin builtinForm =
-  case (builtin, builtinForm) of
-    (BuiltinLen, NoOverload) => Just ConstOperationLen
+constOperationOfBuiltinCall : Builtin -> Maybe ConstOperation
+constOperationOfBuiltinCall builtin =
+  case builtin of
+    BuiltinLen => Just ConstOperationLen
     _ => Nothing
 
 --------------------------------------------------------------------------------
@@ -254,8 +212,9 @@ preludeValueType preludeFunction =
   case preludeSignature preludeFunction of
     Just (GateSignature angleArgumentCount qbitArgumentCount lowestCallerEffect) =>
       ResolvedType (gateFunctionType angleArgumentCount qbitArgumentCount lowestCallerEffect)
-    Just (MathSignature argumentCount _ resultType) =>
-      ResolvedType (LeafFunctionType EffectClassical [] (replicate argumentCount resultType) resultType)
+    -- As a value, a math function has the type of its f64 overload, which each of them has.
+    Just (MathSignature argumentCount _) =>
+      ResolvedType (LeafFunctionType EffectClassical [] (replicate argumentCount (LeafPrimitiveType TypPrimF64)) (LeafPrimitiveType TypPrimF64))
     -- The default types; a call takes the angle width from its expected type.
     Just (TurnsSignature _) =>
       ResolvedType (LeafFunctionType EffectClassical [] [LeafPrimitiveType TypPrimI64, LeafPrimitiveType TypPrimI64] (LeafPrimitiveType TypPrimAngle32))

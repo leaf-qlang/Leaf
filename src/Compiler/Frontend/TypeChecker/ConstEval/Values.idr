@@ -1,4 +1,4 @@
-module Compiler.Frontend.TypeChecker.Phases.ConstEval.Values
+module Compiler.Frontend.TypeChecker.ConstEval.Values
 
 import Compiler.Helper
 import Data.List1

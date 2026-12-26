@@ -106,10 +106,11 @@ mutual
     -- A parenthesized pattern `(p)`. Explicit for the same reason as
     -- TyParenthesized / the planned ExprParenthesized: Leaf has one-element
     -- tuple patterns `(p,)`, so `(p)` vs `(p,)` is a one-token distinction
-    -- diagnostics must be able to see. Discarded during canonicalization.
+    -- diagnostics must be able to see. Discarded during canonicalization, so
+    -- only the surface phase has it.
     PatternParenthesized :
-         (innerPattern : AstNode phase (PatternNode phase))
-      -> PatternNode phase
+         (innerPattern : AstNode SurfaceAstPhase (PatternNode SurfaceAstPhase))
+      -> PatternNode SurfaceAstPhase
 
     -- Tuple pattern with AT LEAST one element:
     --   let (a, _, c) = (1, 2, 3);         let (q,) = ...;

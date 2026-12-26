@@ -14,7 +14,7 @@ import Compiler.Frontend.TypeChecker.Phases.OwnershipCheck           -- pass C
 import Compiler.Frontend.TypeChecker.Phases.KnownValuesCheck         -- pass K
 import Compiler.Frontend.TypeChecker.Phases.SignatureCheck           -- pass A
 import Compiler.Frontend.TypeChecker.PreludeSignatures
-import Compiler.Frontend.TypeChecker.Phases.ConstEval.Values
+import Compiler.Frontend.TypeChecker.ConstEval.Values
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.TypeChecker.TypeError

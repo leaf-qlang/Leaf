@@ -2,6 +2,7 @@ module Compiler.Frontend.TypeChecker.TypeError
 
 import Data.String
 
+import Compiler.Frontend.TypeChecker.TcType
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.Source
 import Compiler.Frontend.Syntax.Common
@@ -15,25 +16,28 @@ import Compiler.Frontend.Syntax.Operator
 -- Every diagnostic of the type checker, with its message for the user. Some belong
 -- to checks that are not implemented yet, such as most of those about ownership and
 -- cleanup, so nothing reports them for now.
+--
+-- An error that may be about a type not known in full holds a TcType, whose unknown parts
+-- are shown as `_`. An error that is reported only once every type is final holds a LeafType.
 --------------------------------------------------------------------------------
 
 public export
 data TypeError
-  = TypeMismatch LeafType LeafType SourceSpan                  -- expected type, actual type
+  = TypeMismatch TcType TcType SourceSpan                      -- expected type, actual type
   | CannotInferType SourceSpan                                 -- insufficient information to determine a type
-  | NotCallable LeafType SourceSpan                            -- attempted to call a value whose type is not callable
+  | NotCallable TcType SourceSpan                              -- attempted to call a value whose type is not callable
   | WrongArgumentCount Nat Nat SourceSpan                      -- expected count, actual count
-  | InvalidUnaryOperand String LeafType SourceSpan             -- operator, operand type
-  | InvalidBinaryOperands String LeafType LeafType SourceSpan  -- operator, left type, right type
-  | NotIndexable LeafType SourceSpan                           -- attempted indexing on an unsupported type
-  | NotIterable LeafType SourceSpan                            -- attempted iterating over a value of a type that does not support iteration
+  | InvalidUnaryOperand String TcType SourceSpan               -- operator, operand type
+  | InvalidBinaryOperands String TcType TcType SourceSpan      -- operator, left type, right type
+  | NotIndexable TcType SourceSpan                             -- attempted indexing on an unsupported type
+  | NotIterable TcType SourceSpan                              -- attempted iterating over a value of a type that does not support iteration
   | DecimalLiteralExpected String SourceSpan                   -- expected a decimal number, got something else
   | IntegerLiteralOutOfRange Integer LeafType SourceSpan       -- literal value, target type
   | FloatLiteralOutOfRange String LeafType SourceSpan          -- literal as written, target type, ex: let x: f32 = 1e39;
   | InvalidCast LeafType LeafType SourceSpan                   -- source type, target type
   | InvalidQuantumQualifier String LeafType SourceSpan         -- qualifier, type of the binding, ex: let linear n: i32 = 5;
   | InvalidQbitReference SourceSpan                            -- explicit 'mut' on a qbit reference, ex: &mut q where q: qbit or q: &qbit
-  | InvalidConditionType String LeafType SourceSpan            -- construct if/qif/sif/etc., actual type, ex: if q { ... } where q: qbit
+  | InvalidConditionType String TcType SourceSpan              -- construct if/qif/sif/etc., actual type, ex: if q { ... } where q: qbit
   | QuantumWidthMismatch String Nat Nat SourceSpan             -- context, expected width, actual width. ex: ctrl(&q0, &q1).on(bs"1").apply(H)(&target);
   | EffectViolation FunctionEffect FunctionEffect SourceSpan   -- enclosing effect restriction, offending operation's effect, ex: measr(&q) inside a unitary function, or a const fn declared unitary
   | MissingCapability String SourceSpan                        -- required capability (adjoint or ctrl), ex: adjoint(f) when f has no established adjoint support
@@ -42,7 +46,7 @@ data TypeError
   -- Constant evaluation
   | NotAConstantExpression SourceSpan                          -- non-const or indirect call, for loop, quantum operation or comparison of non-primitives in a const context,
                                                                -- a mutable reference in a constant's value, or an angle from NaN, an infinity or a literal of 10^309 or more
-  | IncorrectArrayLengthType LeafType SourceSpan               -- type of a length, repeat count or qalloc count that is not usize
+  | IncorrectArrayLengthType TcType SourceSpan                 -- type of a length, repeat count or qalloc count that is not usize
   | ArithmeticOverflow LeafType SourceSpan                     -- type of the overflowing operation, ex: 255u8 + 1 or 1u8 << 8
   | DivisionByZeroInConstant SourceSpan                        -- in a constant, or in a function's body when the divisor is known
   | TurnsDenominatorOutOfRange Integer SourceSpan              -- constant denominator of turns(n, d) outside 1..2^62
@@ -54,13 +58,13 @@ data TypeError
   | UnsupportedFeature String SourceSpan                       -- excluded construct, ex: let scratch, or a string literal outside Param
   | ParamNameNotStringLiteral SourceSpan                       -- Param argument that is not a direct string literal, ex: Param(names[i]) or Param(5)
   | IndexOutOfBounds Integer Nat SourceSpan                    -- index, length
-  | UnsizedValue LeafType SourceSpan                           -- unsized type used by value, ex: let s = a[1..3];
+  | UnsizedValue TcType SourceSpan                             -- unsized type used by value, ex: let s = a[1..3];
   | RepeatedElementNotCopyable LeafType SourceSpan             -- element type, ex: [q; 3] with q: qbit
   | NotARange LeafType SourceSpan                              -- type of a rev operand that is not a range, ex: rev(5)
   | MissingRangeEndpoint String SourceSpan                     -- construct needing the endpoint (rev or for), ex: rev(1..)
   | BackwardsRange Integer RangeOperator Integer SourceSpan    -- start, operator, end, ex: &a[3..=1]
   | WrongPatternArity Nat Nat SourceSpan                       -- value's element count, pattern's element count
-  | PatternShapeMismatch String LeafType SourceSpan            -- pattern kind (tuple or array), value's type, ex: let (a, b) = 5;
+  | PatternShapeMismatch String TcType SourceSpan              -- pattern kind (tuple or array), value's type, ex: let (a, b) = 5;
   | RefutableBindingPattern SourceSpan                         -- ex: let ZERO = 0; where ZERO is a constant
   | QuantumUsageMismatch QuantumUsageQualifier QuantumUsageQualifier SourceSpan  -- required, actual, ex: let affine r = H(q); with q linear
   | BreakValueInUnitLoop SourceSpan                            -- break with a value inside while or for

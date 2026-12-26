@@ -4,7 +4,6 @@ import Compiler.Helper
 import Data.List1
 import Data.Maybe
 import Data.SortedMap
-import Data.SortedSet
 
 import Control.Monad.State
 import Compiler.Frontend.TypeChecker.Data
@@ -14,9 +13,11 @@ import Compiler.Frontend.TypeChecker.Numeric
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.ASTData
+import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.Source
 import Compiler.Frontend.TypeChecker.TcType
 import Compiler.Frontend.TypeChecker.TypeError
+import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.Syntax.Common
 import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Token
@@ -45,66 +46,75 @@ supportKindListsAreEqualAsSets firstSupportKinds secondSupportKinds =
 export
 typeHoldsNoOpenGeneralVariable : TcType -> StateT TypeCheckerState (Either CheckFailure) Bool
 typeHoldsNoOpenGeneralVariable tcType = do
-  resolvedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables tcType)
-  pure (isJust (resolvedTcTypeToDiagnosticLeafType resolvedType))
+  resolvedType <- resolveTcTypeThroughFixedVariables tcType
+  pure (not (resolvedTypeHoldsOpenGeneralVariable resolvedType))
+
+||| The type pass B recorded for an expression it has already typed, resolved.
+export
+recordedResolvedExpressionType : (typedExpression : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
+recordedResolvedExpressionType typedExpression = do
+  checkerState <- get
+  case lookup typedExpression.astInfo.nodeId checkerState.inferenceState.expressionTypes of
+    Just expressionType => resolveTcTypeThroughFixedVariables expressionType
+    Nothing => unreachable __FILE__ {function = "recordedResolvedExpressionType"} {reason = "an expression's type was asked for before the expression was typed"}
 
 export
 reportTypeMismatch : SourceSpan -> (expected : TcType) -> (actual : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
 reportTypeMismatch sourceSpan expectedType actualType = do
-  shownExpectedType <- liftInferenceOperationIntoTypeChecker (leafTypeToShowInError expectedType)
-  shownActualType <- liftInferenceOperationIntoTypeChecker (leafTypeToShowInError actualType)
-  case (shownExpectedType, shownActualType) of
-    (Just expectedLeafType, Just actualLeafType) => liftTypeError (TypeMismatch expectedLeafType actualLeafType sourceSpan)
-    _ => liftTypeError (CannotInferType sourceSpan)
+  shownExpectedType <- typeToShowInError expectedType
+  shownActualType <- typeToShowInError actualType
+  liftTypeError (TypeMismatch shownExpectedType shownActualType sourceSpan)
 
 reportUnsizedValue : (valueSpan : SourceSpan) -> (resolvedSliceType : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
 reportUnsizedValue valueSpan resolvedSliceType = do
-  shownSliceType <- liftInferenceOperationIntoTypeChecker (leafTypeToShowInError resolvedSliceType)
-  case shownSliceType of
-    Just sliceLeafType => liftTypeError (UnsizedValue sliceLeafType valueSpan)
-    Nothing => liftTypeError (CannotInferType valueSpan)
+  shownSliceType <- typeToShowInError resolvedSliceType
+  liftTypeError (UnsizedValue shownSliceType valueSpan)
 
 ||| A general variable stands for the type of a value: an empty array's element, a pattern
 ||| component or a local without a written type. A value is held by value, so its type may
 ||| not be or hold a slice, which a reference annotation could otherwise give it: in `let x;
-||| let r: &[i32] = &x;` the variable would make `x` a `[i32]`. Only a variable that stands
-||| for what an indexing yields may become a slice type itself, as `y[a]` does in `let r:
-||| &[i32] = &y[a];` when the type of `a` is still open.
+||| let r: &[i32] = &x;` the variable would make `x` a `[i32]`. Only a variable made by
+||| freshTypeVariableThatMayBecomeSlice may become a slice type itself, as `y[a]` does in `let
+||| r: &[i32] = &y[a];` when the type of `a` is still open.
 checkGeneralVariableTypeHoldsNoSliceByValue : (variableId : Nat) -> (candidateType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
-checkGeneralVariableTypeHoldsNoSliceByValue variableId candidateType = do
-  checkerState <- get
-  let typeThatHoldsNoSlice : TcType =
-        case candidateType of
-          TcSliceType elementType => if contains variableId checkerState.inferenceState.variablesThatMayBecomeSlices then elementType else candidateType
-          _ => candidateType
-  case firstSliceTypeHeldByValue typeThatHoldsNoSlice of
-    Nothing => pure ()
-    Just sliceType =>
-      case lookup variableId checkerState.inferenceState.anyTypeDomainVariableSpans of
-        Just reportSpan => reportUnsizedValue reportSpan sliceType
-        Nothing => unreachable __FILE__ {function = "checkGeneralVariableTypeHoldsNoSliceByValue"} {reason = "general variable " ++ show variableId ++ " has no report span"}
+checkGeneralVariableTypeHoldsNoSliceByValue variableId candidateType =
+  case candidateType of
+    TcSliceType elementType => do
+      variableFacts <- factsOfOpenGeneralVariable variableId
+      reportSliceHeldByValueIn (if variableFacts.mayBecomeSlice then elementType else candidateType)
+    _ => reportSliceHeldByValueIn candidateType
+  where
+    reportSliceHeldByValueIn : TcType -> StateT TypeCheckerState (Either CheckFailure) ()
+    reportSliceHeldByValueIn typeThatHoldsNoSlice =
+      case firstSliceTypeHeldByValue typeThatHoldsNoSlice of
+        Nothing => pure ()
+        Just sliceType => do
+          reportSpan <- reportSpanOfUnsizedGeneralVariable variableId
+          reportUnsizedValue reportSpan sliceType
 
 export
-unifyQuantumUsagesAndReturnWhetherTheyMatch : (resolvedExpected : TcQuantumUsage) -> (resolvedActual : TcQuantumUsage) -> StateT TypeCheckerState (Either CheckFailure) Bool
-unifyQuantumUsagesAndReturnWhetherTheyMatch expectedQuantumUsage actualQuantumUsage =
-  case (expectedQuantumUsage, actualQuantumUsage) of
+unifyQuantumUsagesAndReturnWhetherTheyMatch : (expected : TcQuantumUsage) -> (actual : TcQuantumUsage) -> StateT TypeCheckerState (Either CheckFailure) Bool
+unifyQuantumUsagesAndReturnWhetherTheyMatch expectedQuantumUsage actualQuantumUsage = do
+  resolvedExpectedQuantumUsage <- resolveQuantumUsageThroughFixedVariables expectedQuantumUsage
+  resolvedActualQuantumUsage <- resolveQuantumUsageThroughFixedVariables actualQuantumUsage
+  case (resolvedExpectedQuantumUsage, resolvedActualQuantumUsage) of
     (KnownQuantumUsage expectedQualifier, KnownQuantumUsage actualQualifier) =>
       pure (expectedQualifier == actualQualifier)
     (UnknownQuantumUsage expectedVariableId, KnownQuantumUsage _) => do
-      liftInferenceOperationIntoTypeChecker (recordInferenceVariableState expectedVariableId (FixedQuantumUsage actualQuantumUsage))
+      recordInferenceVariableState expectedVariableId (FixedQuantumUsage resolvedActualQuantumUsage)
       pure True
     (KnownQuantumUsage _, UnknownQuantumUsage actualVariableId) => do
-      liftInferenceOperationIntoTypeChecker (recordInferenceVariableState actualVariableId (FixedQuantumUsage expectedQuantumUsage))
+      recordInferenceVariableState actualVariableId (FixedQuantumUsage resolvedExpectedQuantumUsage)
       pure True
     (UnknownQuantumUsage expectedVariableId, UnknownQuantumUsage actualVariableId) => do
       unless (expectedVariableId == actualVariableId) $
-        liftInferenceOperationIntoTypeChecker (recordInferenceVariableState actualVariableId (FixedQuantumUsage expectedQuantumUsage))
+        recordInferenceVariableState actualVariableId (FixedQuantumUsage resolvedExpectedQuantumUsage)
       pure True
 
 ||| Gives every bare qubit, one without a quantum usage qualifier, in an owned position of
 ||| the type, one not behind a reference or inside a function type, a fresh unknown
 ||| quantum usage qualifier.
-addUnknownQuantumUsageToBareOwnedQbits : (resolvedType : TcType) -> StateT InferenceState (Either TypeError) TcType
+addUnknownQuantumUsageToBareOwnedQbits : (resolvedType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
 addUnknownQuantumUsageToBareOwnedQbits resolvedType =
   case resolvedType of
     TcPrimitiveType TypPrimQbit => do
@@ -116,94 +126,102 @@ addUnknownQuantumUsageToBareOwnedQbits resolvedType =
     TcRangeType rangeShape elementType => TcRangeType rangeShape <$> recur elementType
     _ => pure resolvedType
   where
-    recur : TcType -> StateT InferenceState (Either TypeError) TcType
+    recur : TcType -> StateT TypeCheckerState (Either CheckFailure) TcType
     recur componentType = addUnknownQuantumUsageToBareOwnedQbits (assert_smaller resolvedType componentType)
 
-||| A referenced type holds no quantum usage qualifier, so qualifiers are not compared when
-||| `comparingReferencedTypes`: `&[linear qbit; 0]` and `&[qbit; 0]` are the same type. A
-||| borrow drops the qualifiers its referent has, but a variable in the referent is shared
-||| with the borrowed place's type and may be fixed after the borrow, from either side.
-||| Fixed from a referenced type, it must not decide the place's qualifiers, so each
-||| unqualified owned qubit in its type gets an unknown qualifier, which the place's type
-||| may fix and which writeback otherwise defaults to `linear`.
-export
-unifyAndReturnWhetherTypesMatch : SourceSpan -> (comparingReferencedTypes : Bool) -> (expected : TcType) -> (actual : TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
-unifyAndReturnWhetherTypesMatch sourceSpan comparingReferencedTypes expectedType actualType = do
-  resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables expectedType)
-  resolvedActualType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables actualType)
-  case (resolvedExpectedType, resolvedActualType) of
-    (TcVariable expectedDomain expectedVariableId, TcVariable actualDomain actualVariableId) =>
-      case (expectedDomain, actualDomain) of
-        (IntegerLiteralDomain, FloatLiteralDomain) => pure False
-        (FloatLiteralDomain, IntegerLiteralDomain) => pure False
-        (AnyTypeDomain, IntegerLiteralDomain) => mergeTypeVariableInto resolvedActualType expectedVariableId
-        (AnyTypeDomain, FloatLiteralDomain) => mergeTypeVariableInto resolvedActualType expectedVariableId
-        (IntegerLiteralDomain, AnyTypeDomain) => mergeTypeVariableInto resolvedExpectedType actualVariableId
-        (FloatLiteralDomain, AnyTypeDomain) => mergeTypeVariableInto resolvedExpectedType actualVariableId
-        -- Both have the same domain. Variables are numbered in creation order, and the first
-        -- created one stays open whatever the order of the merges. A CannotInferType is
-        -- reported at its report span, so it does not depend on that order either.
-        _ =>
-          case compare expectedVariableId actualVariableId of
-            LT => mergeTypeVariableInto resolvedExpectedType actualVariableId
-            GT => mergeTypeVariableInto resolvedActualType expectedVariableId
-            EQ => pure True
-    (TcVariable expectedDomain expectedVariableId, _) => fixTypeVariableIfTypeIsInItsDomain expectedDomain expectedVariableId resolvedActualType
-    (_, TcVariable actualDomain actualVariableId) => fixTypeVariableIfTypeIsInItsDomain actualDomain actualVariableId resolvedExpectedType
-    (TcPrimitiveType expectedPrimitive, TcPrimitiveType actualPrimitive) => pure (expectedPrimitive == actualPrimitive)
-    (TcNamedType expectedSymbolId, TcNamedType actualSymbolId) => pure (expectedSymbolId == actualSymbolId)
-    (TcUnitType, TcUnitType) => pure True
-    (TcTupleType expectedElementTypes, TcTupleType actualElementTypes) =>
-      unifyComponentLists comparingReferencedTypes (forget expectedElementTypes) (forget actualElementTypes)
-    -- The element types are unified even when the lengths differ, so the element
-    -- variable of an empty array is solved and the mismatch can show both types.
-    (TcArrayType expectedElementType expectedLength, TcArrayType actualElementType actualLength) => do
-      elementTypesMatch <- unifyComponents comparingReferencedTypes expectedElementType actualElementType
-      pure (elementTypesMatch && expectedLength == actualLength)
-    (TcSliceType expectedElementType, TcSliceType actualElementType) =>
-      unifyComponents comparingReferencedTypes expectedElementType actualElementType
-    (TcRangeType expectedRangeShape expectedElementType, TcRangeType actualRangeShape actualElementType) =>
-      if expectedRangeShape == actualRangeShape
-        then unifyComponents comparingReferencedTypes expectedElementType actualElementType
-        else pure False
-    (TcReferenceType expectedBorrowKind expectedReferencedType, TcReferenceType actualBorrowKind actualReferencedType) =>
-      if expectedBorrowKind == actualBorrowKind
-        then unifyComponents True expectedReferencedType actualReferencedType
-        else pure False
-    -- A function type's parameter and result types are its own owned positions, so their
-    -- qualifiers are compared even when the function type is behind a reference.
-    (TcFunctionType expectedEffect expectedSupportKinds expectedParameterTypes expectedResultType,
-     TcFunctionType actualEffect actualSupportKinds actualParameterTypes actualResultType) =>
-      if expectedEffect == actualEffect && supportKindListsAreEqualAsSets expectedSupportKinds actualSupportKinds
-        then do
-          parameterTypesMatch <- unifyComponentLists False expectedParameterTypes actualParameterTypes
-          if parameterTypesMatch
-            then unifyComponents False expectedResultType actualResultType
+-- Unifying compares two types part by part. A part may be a variable that is already fixed,
+-- even by an earlier part of the same two types: unifying `(a, a)` with `([i32; 1], b)`
+-- fixes `a` at the first component. Going on with the type that such a variable is fixed to
+-- takes one unit of fuel. Both types are resolved then, so the next unit can only be taken
+-- for a variable that was still open at this one. No variable takes two units on the way to
+-- a part, and unifying creates no type variables, so as many units as there are variables
+-- always suffice.
+unifyWithFuel : (fuel : Nat) -> SourceSpan -> (comparingReferencedTypes : Bool) -> (expected : TcType) -> (actual : TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
+unifyWithFuel fuel sourceSpan comparingReferencedTypes expectedType actualType = do
+  expectedTypeIsFixedVariable <- typeIsFixedVariable expectedType
+  actualTypeIsFixedVariable <- typeIsFixedVariable actualType
+  if expectedTypeIsFixedVariable || actualTypeIsFixedVariable
+    then
+      case fuel of
+        Z => unreachable __FILE__ {function = "unifyWithFuel"} {reason = "more fixed variables were followed than there are variables"}
+        S remainingFuel => do
+          resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
+          resolvedActualType <- resolveTcTypeThroughFixedVariables actualType
+          unifyWithFuel remainingFuel sourceSpan comparingReferencedTypes resolvedExpectedType resolvedActualType
+    else
+      case (expectedType, actualType) of
+        (TcVariable expectedDomain expectedVariableId, TcVariable actualDomain actualVariableId) =>
+          case (expectedDomain, actualDomain) of
+            (IntegerLiteralDomain, FloatLiteralDomain) => pure False
+            (FloatLiteralDomain, IntegerLiteralDomain) => pure False
+            (AnyTypeDomain, IntegerLiteralDomain) => mergeTypeVariableInto actualType expectedVariableId
+            (AnyTypeDomain, FloatLiteralDomain) => mergeTypeVariableInto actualType expectedVariableId
+            (IntegerLiteralDomain, AnyTypeDomain) => mergeTypeVariableInto expectedType actualVariableId
+            (FloatLiteralDomain, AnyTypeDomain) => mergeTypeVariableInto expectedType actualVariableId
+            -- Both have the same domain. Variables are numbered in creation order, and the first
+            -- created one stays open whatever the order of the merges. A CannotInferType is
+            -- reported at its report span, so it does not depend on that order either.
+            _ =>
+              case compare expectedVariableId actualVariableId of
+                LT => mergeTypeVariableInto expectedType actualVariableId
+                GT => mergeTypeVariableInto actualType expectedVariableId
+                EQ => pure True
+        (TcVariable expectedDomain expectedVariableId, _) => fixTypeVariableIfTypeIsInItsDomain expectedDomain expectedVariableId actualType
+        (_, TcVariable actualDomain actualVariableId) => fixTypeVariableIfTypeIsInItsDomain actualDomain actualVariableId expectedType
+        (TcPrimitiveType expectedPrimitive, TcPrimitiveType actualPrimitive) => pure (expectedPrimitive == actualPrimitive)
+        (TcNamedType expectedSymbolId, TcNamedType actualSymbolId) => pure (expectedSymbolId == actualSymbolId)
+        (TcUnitType, TcUnitType) => pure True
+        (TcTupleType expectedElementTypes, TcTupleType actualElementTypes) =>
+          unifyComponentLists comparingReferencedTypes (forget expectedElementTypes) (forget actualElementTypes)
+        -- The element types are unified even when the lengths differ, so the element
+        -- variable of an empty array is solved and the mismatch can show both types.
+        (TcArrayType expectedElementType expectedLength, TcArrayType actualElementType actualLength) => do
+          elementTypesMatch <- unifyComponents comparingReferencedTypes expectedElementType actualElementType
+          pure (elementTypesMatch && expectedLength == actualLength)
+        (TcSliceType expectedElementType, TcSliceType actualElementType) =>
+          unifyComponents comparingReferencedTypes expectedElementType actualElementType
+        (TcRangeType expectedRangeShape expectedElementType, TcRangeType actualRangeShape actualElementType) =>
+          if expectedRangeShape == actualRangeShape
+            then unifyComponents comparingReferencedTypes expectedElementType actualElementType
             else pure False
-        else pure False
-    (TcQuantumQualifiedType expectedQuantumUsage expectedQualifiedType, TcQuantumQualifiedType actualQuantumUsage actualQualifiedType) =>
-      if comparingReferencedTypes
-        then unifyComponents True expectedQualifiedType actualQualifiedType
-        else do
-          quantumUsagesMatch <- unifyQuantumUsagesAndReturnWhetherTheyMatch expectedQuantumUsage actualQuantumUsage
-          if quantumUsagesMatch
-            then unifyComponents False expectedQualifiedType actualQualifiedType
+        (TcReferenceType expectedBorrowKind expectedReferencedType, TcReferenceType actualBorrowKind actualReferencedType) =>
+          if expectedBorrowKind == actualBorrowKind
+            then unifyComponents True expectedReferencedType actualReferencedType
             else pure False
-    (TcQuantumQualifiedType _ expectedQualifiedType, _) =>
-      if comparingReferencedTypes
-        then unifyComponents True expectedQualifiedType resolvedActualType
-        else pure False
-    (_, TcQuantumQualifiedType _ actualQualifiedType) =>
-      if comparingReferencedTypes
-        then unifyComponents True resolvedExpectedType actualQualifiedType
-        else pure False
-    (TcNeverType, TcNeverType) => pure True
-    (TcStringLiteralType, TcStringLiteralType) => pure True
-    _ => pure False
+        -- A function type's parameter and result types are its own owned positions, so their
+        -- qualifiers are compared even when the function type is behind a reference.
+        (TcFunctionType expectedEffect expectedSupportKinds expectedParameterTypes expectedResultType,
+         TcFunctionType actualEffect actualSupportKinds actualParameterTypes actualResultType) =>
+          if expectedEffect == actualEffect && supportKindListsAreEqualAsSets expectedSupportKinds actualSupportKinds
+            then do
+              parameterTypesMatch <- unifyComponentLists False expectedParameterTypes actualParameterTypes
+              if parameterTypesMatch
+                then unifyComponents False expectedResultType actualResultType
+                else pure False
+            else pure False
+        (TcQuantumQualifiedType expectedQuantumUsage expectedQualifiedType, TcQuantumQualifiedType actualQuantumUsage actualQualifiedType) =>
+          if comparingReferencedTypes
+            then unifyComponents True expectedQualifiedType actualQualifiedType
+            else do
+              quantumUsagesMatch <- unifyQuantumUsagesAndReturnWhetherTheyMatch expectedQuantumUsage actualQuantumUsage
+              if quantumUsagesMatch
+                then unifyComponents False expectedQualifiedType actualQualifiedType
+                else pure False
+        (TcQuantumQualifiedType _ expectedQualifiedType, _) =>
+          if comparingReferencedTypes
+            then unifyWithFuel fuel sourceSpan True (assert_smaller expectedType expectedQualifiedType) actualType
+            else pure False
+        (_, TcQuantumQualifiedType _ actualQualifiedType) =>
+          if comparingReferencedTypes
+            then unifyWithFuel fuel sourceSpan True expectedType (assert_smaller actualType actualQualifiedType)
+            else pure False
+        (TcNeverType, TcNeverType) => pure True
+        (TcStringLiteralType, TcStringLiteralType) => pure True
+        _ => pure False
   where
     unifyComponents : (comparingReferencedComponents : Bool) -> (expectedComponent : TcType) -> (actualComponent : TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
     unifyComponents comparingReferencedComponents expectedComponent actualComponent =
-      unifyAndReturnWhetherTypesMatch sourceSpan comparingReferencedComponents
+      unifyWithFuel fuel sourceSpan comparingReferencedComponents
         (assert_smaller expectedType expectedComponent)
         (assert_smaller actualType actualComponent)
 
@@ -221,15 +239,17 @@ unifyAndReturnWhetherTypesMatch sourceSpan comparingReferencedTypes expectedType
     -- and it may become a slice only when both could.
     mergeTypeVariableInto : (variableThatStaysOpen : TcType) -> (mergedVariableId : Nat) -> StateT TypeCheckerState (Either CheckFailure) Bool
     mergeTypeVariableInto variableThatStaysOpen mergedVariableId = do
-      liftInferenceOperationIntoTypeChecker (recordInferenceVariableState mergedVariableId (FixedTypeVariable variableThatStaysOpen))
-      checkerState <- get
       case variableThatStaysOpen of
         TcVariable AnyTypeDomain openVariableId => do
-          when (contains mergedVariableId checkerState.inferenceState.variablesDefaultingToNever) $
-            liftInferenceOperationIntoTypeChecker (recordVariableDefaultsToNever openVariableId)
-          unless (contains mergedVariableId checkerState.inferenceState.variablesThatMayBecomeSlices) $
-            liftInferenceOperationIntoTypeChecker (recordVariableStandsForValue openVariableId)
+          openVariableFacts <- factsOfOpenGeneralVariable openVariableId
+          mergedVariableFacts <- factsOfOpenGeneralVariable mergedVariableId
+          recordInferenceVariableState openVariableId $
+            OpenGeneralTypeVariable
+              ({ defaultsToNever := openVariableFacts.defaultsToNever || mergedVariableFacts.defaultsToNever
+               , mayBecomeSlice := openVariableFacts.mayBecomeSlice && mergedVariableFacts.mayBecomeSlice
+               } openVariableFacts)
         _ => pure ()
+      recordInferenceVariableState mergedVariableId (FixedTypeVariable variableThatStaysOpen)
       pure True
 
     -- The occurs check runs before the variable is fixed, so no variable stands for an infinite type.
@@ -237,15 +257,29 @@ unifyAndReturnWhetherTypesMatch sourceSpan comparingReferencedTypes expectedType
     fixTypeVariableIfTypeIsInItsDomain variableDomain variableId candidateType =
       if typeIsInVariableDomain candidateType variableDomain
         then do
-          checkGeneralVariableTypeHoldsNoSliceByValue variableId candidateType
+          resolvedCandidateType <- resolveTcTypeThroughFixedVariables candidateType
+          checkGeneralVariableTypeHoldsNoSliceByValue variableId resolvedCandidateType
           fixedType <-
             if comparingReferencedTypes
-              then liftInferenceOperationIntoTypeChecker (addUnknownQuantumUsageToBareOwnedQbits candidateType)
-              else pure candidateType
-          liftInferenceOperationIntoTypeChecker (checkVariableDoesNotOccurInType sourceSpan variableId fixedType)
-          liftInferenceOperationIntoTypeChecker (recordInferenceVariableState variableId (FixedTypeVariable fixedType))
+              then addUnknownQuantumUsageToBareOwnedQbits resolvedCandidateType
+              else pure resolvedCandidateType
+          checkVariableDoesNotOccurInType sourceSpan variableId fixedType
+          recordInferenceVariableState variableId (FixedTypeVariable fixedType)
           pure True
         else pure False
+
+||| A referenced type holds no quantum usage qualifier, so qualifiers are not compared when
+||| `comparingReferencedTypes`: `&[linear qbit; 0]` and `&[qbit; 0]` are the same type. A
+||| borrow drops the qualifiers its referent has, but a variable in the referent is shared
+||| with the borrowed place's type and may be fixed after the borrow, from either side.
+||| Fixed from a referenced type, it must not decide the place's qualifiers, so each
+||| unqualified owned qubit in its type gets an unknown qualifier, which the place's type
+||| may fix and which writeback otherwise defaults to `linear`.
+export
+unifyAndReturnWhetherTypesMatch : SourceSpan -> (comparingReferencedTypes : Bool) -> (expected : TcType) -> (actual : TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
+unifyAndReturnWhetherTypesMatch sourceSpan comparingReferencedTypes expectedType actualType = do
+  checkerState <- get
+  unifyWithFuel checkerState.inferenceState.nextInferenceVariableId sourceSpan comparingReferencedTypes expectedType actualType
 
 export
 unify : SourceSpan -> (expected : TcType) -> (actual : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
@@ -320,17 +354,16 @@ coercionsBetweenReferences sourceSpan expectedBorrowKind expectedReferencedType 
 ||| coercionsBetweenReferences says. The coercions are recorded at the value's node, in the
 ||| order they apply: `&mut [T; n]` passed as `&[T]` records `MutableToSharedReference`,
 ||| then `ArrayToSlice n`. A `&mut &T` where `&mut T` is expected is
-||| MutableBorrowThroughSharedReference at the value, as rustc reports E0596.
+||| MutableBorrowThroughSharedReference at the value, which writeback reports, since rustc
+||| too reports a type error anywhere in the body before that E0596.
 export
 checkAssignabilityAndRecordCoercions : SourceSpan -> (valueNodeId : NodeId) -> (expected : TcType) -> (actual : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkAssignabilityAndRecordCoercions sourceSpan valueNodeId expectedType actualType = do
-  let resolveAssignedValueType = resolveTcTypeThroughFixedVariables actualType
-  let resolveExpectedType = resolveTcTypeThroughFixedVariables expectedType
-  resolvedAssignedValueType <- liftInferenceOperationIntoTypeChecker resolveAssignedValueType
-  resolvedExpectedType <- liftInferenceOperationIntoTypeChecker resolveExpectedType
+  resolvedAssignedValueType <- resolveTcTypeThroughFixedVariables actualType
+  resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
   case (resolvedAssignedValueType, resolvedExpectedType) of
     (TcNeverType, TcVariable AnyTypeDomain expectedVariableId) =>
-      liftInferenceOperationIntoTypeChecker (recordVariableDefaultsToNever expectedVariableId)
+      recordVariableDefaultsToNever expectedVariableId
     (TcNeverType, _) => pure ()
     (TcFunctionType actualEffect actualSupportKinds actualParameterTypes actualResultType,
      TcFunctionType expectedEffect expectedSupportKinds expectedParameterTypes expectedResultType) => do
@@ -349,7 +382,7 @@ checkAssignabilityAndRecordCoercions sourceSpan valueNodeId expectedType actualT
       case maybeCoercionsOfValue of
         Just coercionsOfValue => do
           when (expectedBorrowKind == MutableBorrow && any isSharedReference coercionsOfValue.innerReferenceTypesPassed) $
-            liftTypeError (MutableBorrowThroughSharedReference sourceSpan)
+            recordAccessThroughReferencesCheck (MutableBorrowThroughReferencesCheck sourceSpan coercionsOfValue.innerReferenceTypesPassed)
           traverse_ (recordCoercion valueNodeId) coercionsOfValue.coercions
         Nothing => reportTypeMismatch sourceSpan expectedType actualType
     _ => unify sourceSpan expectedType actualType
@@ -364,10 +397,8 @@ checkAssignabilityAndRecordCoercions sourceSpan valueNodeId expectedType actualT
 export
 reportCouldNotInferOperandType : (variableId : Nat) -> StateT TypeCheckerState (Either CheckFailure) a
 reportCouldNotInferOperandType variableId = do
-  checkerState <- get
-  case lookup variableId checkerState.inferenceState.anyTypeDomainVariableSpans of
-    Just reportSpan => liftTypeError (CannotInferType reportSpan)
-    Nothing => unreachable __FILE__ {function = "reportCouldNotInferOperandType"} {reason = "general variable " ++ show variableId ++ " has no report span"}
+  reportSpan <- reportSpanOfOpenGeneralVariable variableId
+  liftTypeError (CannotInferType reportSpan)
 
 ||| Whether an operand's type is known well enough for an operation to apply its rule: False
 ||| for a general variable that is still open, and for a reference to one, since an operator
@@ -377,7 +408,7 @@ reportCouldNotInferOperandType variableId = do
 export
 operandTypeIsKnown : (operandType : TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
 operandTypeIsKnown operandType = do
-  resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables operandType)
+  resolvedOperandType <- resolveTcTypeThroughFixedVariables operandType
   pure $ case resolvedOperandType of
     TcVariable AnyTypeDomain _ => False
     TcReferenceType _ (TcVariable AnyTypeDomain _) => False
@@ -389,7 +420,7 @@ operandTypeIsKnown operandType = do
 export
 giveExpectedTypeToOpenType : (valueSpan : SourceSpan) -> (expectedType : TcType) -> (valueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 giveExpectedTypeToOpenType valueSpan expectedType valueType = do
-  resolvedValueType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables valueType)
+  resolvedValueType <- resolveTcTypeThroughFixedVariables valueType
   case resolvedValueType of
     TcVariable AnyTypeDomain _ => unify valueSpan expectedType valueType
     _ => pure ()
@@ -401,20 +432,21 @@ giveExpectedTypeToOpenType valueSpan expectedType valueType = do
 ||| A range index yields an unsized slice, which must be used through a reference. A value
 ||| stored in a local, an assigned place, a tuple, an array or a range, iterated by a `for`,
 ||| discarded by `;`, produced by a block (so also by an `if` branch) or carried by a
-||| `break` out of a `loop` is held by value, so it may not be or hold such a slice. A type
-||| that still holds an open general variable is recorded and checked at writeback, once it is
-||| final: what an indexing yields may yet turn out to be a slice, and a slice whose element
-||| type is open cannot be shown yet. The diagnostic then does not depend on where a later
-||| annotation fixes the open type, and a check recorded earlier, such as a dereference that
-||| may yet find a qubit, still runs first.
+||| `break` out of a `loop` is held by value, so it may not be or hold such a slice. The
+||| initializer of a `let _` is not, since `_` stores nothing. A type that still holds an
+||| open general variable is confirmed once it is final, since what an indexing yields may
+||| yet turn out to be a slice. The diagnostic of a slice whose element type is open then
+||| does not depend on where a later annotation fixes that type, and an operation left to
+||| confirm earlier, such as a dereference that may yet find a qubit, is still reported
+||| first.
 export
-checkValueTypeHoldsNoSliceByValue : (valueSpan : SourceSpan) -> (valueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
-checkValueTypeHoldsNoSliceByValue valueSpan valueType = do
+typeValueHeldByValue : (valueSpan : SourceSpan) -> (valueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TypingRuleAnswer
+typeValueHeldByValue valueSpan valueType = do
   valueTypeIsKnown <- typeHoldsNoOpenGeneralVariable valueType
   if valueTypeIsKnown
     then do
-      resolvedValueType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables valueType)
+      resolvedValueType <- resolveTcTypeThroughFixedVariables valueType
       case firstSliceTypeHeldByValue resolvedValueType of
         Just sliceType => reportUnsizedValue valueSpan sliceType
-        Nothing => pure ()
-    else recordDeferredTypeRuleCheck (DeferredUnsizedValueCheck valueSpan valueType)
+        Nothing => pure (GivesType valueType)
+    else pure (GivesTypeToConfirm valueType)

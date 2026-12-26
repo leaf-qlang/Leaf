@@ -49,9 +49,10 @@ import Compiler.Frontend.Syntax.Type
 -- A qif branch that parentheses cannot protect is printed as a block instead
 -- (see "Quantum if branches").
 --
--- PHASES: every printer is generic over `phase`. Only names, member names and
--- paths differ between phases; the `PhasePretty` interface renders them as
--- their written text, dropping any resolved SymbolId.
+-- PHASES: every printer is generic over `phase`. The `PhasePretty` interface
+-- covers what differs between phases: names, member names and paths, rendered as
+-- their written text without any resolved SymbolId, and the parts that only the
+-- surface phase may lack.
 --
 -- RENDERING: internal helpers build lazy SourceText documents. The public
 -- String printers consume the complete document; the debug printer consumes
@@ -62,7 +63,7 @@ import Compiler.Frontend.Syntax.Type
 -- the pattern head and walk lists with hand-written recursive helpers rather
 -- than `map`. Three groups are: patterns, types (tuples, function types), and
 -- items (inline module bodies). Everything else reaches itself only through
--- `showExprAtDoc`, whose single `assert_total` in `wrapExprDoc` breaks the
+-- `showLeadingExprDoc`, whose single `assert_total` in `wrapExprDoc` breaks the
 -- cycle, so it can walk lists with the generic `mapDocs`.
 --------------------------------------------------------------------------------
 
@@ -166,7 +167,8 @@ prettyPathNodeDoc (MkPathNode firstSegment remainingSegments) = joinWith "::" (m
 prettyResolvedPathNodeDoc : ResolvedPathNode -> SourceText
 prettyResolvedPathNodeDoc (MkResolvedPathNode firstSegment remainingSegments _) = joinWith "::" (mapDocs text (firstSegment :: remainingSegments))
 
--- The three payloads that differ between phases, rendered as written.
+-- What differs between phases: the three payloads rendered as written, and
+-- the parts that only the surface phase may lack.
 public export
 interface PhasePretty phase where
   prettyName : NameFor phase -> String
@@ -175,30 +177,45 @@ interface PhasePretty phase where
   prettyPathDoc : PathFor phase -> SourceText
   prettyPath : PathFor phase -> String
   prettyPath pathPayload = renderSource (prettyPathDoc pathPayload)
+  functionEffectIfPresent : FunctionEffectFor phase -> Maybe (AstNode phase FunctionEffect)
+  returnTypeIfPresent : ReturnTypeFor phase -> Maybe (Ty phase (Expr phase))
+  elseBranchIfPresent : ElseBranchFor phase -> Maybe (ClassicalElseNode phase)
 
 public export
 PhasePretty SurfaceAstPhase where
   prettyName = prettyNameNode
   prettyMemberName = prettyNameNode
   prettyPathDoc = prettyPathNodeDoc
+  functionEffectIfPresent = id
+  returnTypeIfPresent = id
+  elseBranchIfPresent = id
 
 public export
 PhasePretty CanonicalAstPhase where
   prettyName = prettyNameNode
   prettyMemberName = prettyNameNode
   prettyPathDoc = prettyPathNodeDoc
+  functionEffectIfPresent = Just
+  returnTypeIfPresent = Just
+  elseBranchIfPresent = Just
 
 public export
 PhasePretty ResolvedAstPhase where
   prettyName = prettyResolvedNameNode
   prettyMemberName = prettyNameNode
   prettyPathDoc = prettyResolvedPathNodeDoc
+  functionEffectIfPresent = Just
+  returnTypeIfPresent = Just
+  elseBranchIfPresent = Just
 
 public export
 PhasePretty TypedAstPhase where
   prettyName = prettyResolvedNameNode
   prettyMemberName = prettyResolvedNameNode
   prettyPathDoc = prettyResolvedPathNodeDoc
+  functionEffectIfPresent = Just
+  returnTypeIfPresent = Just
+  elseBranchIfPresent = Just
 
 showNameDoc : PhasePretty phase => Name phase -> SourceText
 showNameDoc (MkAstNode _ _ namePayload) = text (prettyName namePayload)
@@ -344,15 +361,22 @@ isBlockBranch : QuantumBranchNode phase -> Bool
 isBlockBranch (QuantumBranchBlock _)      = True
 isBlockBranch (QuantumBranchExpression _) = False
 
+placeOwnPrecedence : PlaceNode phase -> Nat
+placeOwnPrecedence placeNode =
+  case placeNode of
+    PlaceName _         => precAtomic
+    PlaceIndex _ _      => precPostfix
+    PlaceField _ _      => precPostfix
+    PlaceTupleIndex _ _ => precPostfix
+    PlaceDereference _  => precUnary
+
 exprOwnPrecedence : ExpressionNode phase -> Nat
 exprOwnPrecedence expressionNode =
   case expressionNode of
+    ExprPlace placeNode => placeOwnPrecedence placeNode
     -- Postfix forms
     ExprCall _ _         => precPostfix
     ExprMethodCall _ _ _ => precPostfix
-    ExprField _ _        => precPostfix
-    ExprTupleIndex _ _   => precPostfix
-    ExprIndex _ _        => precPostfix
     -- Operators
     ExprUnary _ _                                 => precUnary
     ExprCast _ _                                  => precCast
@@ -370,7 +394,6 @@ exprOwnPrecedence expressionNode =
         else precLowest
     -- Self-delimited forms: atoms, brackets, and forms ending in their own `}`
     ExprLiteral _         => precAtomic
-    ExprName _            => precAtomic
     ExprPath _            => precAtomic
     ExprBuiltin _         => precAtomic
     ExprSelf _            => precAtomic
@@ -397,23 +420,24 @@ exprOwnPrecedence expressionNode =
 -- `0`.
 tupleIndexBasePrecedence : ExpressionNode phase -> Nat
 tupleIndexBasePrecedence (ExprLiteral (MkAstNode _ _ (LiteralIntegerRaw _))) = S precAtomic
-tupleIndexBasePrecedence (ExprTupleIndex _ _) = S precPostfix
+tupleIndexBasePrecedence (ExprPlace (PlaceTupleIndex _ _)) = S precPostfix
 tupleIndexBasePrecedence _ = precPostfix
 
 -- `(object.field)(args)` calls the value stored in a field. Without the
 -- parentheses the parser constructs a method call, `object.field(args)`.
 callCalleePrecedence : ExpressionNode phase -> Nat
-callCalleePrecedence (ExprField _ _) = S precPostfix
+callCalleePrecedence (ExprPlace (PlaceField _ _)) = S precPostfix
 callCalleePrecedence _ = precPostfix
 
 isOperatorClassExpr : ExpressionNode phase -> Bool
 isOperatorClassExpr expressionNode =
   case expressionNode of
-    ExprUnary _ _    => True
-    ExprCast _ _     => True
-    ExprBinary _ _ _ => True
-    ExprRange _ _ _  => True
-    _                => False
+    ExprUnary _ _                  => True
+    ExprPlace (PlaceDereference _) => True
+    ExprCast _ _                   => True
+    ExprBinary _ _ _               => True
+    ExprRange _ _ _                => True
+    _                              => False
 
 --------------------------------------------------------------------------------
 -- Leading and trailing children: the child a rendering begins or ends with
@@ -431,27 +455,13 @@ leadingExpressionChild expressionNode =
   case expressionNode of
     ExprCall callee _                                             => Just (callCalleePrecedence callee.nodeValue, callee)
     ExprMethodCall receiver _ _                                   => Just (precPostfix, receiver)
-    ExprField receiverObject _                                    => Just (precPostfix, receiverObject)
-    ExprIndex receiverObject _                                    => Just (precPostfix, receiverObject)
-    ExprTupleIndex receiverObject@(MkAstNode _ _ tupleBaseNode) _ => Just (tupleIndexBasePrecedence tupleBaseNode, receiverObject)
+    ExprPlace (PlaceField fieldObject _)                          => Just (precPostfix, fieldObject)
+    ExprPlace (PlaceIndex indexedObject _)                        => Just (precPostfix, indexedObject)
+    ExprPlace (PlaceTupleIndex indexedTuple _)                    => Just (tupleIndexBasePrecedence indexedTuple.nodeValue, indexedTuple)
     ExprCast operand _                                            => Just (precCast, operand)
     ExprBinary (MkAstNode _ _ binaryOperator) leftOperand _       => Just (binaryLeftPrecedence binaryOperator, leftOperand)
     ExprRange rangeStart _ _                                      => map (\startChild => (S precRange, startChild)) rangeStart
     _                                                             => Nothing
-
--- `value` with `child` in place of the child its rendering begins with.
-replaceLeadingExpressionChild : ExpressionNode phase -> Expr phase -> ExpressionNode phase
-replaceLeadingExpressionChild expressionNode child =
-  case expressionNode of
-    ExprCall _ arguments                          => ExprCall child arguments
-    ExprMethodCall _ methodName arguments         => ExprMethodCall child methodName arguments
-    ExprField _ fieldName                         => ExprField child fieldName
-    ExprIndex _ index                             => ExprIndex child index
-    ExprTupleIndex _ index                        => ExprTupleIndex child index
-    ExprCast _ castTargetType                     => ExprCast child castTargetType
-    ExprBinary binaryOperatorNode _ rightOperand  => ExprBinary binaryOperatorNode child rightOperand
-    ExprRange (Just _) rangeOperatorNode rangeEnd => ExprRange (Just child) rangeOperatorNode rangeEnd
-    _                                             => expressionNode
 
 -- The child an expression's rendering ends with, and the precedence that
 -- child is printed at.
@@ -459,6 +469,7 @@ trailingExpressionChild : ExpressionNode phase -> Maybe (Nat, Expr phase)
 trailingExpressionChild expressionNode =
   case expressionNode of
     ExprUnary _ operand                                      => Just (precUnary, operand)
+    ExprPlace (PlaceDereference dereferencedReference)       => Just (precUnary, dereferencedReference)
     ExprBinary (MkAstNode _ _ binaryOperator) _ rightOperand => Just (binaryRightPrecedence binaryOperator, rightOperand)
     ExprRange _ _ rangeEnd                                   => map (\endChild => (S precRange, endChild)) rangeEnd
     ExprReturn returnValue                                   => map (\endChild => (precLowest, endChild)) returnValue
@@ -553,29 +564,11 @@ renderedExpressionEndsWith isLast style requiredPrecedence follows expression@(M
 -- body, the parser ends the statement after a leading block-like expression
 -- (`isBlockLikeExpression`): `{ 1 } + 2;` is a block statement followed by
 -- `+2`. A block-like expression that starts a longer expression there is
--- wrapped in an ExprParenthesized node before printing, at the first position
--- in the chain of leading children whose rendering would begin with it.
+-- therefore printed in parentheses: `({ 1 }) + 2;`. On its own, it is the
+-- statement and stays bare. The printers pass `startsStatement` from the longer
+-- expression down to the child its rendering begins with; a node printed in
+-- parentheses already starts with `(` and passes it no further.
 --------------------------------------------------------------------------------
-
--- Walks the chain of leading children of an expression printed in a position
--- requiring `requiredPrecedence`; a node printed in parentheses already starts
--- with `(`. Below the root every node is followed; at the root the flag never
--- changes the result.
-parenthesizeLeadingBlock : PrettyStyle -> Nat -> Expr phase -> Expr phase
-parenthesizeLeadingBlock style requiredPrecedence expression@(MkAstNode expressionInfo metadata expressionNode) =
-  if needsParens style requiredPrecedence Followed expressionNode then expression else
-  case leadingExpressionChild expressionNode of
-    Just (requirement, child) =>
-      MkAstNode expressionInfo metadata
-        (replaceLeadingExpressionChild expressionNode
-          (parenthesizeLeadingBlock style requirement (assert_smaller expression child)))
-    Nothing =>
-      if isBlockLikeExpression expressionNode then MkAstNode expressionInfo metadata (ExprParenthesized expression) else expression
-
--- A block-like expression on its own is the statement and stays bare.
-statementPositionExpr : PrettyStyle -> Expr phase -> Expr phase
-statementPositionExpr style expression@(MkAstNode _ _ expressionNode) =
-  if isBlockLikeExpression expressionNode then expression else parenthesizeLeadingBlock style precLowest expression
 
 --------------------------------------------------------------------------------
 -- Head position: the expression directly before the `{` of a control construct
@@ -611,10 +604,10 @@ ownHeadHazard :
   PhasePretty phase => (endsHead : Bool) -> (structLiteralsAllowed : Bool) -> ExpressionNode phase -> Bool
 ownHeadHazard endsHead structLiteralsAllowed expressionNode =
   case expressionNode of
-    ExprName valueName    => endsHead && structLiteralsAllowed && readsAsStructLiteralName (prettyName valueName.nodeValue)
-    ExprPath _            => endsHead
-    ExprStructLiteral _ _ => not structLiteralsAllowed
-    _                     =>
+    ExprPlace (PlaceName name) => endsHead && structLiteralsAllowed && readsAsStructLiteralName (prettyName name.nodeValue)
+    ExprPath _                 => endsHead
+    ExprStructLiteral _ _      => not structLiteralsAllowed
+    _                          =>
       endsHead &&
         (isValuelessReturn expressionNode ||
          (structLiteralsAllowed && (isRangeWithoutEnd expressionNode || isValuelessExit expressionNode)))
@@ -686,8 +679,13 @@ thenBranchAtRisk style hasElse branchExpression firstCharacter =
 
 ||| Renders an expression in a position requiring precedence
 ||| `requiredPrecedence` where `follows` holds, parenthesizing it when it binds
-||| more loosely.
+||| more loosely, or when it is block-like and starts a longer expression at the
+||| start of a statement (see "Statement position").
+showLeadingExprDoc : PhasePretty phase => PrettyStyle -> (startsStatement : Bool) -> Nat -> Follows -> Expr phase -> SourceText
+
+||| `showLeadingExprDoc` for an expression that does not start a statement.
 showExprAtDoc : PhasePretty phase => PrettyStyle -> Nat -> Follows -> Expr phase -> SourceText
+showExprAtDoc style = showLeadingExprDoc style False
 
 showBlockDoc : PhasePretty phase => PrettyStyle -> Block phase -> SourceText
 
@@ -711,7 +709,8 @@ showHeadExprDoc style expression = showGuardedExprDoc style Followed (headNeedsP
 -- An expression starting a statement, a block's final expression or an arm body.
 public export
 showStatementPositionExprDoc : PhasePretty phase => PrettyStyle -> Expr phase -> SourceText
-showStatementPositionExprDoc style expression = showExprDoc style (statementPositionExpr style expression)
+showStatementPositionExprDoc style expression@(MkAstNode _ _ expressionNode) =
+  showLeadingExprDoc style (not (isBlockLikeExpression expressionNode)) precLowest Delimited expression
 
 -- An expression followed by a keyword (`then`, `selse`, `=>`), which cannot
 -- continue it, except as the upper bound of an open range or as the value of a
@@ -779,12 +778,12 @@ showFieldInitializerDoc style (MkAstNode _ _ fieldInitializer) =
     FieldInitExplicit fieldName fieldValue => showNameDoc fieldName <+> ": " <+> showExprDoc style fieldValue
 
 showClassicalIfNodeDoc : PhasePretty phase => PrettyStyle -> ClassicalIfNode phase -> SourceText
-showClassicalIfNodeDoc style (MkClassicalIfNode ifCondition thenBlock elseBranch) =
+showClassicalIfNodeDoc style ifNode@(MkClassicalIfNode ifCondition thenBlock elseBranch) =
   "if " <+> showHeadExprDoc style ifCondition <+> " " <+> showBlockDoc style thenBlock <+>
-    (case elseBranch of
+    (case elseBranchIfPresent elseBranch of
        Nothing                                            => ""
        Just (ElseBlock elseBlock)                         => " else " <+> showBlockDoc style elseBlock
-       Just (ElseChainedIf (MkAstNode _ _ chainedIfNode)) => " else " <+> showClassicalIfNodeDoc style chainedIfNode)
+       Just (ElseChainedIf (MkAstNode _ _ chainedIfNode)) => " else " <+> showClassicalIfNodeDoc style (assert_smaller ifNode chainedIfNode))
 
 -- See "Quantum if branches": an expression branch for which `atRisk` holds,
 -- given the first character of its bare rendering, is printed as a block. A
@@ -867,14 +866,30 @@ showAdjointExprDoc style (AdjointBlock adjointedBlock)          = "adjoint " <+>
 -- Expressions
 ------------------------------------------------------------------------------
 
+-- A place: an assignment's target, or an expression inside any parentheses of its
+-- own. `startsStatement` and `follows` are as for `showExpressionNodeBodyDoc`.
+showPlaceNodeDoc : PhasePretty phase => PrettyStyle -> (startsStatement : Bool) -> Follows -> PlaceNode phase -> SourceText
+showPlaceNodeDoc style startsStatement follows placeNode =
+  case placeNode of
+    PlaceName name => showNameDoc name
+    PlaceIndex indexedObject index =>
+      showLeadingExprDoc style startsStatement precPostfix Followed indexedObject <+> brackets (showExprDoc style index)
+    PlaceField fieldObject fieldName =>
+      showLeadingExprDoc style startsStatement precPostfix Followed fieldObject <+> "." <+> showMemberNameDoc fieldName
+    PlaceTupleIndex indexedTuple index =>
+      showLeadingExprDoc style startsStatement (tupleIndexBasePrecedence indexedTuple.nodeValue) Followed indexedTuple <+> "." <+> text index
+    PlaceDereference dereferencedReference => "*" <+> showExprAtDoc style precUnary follows dereferencedReference
+
 -- `follows`: whether something that could continue this rendering follows it,
 -- inside any parentheses of its own. Its trailing child inherits it; its
 -- other children are followed by the rest of the rendering, or are delimited.
-showExpressionNodeBodyDoc : PhasePretty phase => PrettyStyle -> Follows -> ExpressionNode phase -> SourceText
-showExpressionNodeBodyDoc style follows expressionNode =
+-- `startsStatement`: whether this rendering starts a statement; the child it
+-- begins with then starts it too (see "Statement position").
+showExpressionNodeBodyDoc : PhasePretty phase => PrettyStyle -> (startsStatement : Bool) -> Follows -> ExpressionNode phase -> SourceText
+showExpressionNodeBodyDoc style startsStatement follows expressionNode =
   case expressionNode of
     ExprLiteral literalNode => showLiteralDoc literalNode
-    ExprName valueName      => showNameDoc valueName
+    ExprPlace placeNode     => showPlaceNodeDoc style startsStatement follows placeNode
     ExprPath valuePath      => showPathDoc valuePath
     ExprBuiltin builtin     => text (show builtin)
     ExprSelf _              => "self"
@@ -889,17 +904,11 @@ showExpressionNodeBodyDoc style follows expressionNode =
       showPathDoc valuePath <+> " " <+> braces (commaList (mapDocs (showFieldInitializerDoc style) fieldInitializers))
 
     ExprCall callee arguments =>
-      showExprAtDoc style (callCalleePrecedence callee.nodeValue) Followed callee <+>
+      showLeadingExprDoc style startsStatement (callCalleePrecedence callee.nodeValue) Followed callee <+>
         parens (showExprListDoc style arguments)
     ExprMethodCall receiver methodName arguments =>
-      showExprAtDoc style precPostfix Followed receiver <+> "." <+> showMemberNameDoc methodName <+>
+      showLeadingExprDoc style startsStatement precPostfix Followed receiver <+> "." <+> showMemberNameDoc methodName <+>
         parens (showExprListDoc style arguments)
-    ExprField accessedObject fieldName =>
-      showExprAtDoc style precPostfix Followed accessedObject <+> "." <+> showMemberNameDoc fieldName
-    ExprTupleIndex accessedObject@(MkAstNode _ _ tupleBaseNode) index =>
-      showExprAtDoc style (tupleIndexBasePrecedence tupleBaseNode) Followed accessedObject <+> "." <+> text index
-    ExprIndex accessedObject index =>
-      showExprAtDoc style precPostfix Followed accessedObject <+> brackets (showExprDoc style index)
 
     ExprUnary (MkAstNode _ _ unaryOperator) operand =>
       let operandText : Lazy SourceText = showExprAtDoc style precUnary follows operand in
@@ -907,15 +916,14 @@ showExpressionNodeBodyDoc style follows expressionNode =
         UnaryNegate            => prefixOperator '-' operandText
         UnaryLogicalNot        => "!" <+> operandText
         UnaryBorrow borrowKind => showBorrowPrefixed borrowKind operandText
-        UnaryDereference       => "*" <+> operandText
     ExprBinary (MkAstNode _ _ binaryOperator) leftOperand rightOperand =>
-      showExprAtDoc style (binaryLeftPrecedence binaryOperator) (followsLeftOperandOf binaryOperator) leftOperand <+> " " <+> text (show binaryOperator) <+> " " <+>
+      showLeadingExprDoc style startsStatement (binaryLeftPrecedence binaryOperator) (followsLeftOperandOf binaryOperator) leftOperand <+> " " <+> text (show binaryOperator) <+> " " <+>
         showExprAtDoc style (binaryRightPrecedence binaryOperator) follows rightOperand
     ExprRange rangeStart (MkAstNode _ _ rangeOperator) rangeEnd =>
-      optionalText "" (showExprAtDoc style (S precRange) Followed) rangeStart <+> text (show rangeOperator) <+>
+      optionalText "" (showLeadingExprDoc style startsStatement (S precRange) Followed) rangeStart <+> text (show rangeOperator) <+>
         optionalText "" (showExprAtDoc style (S precRange) follows) rangeEnd
     ExprCast operand castTargetType =>
-      showExprAtDoc style precCast FollowedButEndsValuelessExit operand <+> " as " <+> showTyDoc style castTargetType
+      showLeadingExprDoc style startsStatement precCast FollowedButEndsValuelessExit operand <+> " as " <+> showTyDoc style castTargetType
 
     ExprBlock block   => showBlockDoc style block
     ExprIf ifNode     => showClassicalIfNodeDoc style ifNode
@@ -946,48 +954,38 @@ showExpressionNodeBodyDoc style follows expressionNode =
     ExprCtrl controlExpression   => showControlExprDoc style controlExpression
     ExprAdjoint adjointExpression => showAdjointExprDoc style adjointExpression
 
--- Decides on an expression's parentheses from its precedence and what follows
--- it. The `assert_total` breaks the cycle expression -> sub-expression; every
--- recursive call is on a subterm.
-wrapExprDoc : PhasePretty phase => PrettyStyle -> Nat -> Follows -> ExpressionNode phase -> SourceText
-wrapExprDoc style requiredPrecedence follows expressionNode =
-  let parenthesized = needsParens style requiredPrecedence follows expressionNode
-      -- Inside parentheses, the closing `)` ends the expression.
+-- Decides on an expression's parentheses from its precedence, what follows it
+-- and whether it starts a statement. The `assert_total` breaks the cycle
+-- expression -> sub-expression; every recursive call is on a subterm.
+wrapExprDoc : PhasePretty phase => PrettyStyle -> (startsStatement : Bool) -> Nat -> Follows -> ExpressionNode phase -> SourceText
+wrapExprDoc style startsStatement requiredPrecedence follows expressionNode =
+  let parenthesized = needsParens style requiredPrecedence follows expressionNode ||
+                        (startsStatement && isBlockLikeExpression expressionNode)
+      -- Inside parentheses, the closing `)` ends the expression, and the
+      -- opening `(` has started the statement.
       followsInside = if parenthesized then Delimited else follows
-      renderedExpression : Lazy SourceText = assert_total $ showExpressionNodeBodyDoc style followsInside expressionNode
+      startsStatementInside = startsStatement && not parenthesized
+      renderedExpression : Lazy SourceText = assert_total $ showExpressionNodeBodyDoc style startsStatementInside followsInside expressionNode
   in if parenthesized then parens renderedExpression else renderedExpression
 
-showExprAtDoc style requiredPrecedence follows (MkAstNode _ _ expressionNode) = wrapExprDoc style requiredPrecedence follows expressionNode
+showLeadingExprDoc style startsStatement requiredPrecedence follows (MkAstNode _ _ expressionNode) =
+  wrapExprDoc style startsStatement requiredPrecedence follows expressionNode
 
 -- Unconstrained rendering of a raw ExpressionNode, for the Show instance.
 showExpressionNodeDoc : PhasePretty phase => PrettyStyle -> ExpressionNode phase -> SourceText
-showExpressionNodeDoc style = wrapExprDoc style precLowest Delimited
+showExpressionNodeDoc style = wrapExprDoc style False precLowest Delimited
 
 ------------------------------------------------------------------------------
 -- Blocks and statements
 ------------------------------------------------------------------------------
 
-showAssignmentTargetNodeDoc : PhasePretty phase => PrettyStyle -> AssignmentTargetNode phase -> SourceText
-showAssignmentTargetNodeDoc style targetNode =
-  case targetNode of
-    AssignTargetName targetName              => showNameDoc targetName
-    AssignTargetIndex targetObject index     => targetObjectDoc precPostfix targetObject <+> brackets (showExprDoc style index)
-    AssignTargetField targetObject fieldName => targetObjectDoc precPostfix targetObject <+> "." <+> showMemberNameDoc fieldName
-    AssignTargetTupleIndex targetObject@(MkAstNode _ _ tupleBaseNode) index =>
-      targetObjectDoc (tupleIndexBasePrecedence tupleBaseNode) targetObject <+> "." <+> text index
-    AssignTargetDereference targetReference  => "*" <+> showExprAtDoc style precUnary Followed targetReference
-  where
-    -- The object before `[`, `.` or `.<digits>`, which starts the statement.
-    targetObjectDoc : Nat -> Expr phase -> SourceText
-    targetObjectDoc requirement targetObject =
-      showExprAtDoc style requirement Followed (parenthesizeLeadingBlock style requirement targetObject)
-
-showAssignmentTargetDoc : PhasePretty phase => PrettyStyle -> AssignmentTarget phase -> SourceText
-showAssignmentTargetDoc style (MkAstNode _ _ targetNode) = showAssignmentTargetNodeDoc style targetNode
+-- An assignment's target starts the statement, and the assignment operator follows it.
+showAssignmentTargetDoc : PhasePretty phase => PrettyStyle -> Place phase -> SourceText
+showAssignmentTargetDoc style (MkAstNode _ _ targetNode) = showPlaceNodeDoc style True Followed targetNode
 
 showAssignmentNodeDoc : PhasePretty phase => PrettyStyle -> AssignmentNode phase -> SourceText
-showAssignmentNodeDoc style (MkAssignmentNode (MkAstNode _ _ targetNode) (MkAstNode _ _ assignmentOperator) assignedValue) =
-  showAssignmentTargetNodeDoc style targetNode <+> " " <+> text (show assignmentOperator) <+> " " <+> showExprDoc style assignedValue
+showAssignmentNodeDoc style (MkAssignmentNode assignmentTarget (MkAstNode _ _ assignmentOperator) assignedValue) =
+  showAssignmentTargetDoc style assignmentTarget <+> " " <+> text (show assignmentOperator) <+> " " <+> showExprDoc style assignedValue
 
 showLetBindingNodeDoc : PhasePretty phase => PrettyStyle -> LetBindingNode phase -> SourceText
 showLetBindingNodeDoc style (MkLetBindingNode letQualifiers letPattern typeAnnotation letInitializer) =
@@ -1072,9 +1070,9 @@ showFunctionDeclarationNodeDoc : PhasePretty phase => PrettyStyle -> FunctionDec
 showFunctionDeclarationNodeDoc style
     (MkFunctionDeclarationNode functionDocs functionAttributes visibility constness functionEffect functionName functionParameters returnType supportKinds contractClauses functionBody) =
   docsPrefix functionDocs <+> attributesPrefix functionAttributes <+>
-    locatedModifier visibility <+> locatedModifier constness <+> locatedModifier functionEffect <+>
+    locatedModifier visibility <+> locatedModifier constness <+> locatedModifier (functionEffectIfPresent functionEffect) <+>
     "fn " <+> showNameDoc functionName <+> argumentList (mapDocs (showFunctionParameterDoc style) functionParameters) <+>
-    optionalText " -> " (showTyDoc style) returnType <+>
+    optionalText " -> " (showTyDoc style) (returnTypeIfPresent returnType) <+>
     supportClauseText <+>
     concatDocs (\contractClause => " " <+> showContractClauseDoc style contractClause) contractClauses <+>
     " " <+> showBlockDoc style functionBody
@@ -1243,7 +1241,7 @@ showQuantumMatchArm : PhasePretty phase => PrettyStyle -> QuantumMatchArm phase 
 showQuantumMatchArm style astNode = renderSource (showQuantumMatchArmDoc style astNode)
 
 public export
-showAssignmentTarget : PhasePretty phase => PrettyStyle -> AssignmentTarget phase -> String
+showAssignmentTarget : PhasePretty phase => PrettyStyle -> Place phase -> String
 showAssignmentTarget style astNode = renderSource (showAssignmentTargetDoc style astNode)
 
 public export
@@ -1401,8 +1399,8 @@ PhasePretty phase => Show (LetBindingNode phase) where
   show = renderSource . showLetBindingNodeDoc PrettyLax
 
 public export
-PhasePretty phase => Show (AssignmentTargetNode phase) where
-  show = renderSource . showAssignmentTargetNodeDoc PrettyLax
+PhasePretty phase => Show (PlaceNode phase) where
+  show = renderSource . showPlaceNodeDoc PrettyLax False Delimited
 
 public export
 PhasePretty phase => Show (ClassicalMatchArmNode phase) where

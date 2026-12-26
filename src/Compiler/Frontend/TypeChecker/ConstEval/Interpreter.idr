@@ -1,4 +1,4 @@
-module Compiler.Frontend.TypeChecker.Phases.ConstEval.Interpreter
+module Compiler.Frontend.TypeChecker.ConstEval.Interpreter
 
 import Compiler.Helper
 import Control.Monad.State
@@ -25,10 +25,10 @@ import Compiler.Frontend.Syntax.Name
 import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Syntax.Pattern
 import Compiler.Frontend.Token
-import Compiler.Frontend.TypeChecker.Phases.ConstEval.Values
-import Compiler.Frontend.TypeChecker.Phases.ConstEval.Memory
-import Compiler.Frontend.TypeChecker.Phases.ConstEval.Operations
-import Compiler.Frontend.TypeChecker.Phases.ConstEval.Evaluation
+import Compiler.Frontend.TypeChecker.ConstEval.Values
+import Compiler.Frontend.TypeChecker.ConstEval.Memory
+import Compiler.Frontend.TypeChecker.ConstEval.Operations
+import Compiler.Frontend.TypeChecker.ConstEval.Evaluation
 import Compiler.Frontend.TypeChecker.TypeError
 
 %default total
@@ -127,17 +127,19 @@ dereferencedPlace dereferencedReference = do
   referencePlace <- placeOf dereferencedReference
   pure ({ placeSteps $= (++ [DereferenceStep]) } referencePlace)
 
-||| The place an assignment target names.
-assignmentTargetPlace : TypeTables -> ResolvedAssignmentTarget -> Evaluation MachinePlace
-assignmentTargetPlace typeTables (MkAstNode targetInfo _ targetNode) =
-  case targetNode of
-    AssignTargetName (MkAstNode targetNameInfo _ targetName) => do
+||| The place that a place node of a local variable or a parameter names. A name's place is
+||| the local's storage, and `placeSpan` is where a read of a local that holds no value yet
+||| is reported.
+placeOfNode : TypeTables -> (placeSpan : SourceSpan) -> PlaceNode ResolvedAstPhase -> Evaluation MachinePlace
+placeOfNode typeTables placeSpan placeNode =
+  case placeNode of
+    PlaceName (MkAstNode _ _ name) => do
       memory <- get
-      pure (MkMachinePlace (localPlace targetNameInfo.span targetName memory) [])
-    AssignTargetIndex indexedObject index => arrayElementPlace typeTables targetInfo.span indexedObject index
-    AssignTargetTupleIndex tupleObject tupleIndexRawText => tupleElementPlace typeTables tupleObject tupleIndexRawText
-    AssignTargetField _ _ => notImplemented __FILE__ {function = "assignmentTargetPlace"} {feature = "assignment to struct fields in constant evaluation"}
-    AssignTargetDereference targetReference => dereferencedPlace targetReference
+      pure (MkMachinePlace (localPlace placeSpan name memory) [])
+    PlaceIndex indexedObject index => arrayElementPlace typeTables placeSpan indexedObject index
+    PlaceTupleIndex indexedTuple tupleIndexRawText => tupleElementPlace typeTables indexedTuple tupleIndexRawText
+    PlaceField _ _ => notImplemented __FILE__ {function = "placeOfNode"} {feature = "struct fields in constant evaluation"}
+    PlaceDereference dereferencedReference => dereferencedPlace dereferencedReference
 
 ||| The place an expression names. A constant, a function and any expression that
 ||| is not a place have their value held in a temporary, which is the place.
@@ -145,17 +147,12 @@ export
 evaluatePlace : TypeTables -> ResolvedExpr -> Evaluation MachinePlace
 evaluatePlace typeTables placeExpression@(MkAstNode expressionInfo _ expressionNode) =
   case expressionNode of
-    ExprName (MkAstNode _ _ name) =>
+    ExprPlace placeNode@(PlaceName (MkAstNode _ _ name)) =>
       case map (.symbolKind) (lookup name.nameNodeSymbolId typeTables.symbols) of
         Just SymbolConstant => temporaryPlace
         Just SymbolFunction => temporaryPlace
-        _ => do
-          memory <- get
-          pure (MkMachinePlace (localPlace expressionInfo.span name memory) [])
-    ExprIndex indexedObject index => arrayElementPlace typeTables expressionInfo.span indexedObject index
-    ExprTupleIndex tupleObject tupleIndexRawText => tupleElementPlace typeTables tupleObject tupleIndexRawText
-    ExprField _ _ => notImplemented __FILE__ {function = "evaluatePlace"} {feature = "struct fields in constant evaluation"}
-    ExprUnary (MkAstNode _ _ UnaryDereference) dereferencedReference => dereferencedPlace dereferencedReference
+        _ => placeOfNode typeTables expressionInfo.span placeNode
+    ExprPlace placeNode => placeOfNode typeTables expressionInfo.span placeNode
     _ => temporaryPlace
   where
     temporaryPlace : Evaluation MachinePlace
@@ -223,14 +220,14 @@ runStatement typeTables (MkAstNode statementInfo _ statementNode) =
           memory <- get
           memoryWithBoundNames <- orStop (bindPatternNames letPattern Nothing memory)
           put memoryWithBoundNames
-    StatementAssignment (MkAssignmentNode assignmentTarget (MkAstNode _ _ assignmentOperator) assignmentValue) =>
+    StatementAssignment (MkAssignmentNode (MkAstNode targetInfo _ targetNode) (MkAstNode _ _ assignmentOperator) assignmentValue) =>
       case (compoundAssignmentBinaryOperator assignmentOperator, recordedExpressionType typeTables assignmentValue.astInfo.nodeId) of
         -- The target's place is resolved before the reference is evaluated:
         -- `r[0] += &{ r = &mut b; 7 }` updates the array that `r` reached before.
         -- The place is read so that a local that holds no value yet is reported
         -- here, before the reference is evaluated: it cannot be borrowed.
         (Just _, LeafReferenceType _ _) => do
-          targetPlace <- assignmentTargetPlace typeTables assignmentTarget
+          targetPlace <- placeOfNode typeTables targetInfo.span targetNode
           memoryBeforeValue <- get
           resolvedTargetPlace <- orStop (resolvePlace targetPlace memoryBeforeValue)
           _ <- orStop (readPlace resolvedTargetPlace memoryBeforeValue)
@@ -238,7 +235,7 @@ runStatement typeTables (MkAstNode statementInfo _ statementNode) =
           assignToPlace statementInfo.span assignmentOperator assignedReference resolvedTargetPlace
         _ => do
           assignedValue <- valueOf assignmentValue
-          targetPlace <- assignmentTargetPlace typeTables assignmentTarget
+          targetPlace <- placeOfNode typeTables targetInfo.span targetNode
           memoryAfterTarget <- get
           resolvedTargetPlace <- orStop (resolvePlace targetPlace memoryAfterTarget)
           assignToPlace statementInfo.span assignmentOperator assignedValue resolvedTargetPlace
@@ -267,9 +264,8 @@ evaluateIf typeTables ifNode@(MkClassicalIfNode ifCondition ifThenBlock ifElseBr
   if booleanOfMachineValue conditionValue
     then evaluateBlock typeTables ifThenBlock
     else case ifElseBranch of
-           Just (ElseBlock elseBlock) => evaluateBlock typeTables elseBlock
-           Just (ElseChainedIf (MkAstNode _ _ chainedIf)) => evaluateIf typeTables (assert_smaller ifNode chainedIf)
-           Nothing => unreachable __FILE__ {function = "evaluateIf"} {reason = "the desugarer gives every if an else block"}
+           ElseBlock elseBlock => evaluateBlock typeTables elseBlock
+           ElseChainedIf (MkAstNode _ _ chainedIf) => evaluateIf typeTables (assert_smaller ifNode chainedIf)
 
 --------------------------------------------------------------------------------
 -- Calls
@@ -353,7 +349,7 @@ evaluateBeforeCoercions checkerState expression@(MkAstNode expressionInfo _ expr
         LiteralBoolean booleanValue => pure (MachineBool booleanValue)
         LiteralUnit => pure MachineUnit
         LiteralQuantumState _ => unreachable __FILE__ {function = "evaluateBeforeCoercions"} {reason = "ConstEligibility rejects quantum state literals"}
-    ExprName (MkAstNode _ _ name) =>
+    ExprPlace (PlaceName (MkAstNode _ _ name)) =>
       case map (.symbolKind) (lookup name.nameNodeSymbolId checkerState.typeTables.symbols) of
         Just SymbolConstant =>
           case lookup name.nameNodeSymbolId checkerState.evaluatedConstants of
@@ -363,10 +359,10 @@ evaluateBeforeCoercions checkerState expression@(MkAstNode expressionInfo _ expr
         _ => do
           memory <- get
           orStop (readPlace (localPlace expressionInfo.span name memory) memory)
+    ExprPlace _ => valueAtOwnPlace
     ExprPath _ => notImplemented __FILE__ {function = "evaluateBeforeCoercions"} {feature = "paths in constant evaluation"}
     ExprBuiltin _ => unreachable __FILE__ {function = "evaluateBeforeCoercions"} {reason = "pass B accepts a builtin only as a callee"}
     ExprSelf _ => notImplemented __FILE__ {function = "evaluateBeforeCoercions"} {feature = "self in constant evaluation"}
-    ExprParenthesized _ => unreachable __FILE__ {function = "evaluateBeforeCoercions"} {reason = "parenthesized expressions should have been removed during the desugaring phase"}
     ExprTuple (firstElement ::: laterElements) => do
       firstValue <- valueOf firstElement
       laterValues <- valuesInOrder [] laterElements
@@ -384,14 +380,11 @@ evaluateBeforeCoercions checkerState expression@(MkAstNode expressionInfo _ expr
         _ => unreachable __FILE__ {function = "evaluateBeforeCoercions"} {reason = "pass B gives a repeat expression an array type"}
     ExprStructLiteral _ _ => notImplemented __FILE__ {function = "evaluateBeforeCoercions"} {feature = "struct literals in constant evaluation"}
     ExprCall _ arguments =>
-      case classifyConstCall checkerState.typeTables checkerState.topLevelItems expressionInfo arguments of
+      case classifyConstCall checkerState.typeTables checkerState.topLevelItems expressionInfo of
         Just (ConstFunctionCall declaration) => evaluateFunctionCall checkerState declaration arguments
         Just (ConstOperationCall operation) => evaluateConstOperation checkerState.typeTables expressionInfo operation arguments
         Nothing => unreachable __FILE__ {function = "evaluateBeforeCoercions"} {reason = "ConstEligibility rejects calls that cannot run at compile time"}
     ExprMethodCall _ _ _ => notImplemented __FILE__ {function = "evaluateBeforeCoercions"} {feature = "method calls in constant evaluation"}
-    ExprField _ _ => notImplemented __FILE__ {function = "evaluateBeforeCoercions"} {feature = "field access in constant evaluation"}
-    ExprTupleIndex _ _ => valueAtOwnPlace
-    ExprIndex _ _ => valueAtOwnPlace
     ExprUnary (MkAstNode _ _ unaryOperator) operand =>
       case unaryOperator of
         UnaryBorrow borrowKind => do
@@ -401,7 +394,6 @@ evaluateBeforeCoercions checkerState expression@(MkAstNode expressionInfo _ expr
           (reference, memoryAfterBorrow) <- orStop (borrowPlace borrowKind expressionInfo.span borrowedPlace memory)
           put memoryAfterBorrow
           pure reference
-        UnaryDereference => valueAtOwnPlace
         _ => do
           operandValue <- valueOf operand
           memory <- get

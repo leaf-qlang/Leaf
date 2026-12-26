@@ -99,7 +99,7 @@ record TypeTables where
   -- Evaluated constant values.
   constValues      : SortedMap SymbolId ConstValue
   -- Types assigned to expression and pattern nodes.
-  expressionTypes  : SortedMap NodeId LeafType                      -- every Expr node, type before any coercion
+  expressionTypes  : SortedMap NodeId LeafType                      -- every Expr node, type before any coercion, and every assignment target, type of its place
   patternTypes     : SortedMap NodeId LeafType                      -- patterns describe how to match or unpack a value and bind names to its parts.
   -- Typing decisions used by later compiler stages.
   coercions        : SortedMap NodeId (List Coercion)               -- Expr nodes whose value is implicitly converted, each with its conversions in the order they apply

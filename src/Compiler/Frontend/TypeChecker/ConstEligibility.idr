@@ -1,6 +1,5 @@
 module Compiler.Frontend.TypeChecker.ConstEligibility
 
-import Data.List
 import Data.List1
 import Data.Maybe
 import Data.SortedMap
@@ -8,7 +7,6 @@ import Data.SortedMap
 import Compiler.Helper
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.ASTPhases
-import Compiler.Frontend.Prelude
 import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.Syntax.Common
 import Compiler.Frontend.Syntax.Literal
@@ -33,26 +31,13 @@ import Compiler.Frontend.TypeChecker.TypeError
 -- compound assignment, `if`, `loop`, `while`, `break`, `continue` and `return`,
 -- tuples, arrays and repetition, ranges, indexing, tuple indexing and slicing,
 -- borrows and dereferences. A call is eligible only when it resolves directly
--- to a `const fn`, or to a prelude or builtin overload that has a
+-- to a `const fn`, or to a prelude function or builtin that has a
 -- ConstOperation; a call through a function value is never eligible, even when
 -- its target is known. Borrows are not restricted here: a mutable reference
 -- that would end up in a constant's value is rejected when ConstEval publishes
 -- the value. Array lengths inside written types are constant contexts of their
 -- own and are not visited.
 --------------------------------------------------------------------------------
-
-||| The compile-time operation of a checked call to a prelude function, selected
-||| by the function and the numeric class of each argument, in order, or Nothing when
-||| the call is not const.
-constOperationOfCheckedPreludeCall : TypeTables -> PreludeFunction -> List ResolvedExpr -> Maybe ConstOperation
-constOperationOfCheckedPreludeCall typeTables preludeFunction callArguments = do
-  argumentClasses <- traverse argumentNumericClass callArguments
-  constOperationOfPreludeFunCall preludeFunction argumentClasses
-  where
-    argumentNumericClass : ResolvedExpr -> Maybe NumericClass
-    argumentNumericClass argument = do
-      argumentType <- lookup argument.astInfo.nodeId typeTables.expressionTypes
-      find (\numericClass => LeafPrimitiveType (numericClassPrimitive numericClass) == argumentType) everyNumericClass
 
 ||| A direct call that can run at compile time. Keep the declaration so the
 ||| interpreter can enter the function without looking it up again.
@@ -66,8 +51,8 @@ data ConstCall
 ||| eligibility walk and the interpreter both classify a call here, so they agree
 ||| on every call.
 export
-classifyConstCall : TypeTables -> (topLevelItems : SortedMap SymbolId ResolvedItem) -> (callInfo : AstInfo) -> List ResolvedExpr -> Maybe ConstCall
-classifyConstCall typeTables topLevelItems callInfo callArguments =
+classifyConstCall : TypeTables -> (topLevelItems : SortedMap SymbolId ResolvedItem) -> (callInfo : AstInfo) -> Maybe ConstCall
+classifyConstCall typeTables topLevelItems callInfo =
   case map (.callee) (lookup callInfo.nodeId typeTables.calls) of
     Nothing => unreachable __FILE__ {function = "classifyConstCall"} {reason = "pass B records a resolution for every checked call"}
     Just (FunctionCall functionSymbolId) =>
@@ -75,13 +60,13 @@ classifyConstCall typeTables topLevelItems callInfo callArguments =
         Nothing => unreachable __FILE__ {function = "classifyConstCall"} {reason = "every called symbol has symbol information"}
         Just symbolInfo =>
           case symbolInfo.origin of
-            PreludeSymbol preludeFunction => ConstOperationCall <$> constOperationOfCheckedPreludeCall typeTables preludeFunction callArguments
+            PreludeSymbol preludeFunction => ConstOperationCall <$> constOperationOfPreludeFunCall preludeFunction
             _ =>
               case lookup functionSymbolId topLevelItems of
                 Just (MkAstNode _ _ (ItemFunction declaration)) =>
                   if isJust declaration.functionConstness then Just (ConstFunctionCall declaration) else Nothing
                 _ => unreachable __FILE__ {function = "classifyConstCall"} {reason = "a FunctionCall names a prelude function or a top-level function"}
-    Just (BuiltinCall builtin builtinForm) => ConstOperationCall <$> constOperationOfBuiltinCall builtin builtinForm
+    Just (BuiltinCall builtin _) => ConstOperationCall <$> constOperationOfBuiltinCall builtin
     Just ValueCall => Nothing
     Just (MethodCall _) => notImplemented __FILE__ {function = "classifyConstCall"} {feature = "method calls in constant expressions"}
 
@@ -114,11 +99,10 @@ mutual
           LiteralQuantumState _   => Left (NotAConstantExpression expressionInfo.span)
           LiteralBasisStringRaw _ => Left (NotAConstantExpression expressionInfo.span)
           _                       => Right ()
-      ExprName _ => Right ()
+      ExprPlace placeNode => checkConstEligibilityOfPlace typeTables topLevelItems placeNode
       ExprPath _ => Right ()
       ExprBuiltin _ => unreachable __FILE__ {function = "checkConstEligibilityOfExpression"} {reason = "pass B accepts a builtin only as a callee"}
       ExprSelf _ => notImplemented __FILE__ {function = "checkConstEligibilityOfExpression"} {feature = "self in constant expressions"}
-      ExprParenthesized _ => unreachable __FILE__ {function = "checkConstEligibilityOfExpression"} {reason = "parenthesized expressions should have been removed during desugaring"}
       ExprTuple elementExpressions => traverse_ checkNestedExpression (forget elementExpressions)
       ExprArray elementExpressions => traverse_ checkNestedExpression elementExpressions
       ExprRepeatedArray repeatedElement repeatCount => do
@@ -126,18 +110,13 @@ mutual
         checkNestedExpression repeatCount
       ExprStructLiteral _ _ => notImplemented __FILE__ {function = "checkConstEligibilityOfExpression"} {feature = "struct literals in constant expressions"}
       ExprCall callee callArguments => do
-        when (isNothing (classifyConstCall typeTables topLevelItems expressionInfo callArguments)) $
+        when (isNothing (classifyConstCall typeTables topLevelItems expressionInfo)) $
           Left (NotAConstantExpression expressionInfo.span)
         case callee of
           MkAstNode _ _ (ExprBuiltin _) => Right ()
           _ => checkNestedExpression callee
         traverse_ checkNestedExpression callArguments
       ExprMethodCall _ _ _ => notImplemented __FILE__ {function = "checkConstEligibilityOfExpression"} {feature = "method calls in constant expressions"}
-      ExprField _ _ => notImplemented __FILE__ {function = "checkConstEligibilityOfExpression"} {feature = "field access in constant expressions"}
-      ExprTupleIndex tupleExpression _ => checkNestedExpression tupleExpression
-      ExprIndex indexedExpression indexExpression => do
-        checkNestedExpression indexedExpression
-        checkNestedExpression indexExpression
       ExprUnary _ operand => checkNestedExpression operand
       ExprBinary _ leftOperand rightOperand => do
         unless (binaryOperandIsConst typeTables leftOperand && binaryOperandIsConst typeTables rightOperand) $
@@ -179,9 +158,21 @@ mutual
         checkNestedExpression ifCondition
         checkNestedBlock thenBlock
         case elseBranch of
-          Nothing => Right ()
-          Just (ElseBlock elseBlock) => checkNestedBlock elseBlock
-          Just (ElseChainedIf (MkAstNode _ _ chainedIfNode)) => checkIfConstEligibility (assert_smaller ifNode chainedIfNode)
+          ElseBlock elseBlock => checkNestedBlock elseBlock
+          ElseChainedIf (MkAstNode _ _ chainedIfNode) => checkIfConstEligibility (assert_smaller ifNode chainedIfNode)
+
+  ||| `checkConstEligibilityOfExpression` for a place, which an expression reads or
+  ||| an assignment writes.
+  checkConstEligibilityOfPlace : TypeTables -> (topLevelItems : SortedMap SymbolId ResolvedItem) -> PlaceNode ResolvedAstPhase -> Either TypeError ()
+  checkConstEligibilityOfPlace typeTables topLevelItems placeNode =
+    case placeNode of
+      PlaceName _ => Right ()
+      PlaceIndex indexedObject index => do
+        checkConstEligibilityOfExpression typeTables topLevelItems indexedObject
+        checkConstEligibilityOfExpression typeTables topLevelItems index
+      PlaceTupleIndex indexedTuple _ => checkConstEligibilityOfExpression typeTables topLevelItems indexedTuple
+      PlaceField _ _ => notImplemented __FILE__ {function = "checkConstEligibilityOfPlace"} {feature = "struct fields in constant expressions"}
+      PlaceDereference dereferencedReference => checkConstEligibilityOfExpression typeTables topLevelItems dereferencedReference
 
   ||| `checkConstEligibilityOfExpression` for a block, such as the body of a
   ||| `const fn`, which is checked whether or not the function is ever called.
@@ -201,8 +192,8 @@ mutual
             case marker of
               InitializerEquals => checkNestedExpression initializerValue
               InitializerAutoUncompute => Left (NotAConstantExpression markerInfo.span)
-      StatementAssignment (MkAssignmentNode assignmentTarget _ assignedValue) => do
-        checkAssignmentTarget assignmentTarget
+      StatementAssignment (MkAssignmentNode (MkAstNode _ _ targetNode) _ assignedValue) => do
+        checkConstEligibilityOfPlace typeTables topLevelItems targetNode
         checkNestedExpression assignedValue
       StatementSemiExpression statementExpression => checkNestedExpression statementExpression
       StatementExpression statementExpression => checkNestedExpression statementExpression
@@ -211,13 +202,3 @@ mutual
       checkNestedExpression nestedExpression =
         checkConstEligibilityOfExpression typeTables topLevelItems (assert_smaller statementNode nestedExpression)
 
-      checkAssignmentTarget : ResolvedAssignmentTarget -> Either TypeError ()
-      checkAssignmentTarget (MkAstNode _ _ targetNode) =
-        case targetNode of
-          AssignTargetName _ => Right ()
-          AssignTargetIndex indexedExpression indexExpression => do
-            checkNestedExpression indexedExpression
-            checkNestedExpression indexExpression
-          AssignTargetField _ _ => notImplemented __FILE__ {function = "checkConstEligibilityOfStatement"} {feature = "field assignment in constant expressions"}
-          AssignTargetTupleIndex tupleExpression _ => checkNestedExpression tupleExpression
-          AssignTargetDereference referenceExpression => checkNestedExpression referenceExpression

@@ -99,7 +99,7 @@ MemberName phase = AstNode phase (MemberNameFor phase)
 -- before resolution. What resolution adds is exactly what it adds to every
 -- other name occurrence: the SymbolId of the enclosing method's receiver
 -- parameter (SymbolSelfReceiverParameter in ASTData.idr), so a `self`
--- occurrence is self-describing after resolution -- like ExprName/ExprPath --
+-- occurrence is self-describing after resolution -- like PlaceName/ExprPath --
 -- instead of forcing every consumer to re-derive it from nodeScopes by
 -- re-walking the enclosing scope chain looking for the one binding of kind
 -- SymbolSelfReceiverParameter.

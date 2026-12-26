@@ -29,14 +29,15 @@ import ScopeAndNameResolution.ResolveTest
 import ScopeAndNameResolution.ValidationTest
 import TypeChecker.ArrayValueTest
 import TypeChecker.ConstEligibilityTest
+import TypeChecker.ConstEvalMachineTest
+import TypeChecker.ConstEvalTest
 import TypeChecker.EffectLatticeTest
 import TypeChecker.InferenceVariableTest
 import TypeChecker.NumericTest
 import TypeChecker.Phases.BodyCheckTest
-import TypeChecker.Phases.ConstEvalMachineTest
-import TypeChecker.Phases.ConstEvalTest
 import TypeChecker.Phases.KnownValuesCheckTest
 import TypeChecker.Phases.SignatureCheckTest
+import TypeChecker.TcTypeTest
 import TypeChecker.TypeTranslationTest
 import Utils.ASTDebugPrinterTest
 import Utils.ASTPrettyPrinterTest
@@ -60,6 +61,7 @@ suites =
   , ("ScopeAndNameResolution.PreludeTest", runPreludeFunctionsResolutionTests)
   , ("ScopeAndNameResolution.ValidationTest", runResolutionValidationTests)
   , ("TypeChecker.NumericTest", runNumericTests)
+  , ("TypeChecker.TcTypeTest", runTcTypeTests)
   , ("TypeChecker.InferenceVariableTest", runInferenceVariableTests)
   , ("TypeChecker.EffectLatticeTest", runEffectLatticeTests)
   , ("TypeChecker.TypeTranslationTest", runTypeTranslationTests)
@@ -67,8 +69,8 @@ suites =
   , ("TypeChecker.Phases.BodyCheckTest", runBodyCheckTests)
   , ("TypeChecker.ConstEligibilityTest", runConstEligibilityTests)
   , ("TypeChecker.ArrayValueTest", runArrayValueTests)
-  , ("TypeChecker.Phases.ConstEvalMachineTest", runConstEvalMachineTests)
-  , ("TypeChecker.Phases.ConstEvalTest", runConstEvalTests)
+  , ("TypeChecker.ConstEvalMachineTest", runConstEvalMachineTests)
+  , ("TypeChecker.ConstEvalTest", runConstEvalTests)
   , ("TypeChecker.Phases.KnownValuesCheckTest", runKnownValuesCheckTests)
 --  , ("Examples.CompileCodeExamplesTest", runCompileCodeExamplesTests)
   ]

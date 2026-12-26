@@ -9,6 +9,8 @@ import Data.SortedMap
 
 import Compiler.Frontend.Resolver.Data
 import Compiler.Frontend.TypeChecker.ArrayValue
+import Compiler.Frontend.TypeChecker.ConstEval.Operations
+import Compiler.Frontend.TypeChecker.ConstEval.Values
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Numeric
 import Compiler.Frontend.TypeChecker.Type
@@ -22,8 +24,6 @@ import Compiler.Frontend.Syntax.Name
 import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Syntax.Pattern
 import Compiler.Frontend.Token
-import Compiler.Frontend.TypeChecker.Phases.ConstEval.Values
-import Compiler.Frontend.TypeChecker.Phases.ConstEval.Operations
 
 %default total
 
@@ -146,42 +146,17 @@ givePatternItsValue typeTables (MkAstNode _ _ patternNode) matchedValue =
 -- What pass B recorded
 --------------------------------------------------------------------------------
 
-||| The type pass B recorded for an expression, before any coercion.
+||| The type pass B recorded for an expression, before any coercion, or for an assignment
+||| target, whose type is that of the place it names.
 recordedExpressionType : TypeTables -> NodeId -> LeafType
 recordedExpressionType typeTables expressionNodeId =
   case lookup expressionNodeId typeTables.expressionTypes of
     Just expressionType => expressionType
-    Nothing => unreachable __FILE__ {function = "recordedExpressionType"} {reason = "pass B records the type of every expression it checks"}
+    Nothing => unreachable __FILE__ {function = "recordedExpressionType"} {reason = "pass B records the type of every expression and assignment target it checks"}
 
 typeBehindAllReferences : LeafType -> LeafType
 typeBehindAllReferences (LeafReferenceType _ referencedType) = typeBehindAllReferences referencedType
 typeBehindAllReferences leafType = leafType
-
-||| The type of the place that an assignment writes.
-assignmentTargetType : TypeTables -> AssignmentTargetNode TypedAstPhase -> LeafType
-assignmentTargetType typeTables targetNode =
-  case targetNode of
-    AssignTargetName (MkAstNode _ _ name) =>
-      case map (.symbolType) (lookup name.nameNodeSymbolId typeTables.symbols) of
-        Just (ResolvedType localType) => localType
-        _ => unreachable __FILE__ {function = "assignmentTargetType"} {reason = "pass B records the type of every local"}
-    AssignTargetIndex indexedObject _ =>
-      case typeBehindAllReferences (recordedExpressionType typeTables indexedObject.astInfo.nodeId) of
-        LeafArrayType elementType _ => elementType
-        LeafSliceType elementType => elementType
-        _ => unreachable __FILE__ {function = "assignmentTargetType"} {reason = "pass B indexes only arrays and slices"}
-    AssignTargetTupleIndex tupleObject tupleIndexRawText =>
-      case typeBehindAllReferences (recordedExpressionType typeTables tupleObject.astInfo.nodeId) of
-        LeafTupleType componentTypes =>
-          case getAt (cast tupleIndexRawText) (forget componentTypes) of
-            Just componentType => componentType
-            Nothing => unreachable __FILE__ {function = "assignmentTargetType"} {reason = "pass B rejects an index past a tuple's last component"}
-        _ => unreachable __FILE__ {function = "assignmentTargetType"} {reason = "pass B applies a tuple index only to a tuple"}
-    AssignTargetField _ _ => notImplemented __FILE__ {function = "assignmentTargetType"} {feature = "assignment to struct fields"}
-    AssignTargetDereference targetReference =>
-      case recordedExpressionType typeTables targetReference.astInfo.nodeId of
-        LeafReferenceType _ referencedType => referencedType
-        _ => unreachable __FILE__ {function = "assignmentTargetType"} {reason = "pass B dereferences only references"}
 
 ||| `BitToBool` turns a `bit` condition into the `bool` `b == 1`. Every other
 ||| coercion converts a reference, which is never known.
@@ -281,6 +256,25 @@ mutual
         let recordedCoercions = fromMaybe [] (lookup expressionInfo.nodeId typeTables.coercions)
         pure (if pathAfterExpression.pathHasEnded then UnknownValue else foldl applyCoercion valueBeforeCoercions recordedCoercions)
 
+  ||| Checks a place, whether an expression names it or an assignment writes to it, and
+  ||| returns what is known about the value it holds.
+  checkPlace : TypeTables -> (placeSpan : SourceSpan) -> PlaceNode TypedAstPhase -> StateT CheckedPath (Either TypeError) KnownValue
+  checkPlace typeTables placeSpan placeNode =
+    case placeNode of
+      PlaceName (MkAstNode _ _ name) => do
+        path <- get
+        pure (fromMaybe UnknownValue (lookup name.nameNodeSymbolId path.valuesOfNames))
+      PlaceIndex indexedObject index => checkIndexing typeTables placeSpan indexedObject index
+      PlaceTupleIndex indexedTuple tupleIndexRawText => do
+        tupleValue <- checkExpression typeTables indexedTuple
+        case tupleValue of
+          KnownTuple componentValues => pure (fromMaybe UnknownValue (getAt (cast tupleIndexRawText) (forget componentValues)))
+          _ => pure UnknownValue
+      PlaceField _ _ => notImplemented __FILE__ {function = "checkPlace"} {feature = "struct fields"}
+      PlaceDereference dereferencedReference => do
+        _ <- checkExpression typeTables dereferencedReference
+        pure UnknownValue
+
   ||| What is known about an expression's value before its coercions.
   checkExpressionNode : TypeTables -> AstInfo -> ExpressionNode TypedAstPhase -> StateT CheckedPath (Either TypeError) KnownValue
   checkExpressionNode typeTables expressionInfo expressionNode =
@@ -297,13 +291,10 @@ mutual
           LiteralBoolean booleanValue => pure (KnownPrimitive (MachineBool booleanValue))
           LiteralUnit => pure (KnownPrimitive MachineUnit)
           LiteralQuantumState _ => pure UnknownValue
-      ExprName (MkAstNode _ _ name) => do
-        path <- get
-        pure (fromMaybe UnknownValue (lookup name.nameNodeSymbolId path.valuesOfNames))
+      ExprPlace placeNode => checkPlace typeTables expressionInfo.span placeNode
       ExprPath _ => notImplemented __FILE__ {function = "checkExpressionNode"} {feature = "paths"}
       ExprBuiltin _ => pure UnknownValue
       ExprSelf _ => pure UnknownValue
-      ExprParenthesized _ => unreachable __FILE__ {function = "checkExpressionNode"} {reason = "parenthesized expressions should have been removed during desugaring"}
       ExprTuple (firstElement ::: laterElements) => do
         firstValue <- checkExpression typeTables firstElement
         laterValues <- checkExpressionsInOrder typeTables laterElements
@@ -326,18 +317,10 @@ mutual
         _ <- checkExpressionsInOrder typeTables arguments
         pure UnknownValue
       ExprMethodCall _ _ _ => notImplemented __FILE__ {function = "checkExpressionNode"} {feature = "method calls"}
-      ExprField _ _ => notImplemented __FILE__ {function = "checkExpressionNode"} {feature = "struct fields"}
-      ExprTupleIndex tupleObject tupleIndexRawText => do
-        tupleValue <- checkExpression typeTables tupleObject
-        case tupleValue of
-          KnownTuple componentValues => pure (fromMaybe UnknownValue (getAt (cast tupleIndexRawText) (forget componentValues)))
-          _ => pure UnknownValue
-      ExprIndex indexedObject index => checkIndexing typeTables expressionInfo.span indexedObject index
       ExprUnary (MkAstNode _ _ unaryOperator) operand => do
         operandValue <- checkExpression typeTables operand
         case (unaryOperator, operandValue) of
           (UnaryBorrow _, _) => pure UnknownValue
-          (UnaryDereference, _) => pure UnknownValue
           (_, KnownPrimitive operandPrimitive) => lift (KnownPrimitive <$> applyUnaryOperator expressionInfo.span unaryOperator operandPrimitive)
           _ => pure UnknownValue
       ExprBinary (MkAstNode _ _ BinaryLogicalAnd) leftOperand rightOperand => do
@@ -473,10 +456,9 @@ mutual
         put (pathAfterEitherAlternative pathBeforeBranches pathAfterThenBlock pathAfterElseBranch)
         pure UnknownValue
 
-  checkElseBranch : TypeTables -> Maybe (ClassicalElseNode TypedAstPhase) -> StateT CheckedPath (Either TypeError) KnownValue
-  checkElseBranch typeTables (Just (ElseBlock elseBlock)) = checkBlock typeTables elseBlock
-  checkElseBranch typeTables (Just (ElseChainedIf (MkAstNode _ _ chainedIf))) = checkIf typeTables chainedIf
-  checkElseBranch typeTables Nothing = unreachable __FILE__ {function = "checkElseBranch"} {reason = "the desugarer gives every if an else block"}
+  checkElseBranch : TypeTables -> ClassicalElseNode TypedAstPhase -> StateT CheckedPath (Either TypeError) KnownValue
+  checkElseBranch typeTables (ElseBlock elseBlock) = checkBlock typeTables elseBlock
+  checkElseBranch typeTables (ElseChainedIf (MkAstNode _ _ chainedIf)) = checkIf typeTables chainedIf
 
   ||| Checks the body of a loop that only a `break` or a `return` ends: a `loop`, or a
   ||| `while` whose condition is known to hold. The code after it runs only when one
@@ -525,32 +507,23 @@ mutual
       StatementLet (MkLetBindingNode _ _ _ Nothing) => pure ()
       StatementAssignment (MkAssignmentNode (MkAstNode targetInfo _ targetNode) (MkAstNode _ _ AssignValue) assignmentValue) => do
         assignedValue <- checkExpression typeTables assignmentValue
-        checkAssignmentTarget typeTables targetInfo targetNode
+        ignore (checkPlace typeTables targetInfo.span targetNode)
         case targetNode of
-          AssignTargetName (MkAstNode _ _ name) => giveLocalItsValue typeTables name.nameNodeSymbolId assignedValue
+          PlaceName (MkAstNode _ _ name) => giveLocalItsValue typeTables name.nameNodeSymbolId assignedValue
           _ => pure ()
       StatementAssignment (MkAssignmentNode (MkAstNode targetInfo _ targetNode) (MkAstNode _ _ compoundOperator) assignmentValue) =>
         case recordedExpressionType typeTables assignmentValue.astInfo.nodeId of
           LeafReferenceType _ _ => do
-            checkAssignmentTarget typeTables targetInfo targetNode
+            ignore (checkPlace typeTables targetInfo.span targetNode)
             ignore (checkExpression typeTables assignmentValue)
           _ => do
             assignedValue <- checkExpression typeTables assignmentValue
-            checkAssignmentTarget typeTables targetInfo targetNode
+            ignore (checkPlace typeTables targetInfo.span targetNode)
             pathAfterTarget <- get
             unless pathAfterTarget.pathHasEnded $
-              lift (checkCompoundAssignment statementInfo.span compoundOperator (assignmentTargetType typeTables targetNode) assignedValue)
+              lift (checkCompoundAssignment statementInfo.span compoundOperator (recordedExpressionType typeTables targetInfo.nodeId) assignedValue)
       StatementSemiExpression statementExpression => ignore (checkExpression typeTables statementExpression)
       StatementExpression statementExpression => ignore (checkExpression typeTables statementExpression)
-
-  checkAssignmentTarget : TypeTables -> (targetInfo : AstInfo) -> AssignmentTargetNode TypedAstPhase -> StateT CheckedPath (Either TypeError) ()
-  checkAssignmentTarget typeTables targetInfo targetNode =
-    case targetNode of
-      AssignTargetName _ => pure ()
-      AssignTargetIndex indexedObject index => ignore (checkIndexing typeTables targetInfo.span indexedObject index)
-      AssignTargetTupleIndex tupleObject _ => ignore (checkExpression typeTables tupleObject)
-      AssignTargetField _ _ => notImplemented __FILE__ {function = "checkAssignmentTarget"} {feature = "assignment to struct fields"}
-      AssignTargetDereference targetReference => ignore (checkExpression typeTables targetReference)
 
 --------------------------------------------------------------------------------
 -- Items

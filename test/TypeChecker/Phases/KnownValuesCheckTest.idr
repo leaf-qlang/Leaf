@@ -61,6 +61,10 @@ indexTests = Test.do
     knownValuesOutcome "const I: usize = 5; fn f(a: & &[i32; 3]) { a[I]; }"
       `shouldBe` rejectedWith (IndexOutOfBounds 5 3 (spanAt 1 44))
 
+  test "an array element that is dereferenced is checked" $
+    knownValuesOutcome "const I: usize = 5; fn f(a: [&i32; 3]) { *a[I]; }"
+      `shouldBe` rejectedWith (IndexOutOfBounds 5 3 (spanAt 1 43))
+
   test "an array inside an array is checked" $
     knownValuesOutcome "const I: usize = 5; fn f(a: [[i32; 3]; 2], k: usize) { a[k][I]; }"
       `shouldBe` rejectedWith (IndexOutOfBounds 5 3 (spanAt 1 56))

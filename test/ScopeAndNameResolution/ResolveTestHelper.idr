@@ -934,7 +934,7 @@ moveLeadingCallsIntoContracts sourceFile = do
     else Left "the contract fixture has no leading requires_* or ensures_* calls"
   where
     pauliStringFromExpression : CanonicalExpr -> Either String (PauliString CanonicalAstPhase)
-    pauliStringFromExpression (MkAstNode _ _ (ExprName (MkAstNode nameInfo metadata (MkNameNode nameText)))) = do
+    pauliStringFromExpression (MkAstNode _ _ (ExprPlace (PlaceName (MkAstNode nameInfo metadata (MkNameNode nameText))))) = do
       firstCharacter :: remainingCharacters <- pure (unpack nameText)
         | [] => Left "the contract fixture has an empty Pauli string"
       Just pauliOperators <- pure (traverse pauliOperatorFromChar (firstCharacter ::: remainingCharacters))
@@ -965,7 +965,7 @@ moveLeadingCallsIntoContracts sourceFile = do
     clauseFromStatement : CanonicalStatement -> Either String (Maybe CanonicalContractClause)
     clauseFromStatement (MkAstNode clauseInfo clauseMetadata
         (StatementSemiExpression (MkAstNode predicateInfo predicateMetadata
-          (ExprCall (MkAstNode _ _ (ExprName (MkAstNode _ _ (MkNameNode callName)))) arguments)))) =
+          (ExprCall (MkAstNode _ _ (ExprPlace (PlaceName (MkAstNode _ _ (MkNameNode callName))))) arguments)))) =
       case forget (split (== '_') callName) of
         [clauseName, predicateName] =>
           if clauseName == "requires" || clauseName == "ensures"

@@ -163,11 +163,11 @@ resolvedName surfaceId nameText symbolNumber = resolvedAt surfaceId (MkResolvedN
 resolvedDump : String
 resolvedDump =
   let body : ResolvedExpr = resolvedAt 4 $ ExprTuple $
-        resolvedAt 5 (ExprName (resolvedName 6 "x" 20)) :::
-          [ resolvedAt 7 (ExprName (resolvedName 8 "x" 21))
+        resolvedAt 5 (ExprPlace (PlaceName (resolvedName 6 "x" 20))) :::
+          [ resolvedAt 7 (ExprPlace (PlaceName (resolvedName 8 "x" 21)))
           , resolvedAt 9 (ExprPath (resolvedAt 10 (MkResolvedPathNode "M" ["N"] (MkSymbolId 22))))
           , resolvedAt 11 (ExprSelf (MkSymbolId 23))
-          , resolvedAt 12 (ExprField (resolvedAt 13 (ExprSelf (MkSymbolId 23))) (resolvedAt 14 (MkNameNode "field")))
+          , resolvedAt 12 (ExprPlace (PlaceField (resolvedAt 13 (ExprSelf (MkSymbolId 23))) (resolvedAt 14 (MkNameNode "field"))))
           ]
       declaration : ConstDeclarationNode ResolvedAstPhase =
         MkConstDeclarationNode [] Nothing (resolvedName 2 "N" 19) (resolvedAt 3 TyUnit) body
@@ -177,7 +177,7 @@ typedDump : String
 typedDump =
   let receiver : TypedExpr = typedAt 4 (ExprSelf (MkSymbolId 30))
       member : MemberName TypedAstPhase = typedAt 5 (MkResolvedNameNode "field" (MkSymbolId 31))
-      fieldExpression : TypedExpr = typedAt 6 (ExprField receiver member)
+      fieldExpression : TypedExpr = typedAt 6 (ExprPlace (PlaceField receiver member))
       declaration : ConstDeclarationNode TypedAstPhase = MkConstDeclarationNode [] Nothing
         (typedAt 2 (MkResolvedNameNode "N" (MkSymbolId 32))) (typedAt 3 TyUnit) fieldExpression
   in showAstDebug (typedAt 0 (MkSourceFileNode [] [typedAt 1 (ItemConst declaration)]))
@@ -208,6 +208,9 @@ previewName (MkNameNode spelling) =
   prettyName = previewName
   prettyMemberName = previewName
   prettyPathDoc _ = assert_total (idris_crash "preview rendered an unrequested type path")
+  functionEffectIfPresent = id
+  returnTypeIfPresent = id
+  elseBranchIfPresent = id
 
 ||| Rendering the complete path would force the sentinel. Its visible prefix
 ||| already exceeds the preview limit, so path consumers must keep it lazy.
@@ -215,6 +218,9 @@ previewName (MkNameNode spelling) =
   prettyName (MkNameNode spelling) = spelling
   prettyMemberName (MkNameNode spelling) = spelling
   prettyPathDoc _ = Append (text (pack (replicate 100 'p'))) (unrequestedText ())
+  functionEffectIfPresent = id
+  returnTypeIfPresent = id
+  elseBranchIfPresent = id
 
 preview : SourceText -> String
 preview = renderSourcePreview (\character => [character]) snippetLimit
@@ -359,8 +365,8 @@ runASTDebugPrinterTests = runTests $ Test.do
                    "AssignmentOperator +=", "ExprBinary", "LiteralIntegerRaw 5", "MemberName x"]
       "fn f() { x = 1 + 2; a[0] += 3; p.x = 4; t.0 = 5; }" `shouldBe` Right []
 
-  test "a dereference target and a dereference operator are traversed" $
-    missingFromParsed ["AssignTargetDereference", "Name r", "ExprUnary", "UnaryOperator *", "Name s"]
+  test "a dereferenced target and a dereferenced value are traversed" $
+    missingFromParsed ["AssignTargetDereference", "Name r", "ExprDereference", "Name s"]
       "fn f() { *r = *s; }" `shouldBe` Right []
 
   test "statements carry their strict source" $

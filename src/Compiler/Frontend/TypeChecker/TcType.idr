@@ -1,9 +1,12 @@
 module Compiler.Frontend.TypeChecker.TcType
 
+import Compiler.Helper
 import Data.List1
+import Data.String
 
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.ASTData
+import Compiler.Frontend.Source
 import Compiler.Frontend.Token
 import Compiler.Frontend.Syntax.Common
 import Compiler.Frontend.Syntax.Operator
@@ -32,7 +35,7 @@ data TcQuantumUsage
 public export
 data TypeVariableDomain
   = AnyTypeDomain                            -- any type, such as that of an empty array's elements or of an unannotated, uninitialized local; has no default,
-                                             -- except that one given to a value of type `!` defaults to `!` (InferenceState.variablesDefaultingToNever)
+                                             -- except that one given to a value of type `!` defaults to `!` (GeneralVariableFacts.defaultsToNever)
   | IntegerLiteralDomain                     -- any integer type or bit, defaults to i32
   | FloatLiteralDomain                       -- f32, f64, angle32 or angle64, defaults to f64
 
@@ -52,6 +55,15 @@ data TcType
   | TcStringLiteralType
   | TcVariable TypeVariableDomain Nat        -- an unknown type, with the types it may still turn out to be; Nat identifies an entry in InferenceState.inferenceVariables
 
+||| What is known about a general type variable, one with the AnyTypeDomain, while it is open.
+public export
+record GeneralVariableFacts where
+  constructor MkGeneralVariableFacts
+  creatingNodeSpan : SourceSpan              -- the node that created the variable
+  defaultsToNever  : Bool                    -- whether it was given to a value of type `!`: writeback fixes it to `!` when it is still open
+  mayBecomeSlice   : Bool                    -- whether it may turn out to be a slice, since it stands only for what an indexing with an index
+                                             -- of open type yields or for what a reference refers to. Any other variable stands for a value
+
 -- An inference variable is a placeholder for something the type checker may not know yet.
 -- A variable is open until it is fixed. Merging two open variables, which records that
 -- they stand for the same unknown, fixes one of them to the other. A general type variable
@@ -59,7 +71,9 @@ data TcType
 -- TcVariable never changes.
 public export
 data InferenceVariableState
-  = OpenTypeVariable TypeVariableDomain             -- unknown type; the same domain as in the variable's TcVariable
+  = OpenGeneralTypeVariable GeneralVariableFacts    -- unknown type, of a TcVariable with the AnyTypeDomain
+  | OpenIntegerLiteralVariable                      -- unknown type, of a TcVariable with the IntegerLiteralDomain
+  | OpenFloatLiteralVariable                        -- unknown type, of a TcVariable with the FloatLiteralDomain
   | FixedTypeVariable TcType                        -- stores the inferred type, which may be or hold other variables
   | OpenQuantumUsage                                -- unknown linear/affine qualifier
   | FixedQuantumUsage TcQuantumUsage                -- stores the inferred linear/affine qualifier, or the unknown one it was merged with
@@ -70,12 +84,7 @@ data InferenceVariableState
 -- Pure functions over a TcType already resolved with
 -- resolveTcTypeThroughFixedVariables. removeQuantumUsageFromResolvedType and
 -- resolvedTypeHoldsOwnedQbit are the TcType counterparts of removeQuantumUsage and
--- hasOwnedQbit in Compiler.Frontend.TypeChecker.Type. resolvedTcTypeToDiagnosticLeafType
--- gives the LeafType a diagnostic shows: an open {integer} variable shows as i32, an open
--- {float} one as f64 and an unknown quantum usage as linear, and a type holding an open
--- general variable has none. leafTypeToShowInError in
--- Compiler.Frontend.TypeChecker.InferenceVariables adds that an open general variable that
--- defaults to `!` shows as `!`.
+-- hasOwnedQbit in Compiler.Frontend.TypeChecker.Type.
 --------------------------------------------------------------------------------
 
 export
@@ -92,18 +101,34 @@ removeQuantumUsageFromResolvedType resolvedType =
     recur : TcType -> TcType
     recur componentType = removeQuantumUsageFromResolvedType (assert_smaller resolvedType componentType)
 
+||| The types of the parts that a value of a resolved type holds itself, not behind a
+||| reference. A function type has none: its parameter and result types describe its calls,
+||| not a value it holds.
+export
+partsHeldByValue : (resolvedType : TcType) -> List TcType
+partsHeldByValue resolvedType =
+  case resolvedType of
+    TcPrimitiveType _ => []
+    TcNamedType _ => notImplemented __FILE__ {function = "partsHeldByValue"} {feature = "the fields of a named type"}
+    TcUnitType => []
+    TcTupleType componentTypes => forget componentTypes
+    TcArrayType elementType _ => [elementType]
+    TcSliceType elementType => [elementType]
+    TcRangeType _ elementType => [elementType]
+    TcReferenceType _ _ => []
+    TcFunctionType _ _ _ _ => []
+    TcQuantumQualifiedType _ qualifiedType => [qualifiedType]
+    TcNeverType => []
+    TcStringLiteralType => []
+    TcVariable _ _ => []
+
 ||| Whether a resolved type holds an owned qubit, one that is not behind a reference.
 export
 resolvedTypeHoldsOwnedQbit : (resolvedType : TcType) -> Bool
 resolvedTypeHoldsOwnedQbit resolvedType =
   case resolvedType of
     TcPrimitiveType TypPrimQbit => True
-    TcTupleType componentTypes => any recur (forget componentTypes)
-    TcArrayType elementType _ => recur elementType
-    TcSliceType elementType => recur elementType
-    TcRangeType _ elementType => recur elementType
-    TcQuantumQualifiedType _ qualifiedType => recur qualifiedType
-    _ => False
+    _ => any recur (partsHeldByValue resolvedType)
   where
     recur : TcType -> Bool
     recur componentType = resolvedTypeHoldsOwnedQbit (assert_smaller resolvedType componentType)
@@ -115,13 +140,8 @@ resolvedTypeHoldsQbitEvenBehindReferences : (resolvedType : TcType) -> Bool
 resolvedTypeHoldsQbitEvenBehindReferences resolvedType =
   case resolvedType of
     TcPrimitiveType TypPrimQbit => True
-    TcTupleType componentTypes => any recur (forget componentTypes)
-    TcArrayType elementType _ => recur elementType
-    TcSliceType elementType => recur elementType
-    TcRangeType _ elementType => recur elementType
     TcReferenceType _ referencedType => recur referencedType
-    TcQuantumQualifiedType _ qualifiedType => recur qualifiedType
-    _ => False
+    _ => any recur (partsHeldByValue resolvedType)
   where
     recur : TcType -> Bool
     recur componentType = resolvedTypeHoldsQbitEvenBehindReferences (assert_smaller resolvedType componentType)
@@ -132,12 +152,7 @@ resolvedTypeHoldsReference : (resolvedType : TcType) -> Bool
 resolvedTypeHoldsReference resolvedType =
   case resolvedType of
     TcReferenceType _ _ => True
-    TcTupleType componentTypes => any recur (forget componentTypes)
-    TcArrayType elementType _ => recur elementType
-    TcSliceType elementType => recur elementType
-    TcRangeType _ elementType => recur elementType
-    TcQuantumQualifiedType _ qualifiedType => recur qualifiedType
-    _ => False
+    _ => any recur (partsHeldByValue resolvedType)
   where
     recur : TcType -> Bool
     recur componentType = resolvedTypeHoldsReference (assert_smaller resolvedType componentType)
@@ -148,12 +163,7 @@ resolvedTypeHoldsFunctionValue : (resolvedType : TcType) -> Bool
 resolvedTypeHoldsFunctionValue resolvedType =
   case resolvedType of
     TcFunctionType _ _ _ _ => True
-    TcTupleType componentTypes => any recur (forget componentTypes)
-    TcArrayType elementType _ => recur elementType
-    TcSliceType elementType => recur elementType
-    TcRangeType _ elementType => recur elementType
-    TcQuantumQualifiedType _ qualifiedType => recur qualifiedType
-    _ => False
+    _ => any recur (partsHeldByValue resolvedType)
   where
     recur : TcType -> Bool
     recur componentType = resolvedTypeHoldsFunctionValue (assert_smaller resolvedType componentType)
@@ -170,12 +180,7 @@ resolvedTypeHoldsExclusiveReference resolvedType =
   case resolvedType of
     TcReferenceType MutableBorrow _ => True
     TcReferenceType SharedBorrow referencedType => resolvedTypeHoldsQbitEvenBehindReferences referencedType
-    TcTupleType componentTypes => any recur (forget componentTypes)
-    TcArrayType elementType _ => recur elementType
-    TcSliceType elementType => recur elementType
-    TcRangeType _ elementType => recur elementType
-    TcQuantumQualifiedType _ qualifiedType => recur qualifiedType
-    _ => False
+    _ => any recur (partsHeldByValue resolvedType)
   where
     recur : TcType -> Bool
     recur componentType = resolvedTypeHoldsExclusiveReference (assert_smaller resolvedType componentType)
@@ -187,11 +192,7 @@ firstSliceTypeHeldByValue : (resolvedType : TcType) -> Maybe TcType
 firstSliceTypeHeldByValue resolvedType =
   case resolvedType of
     TcSliceType _ => Just resolvedType
-    TcTupleType componentTypes => choiceMap recur (forget componentTypes)
-    TcArrayType elementType _ => recur elementType
-    TcRangeType _ elementType => recur elementType
-    TcQuantumQualifiedType _ qualifiedType => recur qualifiedType
-    _ => Nothing
+    _ => choiceMap recur (partsHeldByValue resolvedType)
   where
     recur : TcType -> Maybe TcType
     recur componentType = firstSliceTypeHeldByValue (assert_smaller resolvedType componentType)
@@ -217,29 +218,99 @@ referenceTypesAround resolvedType =
     TcReferenceType _ referencedType => resolvedType :: referenceTypesAround referencedType
     _ => []
 
+||| Whether a resolved type holds an open general variable anywhere, so that a part of it is
+||| unknown. An open {integer} or {float} variable has a default, so it counts as known.
 export
-resolvedTcTypeToDiagnosticLeafType : TcType -> Maybe LeafType
-resolvedTcTypeToDiagnosticLeafType tcType =
-  case tcType of
-    TcPrimitiveType primitiveName => Just (LeafPrimitiveType primitiveName)
-    TcNamedType symbolId => Just (LeafNamedType symbolId)
-    TcUnitType => Just LeafUnitType
-    TcTupleType elementTypes => LeafTupleType <$> traverse recur elementTypes
-    TcArrayType elementType arrayLength => (\elementLeafType => LeafArrayType elementLeafType arrayLength) <$> recur elementType
-    TcSliceType elementType => LeafSliceType <$> recur elementType
-    TcRangeType rangeShape elementType => LeafRangeType rangeShape <$> recur elementType
-    TcReferenceType borrowKind referencedType => quantumUsageFreeReference borrowKind <$> recur referencedType
-    TcFunctionType functionEffect supportKinds parameterTypes resultType =>
-      LeafFunctionType functionEffect supportKinds <$> traverse recur parameterTypes <*> recur resultType
-    TcQuantumQualifiedType (KnownQuantumUsage quantumUsageQualifier) qualifiedType =>
-      LeafQuantumQualifiedType quantumUsageQualifier <$> recur qualifiedType
-    TcQuantumQualifiedType (UnknownQuantumUsage _) qualifiedType =>
-      LeafQuantumQualifiedType QuantumUsageLinear <$> recur qualifiedType
-    TcNeverType => Just LeafNeverType
-    TcStringLiteralType => Just LeafStringLiteralType
-    TcVariable IntegerLiteralDomain _ => Just (LeafPrimitiveType TypPrimI32)
-    TcVariable FloatLiteralDomain _ => Just (LeafPrimitiveType TypPrimF64)
-    TcVariable AnyTypeDomain _ => Nothing
+resolvedTypeHoldsOpenGeneralVariable : (resolvedType : TcType) -> Bool
+resolvedTypeHoldsOpenGeneralVariable resolvedType =
+  case resolvedType of
+    TcPrimitiveType _ => False
+    TcNamedType _ => False
+    TcUnitType => False
+    TcTupleType componentTypes => any recur (forget componentTypes)
+    TcArrayType elementType _ => recur elementType
+    TcSliceType elementType => recur elementType
+    TcRangeType _ elementType => recur elementType
+    TcReferenceType _ referencedType => recur referencedType
+    TcFunctionType _ _ parameterTypes resultType => any recur parameterTypes || recur resultType
+    TcQuantumQualifiedType _ qualifiedType => recur qualifiedType
+    TcNeverType => False
+    TcStringLiteralType => False
+    TcVariable AnyTypeDomain _ => True
+    TcVariable IntegerLiteralDomain _ => False
+    TcVariable FloatLiteralDomain _ => False
   where
-    recur : TcType -> Maybe LeafType
-    recur componentType = resolvedTcTypeToDiagnosticLeafType (assert_smaller tcType componentType)
+    recur : TcType -> Bool
+    recur componentType = resolvedTypeHoldsOpenGeneralVariable (assert_smaller resolvedType componentType)
+
+--------------------------------------------------------------------------------
+-- Checker-internal types and LeafTypes
+--------------------------------------------------------------------------------
+
+export
+leafTypeToTcType : LeafType -> TcType
+leafTypeToTcType leafType =
+  case leafType of
+    LeafPrimitiveType primitiveName => TcPrimitiveType primitiveName
+    LeafNamedType symbolId => TcNamedType symbolId
+    LeafUnitType => TcUnitType
+    LeafTupleType elementTypes => TcTupleType (map recur elementTypes)
+    LeafArrayType elementType arrayLength => TcArrayType (recur elementType) arrayLength
+    LeafSliceType elementType => TcSliceType (recur elementType)
+    LeafRangeType rangeShape elementType => TcRangeType rangeShape (recur elementType)
+    LeafReferenceType borrowKind referencedType => TcReferenceType borrowKind (recur referencedType)
+    LeafFunctionType functionEffect supportKinds parameterTypes resultType =>
+      TcFunctionType functionEffect supportKinds (map recur parameterTypes) (recur resultType)
+    LeafQuantumQualifiedType quantumUsageQualifier qualifiedType =>
+      TcQuantumQualifiedType (KnownQuantumUsage quantumUsageQualifier) (recur qualifiedType)
+    LeafStringLiteralType => TcStringLiteralType
+    LeafNeverType => TcNeverType
+  where
+    recur : LeafType -> TcType
+    recur componentType = leafTypeToTcType (assert_smaller leafType componentType)
+
+--------------------------------------------------------------------------------
+-- Showing checker-internal types
+--------------------------------------------------------------------------------
+
+||| Shows a type as showLeafType shows a LeafType, with `_` for a part that is not known. Like a
+||| LeafType, a reference states no quantum usage for what it refers to, although the variable
+||| of a part that was open at the borrow may since have been fixed to a qualified qbit. A
+||| function type's parameter and result types state their own.
+showTcType : (behindReference : Bool) -> TcType -> String
+showTcType behindReference tcType =
+  case tcType of
+    TcPrimitiveType primitiveName => show primitiveName
+    TcNamedType (MkSymbolId symbolNumber) => "type#" ++ show symbolNumber
+    TcUnitType => "()"
+    TcTupleType (onlyElementType ::: []) => "(" ++ recur behindReference onlyElementType ++ ",)"
+    TcTupleType elementTypes => "(" ++ joinBy ", " (map (recur behindReference) (forget elementTypes)) ++ ")"
+    TcArrayType elementType arrayLength => "[" ++ recur behindReference elementType ++ "; " ++ show arrayLength ++ "]"
+    TcSliceType elementType => "[" ++ recur behindReference elementType ++ "]"
+    TcRangeType rangeShape elementType => "Range<" ++ showRangeShape rangeShape ++ ", " ++ recur behindReference elementType ++ ">"
+    TcReferenceType SharedBorrow referencedType =>
+      (case referencedType of
+         TcReferenceType _ _ => "& "
+         _ => "&") ++ recur True referencedType
+    TcReferenceType MutableBorrow referencedType => "&mut " ++ recur True referencedType
+    TcFunctionType functionEffect supportKinds parameterTypes resultType =>
+      show functionEffect ++ " fn(" ++ joinBy ", " (map (recur False) parameterTypes) ++ ") -> " ++ recur False resultType ++
+        (case supportKinds of
+           [] => ""
+           declaredSupportKinds => " supports " ++ joinBy ", " (map show declaredSupportKinds))
+    TcQuantumQualifiedType quantumUsage qualifiedType =>
+      (case (behindReference, quantumUsage) of
+         (False, KnownQuantumUsage quantumUsageQualifier) => show quantumUsageQualifier ++ " "
+         _ => "") ++ recur behindReference qualifiedType
+    TcNeverType => "!"
+    TcStringLiteralType => "string literal"
+    TcVariable AnyTypeDomain _ => "_"
+    TcVariable IntegerLiteralDomain _ => "{integer}"
+    TcVariable FloatLiteralDomain _ => "{float}"
+  where
+    recur : (nestedTypeIsBehindReference : Bool) -> TcType -> String
+    recur nestedTypeIsBehindReference nestedType = showTcType nestedTypeIsBehindReference (assert_smaller tcType nestedType)
+
+public export
+implementation Show TcType where
+  show = showTcType False

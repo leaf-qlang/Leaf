@@ -19,8 +19,8 @@ import Compiler.Frontend.TypeChecker.Phases.BodyCheck
 import Compiler.Frontend.TypeChecker.Phases.KnownValuesCheck
 import Compiler.Frontend.TypeChecker.Phases.TypedAstTranslation
 import Compiler.Frontend.TypeChecker.State
-import Compiler.Frontend.TypeChecker.TcType
-import Compiler.Frontend.TypeChecker.Type
+import public Compiler.Frontend.TypeChecker.TcType
+import public Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.TypeChecker.TypeCheck
 import Compiler.Frontend.TypeChecker.TypeError
 import Compiler.Frontend.Validator.PostParseValidation
@@ -278,7 +278,7 @@ qallocCountsInItem (MkAstNode _ _ itemNode) =
 enterLoopInFunctionBody : StateT TypeCheckerState (Either CheckFailure) ()
 enterLoopInFunctionBody = do
   modify $ \currentState => { inferenceState.enclosingFunctionReturnType := Just (LeafPrimitiveType TypPrimI32) } currentState
-  ignore (liftInferenceOperationIntoTypeChecker (freshTypeVariable (MkSourceSpan "test-fixture.rs" (MkSourcePos 1 1) (MkSourcePos 1 1)) AnyTypeDomain))
+  ignore (freshTypeVariable (MkSourceSpan "test-fixture.rs" (MkSourcePos 1 1) (MkSourcePos 1 1)) AnyTypeDomain)
   pushEnclosingLoop UnitLoop
   setCurrentPathDiverges True
 
@@ -365,7 +365,7 @@ enclosingBodyStateAfterArrayLengthCheck inputProgram = do
     ]
   where
     describeVariable : (Nat, InferenceVariableState) -> String
-    describeVariable (variableId, OpenTypeVariable AnyTypeDomain) = show variableId ++ " open"
+    describeVariable (variableId, OpenGeneralTypeVariable _) = show variableId ++ " open"
     describeVariable (variableId, _) = show variableId ++ " changed"
 
 ||| How writeback classified the storage of the local bindings named `bindingName`, in
@@ -446,113 +446,153 @@ spanAt line column =
   MkSourceSpan "test-fixture.rs" (MkSourcePos line column) (MkSourcePos line column)
 
 --------------------------------------------------------------------------------
--- Types in expected errors
+-- Types in expected results and errors
 --------------------------------------------------------------------------------
 
+||| The types that a test can expect, written the same way for both kinds. The type tables,
+||| and an error that is reported only once every type is final, hold a LeafType. Any other
+||| error holds a TcType, which may have an unknown part.
+public export
+interface ExpectedType expectedType where
+  primitiveType : TypPrimName -> expectedType
+  unit : expectedType
+  nonEmptyTuple : List1 expectedType -> expectedType
+  array : expectedType -> Nat -> expectedType
+  slice : expectedType -> expectedType
+  range : RangeShape -> expectedType -> expectedType
+  reference : BorrowKind -> expectedType -> expectedType
+  fnTypeSupporting : FunctionEffect -> List SupportKind -> List expectedType -> expectedType -> expectedType
+  qualifiedQbit : QuantumUsageQualifier -> expectedType
+  never : expectedType
+
+public export
+implementation ExpectedType LeafType where
+  primitiveType = LeafPrimitiveType
+  unit = LeafUnitType
+  nonEmptyTuple = LeafTupleType
+  array = LeafArrayType
+  slice = LeafSliceType
+  range = LeafRangeType
+  reference = LeafReferenceType
+  fnTypeSupporting = LeafFunctionType
+  qualifiedQbit quantumUsageQualifier = LeafQuantumQualifiedType quantumUsageQualifier (LeafPrimitiveType TypPrimQbit)
+  never = LeafNeverType
+
+public export
+implementation ExpectedType TcType where
+  primitiveType = TcPrimitiveType
+  unit = TcUnitType
+  nonEmptyTuple = TcTupleType
+  array = TcArrayType
+  slice = TcSliceType
+  range = TcRangeType
+  reference = TcReferenceType
+  fnTypeSupporting = TcFunctionType
+  qualifiedQbit quantumUsageQualifier = TcQuantumQualifiedType (KnownQuantumUsage quantumUsageQualifier) (TcPrimitiveType TypPrimQbit)
+  never = TcNeverType
+
+||| The part of a type that an error shows as `_`, because nothing has decided it.
 export
-i8 : LeafType
-i8 = LeafPrimitiveType TypPrimI8
+unknown : TcType
+unknown = TcVariable AnyTypeDomain 0
 
 export
-i16 : LeafType
-i16 = LeafPrimitiveType TypPrimI16
+i8 : ExpectedType expectedType => expectedType
+i8 = primitiveType TypPrimI8
 
 export
-i32 : LeafType
-i32 = LeafPrimitiveType TypPrimI32
+i16 : ExpectedType expectedType => expectedType
+i16 = primitiveType TypPrimI16
 
 export
-i64 : LeafType
-i64 = LeafPrimitiveType TypPrimI64
+i32 : ExpectedType expectedType => expectedType
+i32 = primitiveType TypPrimI32
 
 export
-u8 : LeafType
-u8 = LeafPrimitiveType TypPrimU8
+i64 : ExpectedType expectedType => expectedType
+i64 = primitiveType TypPrimI64
 
 export
-u32 : LeafType
-u32 = LeafPrimitiveType TypPrimU32
+u8 : ExpectedType expectedType => expectedType
+u8 = primitiveType TypPrimU8
 
 export
-u64 : LeafType
-u64 = LeafPrimitiveType TypPrimU64
+u32 : ExpectedType expectedType => expectedType
+u32 = primitiveType TypPrimU32
 
 export
-u128 : LeafType
-u128 = LeafPrimitiveType TypPrimU128
+u64 : ExpectedType expectedType => expectedType
+u64 = primitiveType TypPrimU64
 
 export
-usize : LeafType
-usize = LeafPrimitiveType TypPrimUsize
+u128 : ExpectedType expectedType => expectedType
+u128 = primitiveType TypPrimU128
 
 export
-f32 : LeafType
-f32 = LeafPrimitiveType TypPrimF32
+usize : ExpectedType expectedType => expectedType
+usize = primitiveType TypPrimUsize
 
 export
-f64 : LeafType
-f64 = LeafPrimitiveType TypPrimF64
+f32 : ExpectedType expectedType => expectedType
+f32 = primitiveType TypPrimF32
 
 export
-bool : LeafType
-bool = LeafPrimitiveType TypPrimBool
+f64 : ExpectedType expectedType => expectedType
+f64 = primitiveType TypPrimF64
 
 export
-bit : LeafType
-bit = LeafPrimitiveType TypPrimBit
+bool : ExpectedType expectedType => expectedType
+bool = primitiveType TypPrimBool
 
 export
-angle32 : LeafType
-angle32 = LeafPrimitiveType TypPrimAngle32
+bit : ExpectedType expectedType => expectedType
+bit = primitiveType TypPrimBit
 
 export
-angle64 : LeafType
-angle64 = LeafPrimitiveType TypPrimAngle64
+angle32 : ExpectedType expectedType => expectedType
+angle32 = primitiveType TypPrimAngle32
 
 export
-param : LeafType
-param = LeafPrimitiveType TypPrimParam
+angle64 : ExpectedType expectedType => expectedType
+angle64 = primitiveType TypPrimAngle64
 
 export
-unit : LeafType
-unit = LeafUnitType
+param : ExpectedType expectedType => expectedType
+param = primitiveType TypPrimParam
+
+||| `qbit` without a quantum usage, as it stands behind a reference.
+export
+bareQbit : ExpectedType expectedType => expectedType
+bareQbit = primitiveType TypPrimQbit
 
 export
-linearQbit : LeafType
-linearQbit = LeafQuantumQualifiedType QuantumUsageLinear (LeafPrimitiveType TypPrimQbit)
+linearQbit : ExpectedType expectedType => expectedType
+linearQbit = qualifiedQbit QuantumUsageLinear
 
 export
-affineQbit : LeafType
-affineQbit = LeafQuantumQualifiedType QuantumUsageAffine (LeafPrimitiveType TypPrimQbit)
+affineQbit : ExpectedType expectedType => expectedType
+affineQbit = qualifiedQbit QuantumUsageAffine
+
+export
+ref : ExpectedType expectedType => expectedType -> expectedType
+ref = reference SharedBorrow
+
+export
+refMut : ExpectedType expectedType => expectedType -> expectedType
+refMut = reference MutableBorrow
 
 ||| `&qbit`: a reference to a linear or an affine qbit.
 export
-qbitRef : LeafType
-qbitRef = LeafReferenceType SharedBorrow (LeafPrimitiveType TypPrimQbit)
-
-export
-array : LeafType -> Nat -> LeafType
-array = LeafArrayType
-
-export
-slice : LeafType -> LeafType
-slice = LeafSliceType
-
-export
-ref : LeafType -> LeafType
-ref = LeafReferenceType SharedBorrow
-
-export
-refMut : LeafType -> LeafType
-refMut = LeafReferenceType MutableBorrow
+qbitRef : ExpectedType expectedType => expectedType
+qbitRef = ref bareQbit
 
 ||| The tuple of the given element types; the empty tuple is unit.
 export
-tuple : List LeafType -> LeafType
-tuple [] = LeafUnitType
-tuple (firstType :: remainingTypes) = LeafTupleType (firstType ::: remainingTypes)
+tuple : ExpectedType expectedType => List expectedType -> expectedType
+tuple [] = unit
+tuple (firstType :: remainingTypes) = nonEmptyTuple (firstType ::: remainingTypes)
 
 ||| A function type without declared capabilities, as every written function type is.
 export
-fnType : FunctionEffect -> List LeafType -> LeafType -> LeafType
-fnType effect parameterTypes resultType = LeafFunctionType effect [] parameterTypes resultType
+fnType : ExpectedType expectedType => FunctionEffect -> List expectedType -> expectedType -> expectedType
+fnType effect parameterTypes resultType = fnTypeSupporting effect [] parameterTypes resultType

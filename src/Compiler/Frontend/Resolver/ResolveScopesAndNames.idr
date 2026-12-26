@@ -256,8 +256,6 @@ resolvePatternUnchecked (MkAstNode patternInfo metadata patternNode) = do
       --pure $ PatternPath (resolvePath valuePath)
     PatternLiteral literal =>
       pure $ PatternLiteral (resolveAstNode literal)
-    PatternParenthesized innerPattern =>
-      unreachable __FILE__ {function = "resolvePatternUnchecked"} {reason = "parenthesized patterns should have been removed during desugaring"}
     PatternTuple elementPatterns => do
       resolvedElementPatterns <- traverse recur elementPatterns
       pure $ PatternTuple resolvedElementPatterns
@@ -345,15 +343,14 @@ mutual
   resolveExpressionNode expressionInfo expressionNode =
     case expressionNode of
       ExprLiteral literal => pure $ ExprLiteral (resolveAstNode literal)
-      ExprName valueName => do
-        resolvedName <- resolveName expressionInfo.nodeId ValueReference valueName
-        pure $ ExprName resolvedName
+      ExprPlace placeNode => do
+        resolvedPlaceNode <- resolvePlaceNode expressionInfo.nodeId ValueReference placeNode
+        pure $ ExprPlace resolvedPlaceNode
       ExprPath valuePath => do
         resolvedPath <- resolvePath valuePath
         pure $ ExprPath resolvedPath
       ExprBuiltin builtin => pure $ ExprBuiltin builtin
       ExprSelf () => notImplemented __FILE__ {function = "resolveExpressionNode"} {feature = "self expressions"}
-      ExprParenthesized _ => unreachable __FILE__ {function = "resolveExpressionNode"} {reason = "parenthesized expressions should have been removed during desugaring"}
       ExprTuple elementExpressions => do
         resolvedElementExpressions <- traverse resolveNestedExpression elementExpressions
         pure $ ExprTuple resolvedElementExpressions
@@ -377,18 +374,6 @@ mutual
         resolvedReceiver <- resolveNestedExpression receiver
         resolvedArguments <- traverse resolveNestedExpression arguments
         pure $ ExprMethodCall resolvedReceiver (resolveAstNode methodName) resolvedArguments
-      ExprField accessedObject fieldName => do
-        let MkAstNode fieldNameInfo _ _ = fieldName
-        recordNodeScope fieldNameInfo.nodeId
-        resolvedAccessedObject <- resolveNestedExpression accessedObject
-        pure $ ExprField resolvedAccessedObject (resolveAstNode fieldName)
-      ExprTupleIndex tuple indexText => do
-        resolvedTuple <- resolveNestedExpression tuple
-        pure $ ExprTupleIndex resolvedTuple indexText
-      ExprIndex indexedObject index => do
-        resolvedIndexedObject <- resolveNestedExpression indexedObject
-        resolvedIndex <- resolveNestedExpression index
-        pure $ ExprIndex resolvedIndexedObject resolvedIndex
       ExprUnary unaryOperator operand => do
         resolvedOperand <- resolveNestedExpression operand
         pure $ ExprUnary (resolveAstNode unaryOperator) resolvedOperand
@@ -466,7 +451,7 @@ mutual
       resolveIfNode ifNode@(MkClassicalIfNode ifCondition ifThenBlock ifElseBranch) = do
         resolvedCondition <- resolveNestedExpression ifCondition
         resolvedThenBlock <- resolveBlockExpression ifThenBlock
-        resolvedElseBranch <- traverse resolveElseNode ifElseBranch
+        resolvedElseBranch <- resolveElseNode ifElseBranch
         pure $ MkClassicalIfNode resolvedCondition resolvedThenBlock resolvedElseBranch
         where
           resolveElseNode : ClassicalElseNode CanonicalAstPhase -> StateT ScopeTables (Either ResolutionError) (ClassicalElseNode ResolvedAstPhase)
@@ -520,8 +505,6 @@ mutual
           pure $ TyPath resolvedPath
         TyUnit => do
           pure TyUnit
-        TyParenthesized _ => do
-          unreachable __FILE__ {function = "resolveType"} {reason = "parenthesized types should have been removed during desugaring"}
         TyTuple elementTypes => do
           resolvedElementTypes <- traverse resolveNestedType elementTypes
           pure $ TyTuple resolvedElementTypes
@@ -582,35 +565,29 @@ mutual
     resolvedInitializerValue <- resolveExpression initializerValue
     pure $ MkLetInitializerNode (resolveAstNode initializerMarker) resolvedInitializerValue
 
-  resolveAssignmentTarget : CanonicalAstNode (AssignmentTargetNode CanonicalAstPhase) -> StateT ScopeTables (Either ResolutionError) (ResolvedAstNode (AssignmentTargetNode ResolvedAstPhase))
-  resolveAssignmentTarget (MkAstNode assignmentTargetAstInfo metadata assignmentTargetNode) = do
-    recordNodeScope assignmentTargetAstInfo.nodeId
-    resolvedAssignmentTarget <- case assignmentTargetNode of
-      AssignTargetName targetName => do
-        resolvedTargetName <- resolveName assignmentTargetAstInfo.nodeId AssignmentTarget targetName
-        pure $ AssignTargetName resolvedTargetName
-      AssignTargetIndex targetObject indexExpression => do
-        resolvedTargetObject <- resolveExpression targetObject
-        resolvedIndexExpression <- resolveExpression indexExpression
-        pure $ AssignTargetIndex
-          resolvedTargetObject
-          resolvedIndexExpression
-      AssignTargetField targetObject fieldName => do
-        let MkAstNode fieldInfo _ _ = fieldName
-        recordNodeScope fieldInfo.nodeId
-        resolvedTargetObject <- resolveExpression targetObject
-        pure $ AssignTargetField
-          resolvedTargetObject
-          (resolveAstNode fieldName)
-      AssignTargetTupleIndex targetObject tupleIndexRawText => do
-        resolvedTargetObject <- resolveExpression targetObject
-        pure $ AssignTargetTupleIndex
-          resolvedTargetObject
-          tupleIndexRawText
-      AssignTargetDereference targetReference => do
-        resolvedTargetReference <- resolveExpression targetReference
-        pure $ AssignTargetDereference resolvedTargetReference
-    pure (resolveNode assignmentTargetAstInfo metadata resolvedAssignmentTarget)
+  ||| Resolves a place. When it is a name, `role` says how the node `placeNodeId`, an
+  ||| expression or an assignment's target, refers to it. The names inside any other place
+  ||| are read, not written: `x[0] = 1;` refers to `x` as `x[0]` does.
+  resolvePlaceNode : (placeNodeId : NodeId) -> (role : ReferenceRole) -> PlaceNode CanonicalAstPhase -> StateT ScopeTables (Either ResolutionError) (PlaceNode ResolvedAstPhase)
+  resolvePlaceNode placeNodeId role placeNode =
+    case placeNode of
+      PlaceName name => do
+        resolvedName <- resolveName placeNodeId role name
+        pure $ PlaceName resolvedName
+      PlaceIndex indexedObject index => do
+        resolvedIndexedObject <- resolveExpression indexedObject
+        resolvedIndex <- resolveExpression index
+        pure $ PlaceIndex resolvedIndexedObject resolvedIndex
+      PlaceField fieldObject fieldName => do
+        recordNodeScope fieldName.astInfo.nodeId
+        resolvedFieldObject <- resolveExpression fieldObject
+        pure $ PlaceField resolvedFieldObject (resolveAstNode fieldName)
+      PlaceTupleIndex indexedTuple tupleIndexRawText => do
+        resolvedIndexedTuple <- resolveExpression indexedTuple
+        pure $ PlaceTupleIndex resolvedIndexedTuple tupleIndexRawText
+      PlaceDereference dereferencedReference => do
+        resolvedDereferencedReference <- resolveExpression dereferencedReference
+        pure $ PlaceDereference resolvedDereferencedReference
 
   resolveStatement : Statement CanonicalAstPhase -> StateT ScopeTables (Either ResolutionError) (Statement ResolvedAstPhase)
   resolveStatement (MkAstNode statementAstInfo metadata statementNode) = do
@@ -627,12 +604,13 @@ mutual
               resolvedPattern
               resolvedTypeAnnotation
               resolvedInitializer
-        StatementAssignment (MkAssignmentNode assignmentTarget assignmentOperator assignmentValue) => do
-          resolvedAssignmentTarget <- resolveAssignmentTarget assignmentTarget
+        StatementAssignment (MkAssignmentNode (MkAstNode targetInfo targetMetadata targetNode) assignmentOperator assignmentValue) => do
+          recordNodeScope targetInfo.nodeId
+          resolvedTargetNode <- resolvePlaceNode targetInfo.nodeId AssignmentTarget targetNode
           resolvedAssignmentValue <- resolveExpression assignmentValue
           pure $ StatementAssignment $
             MkAssignmentNode
-              resolvedAssignmentTarget
+              (resolveNode targetInfo targetMetadata resolvedTargetNode)
               (resolveAstNode assignmentOperator)
               resolvedAssignmentValue
         StatementSemiExpression statementExpression => do
@@ -839,7 +817,7 @@ resolveItem (MkAstNode itemInfo metadata itemNode) = do
           rejectDuplicateBindings resolvedParameterNames
           resolvedParameters <- traverse (\(resolvedParameterName, parameter) => resolveFunctionParameter resolvedParameterName parameter)
                                          (zip resolvedParameterNames functionParameters)
-          resolvedReturnType <- traverse resolveType returnType
+          resolvedReturnType <- resolveType returnType
           resolvedContracts <- traverse resolveContractClause contractClauses
           resolvedBody <- resolveFunctionBody functionBody
           pure (resolvedParameters, resolvedReturnType, resolvedContracts, resolvedBody)
@@ -848,7 +826,7 @@ resolveItem (MkAstNode itemInfo metadata itemNode) = do
         (map resolveAttribute functionAttributes)
         (map resolveAstNode functionVisibility)
         (map resolveAstNode functionConstness)
-        (map resolveAstNode functionEffect)
+        (resolveAstNode functionEffect)
         resolvedFunctionName
         resolvedParameters
         resolvedReturnType

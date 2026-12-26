@@ -59,7 +59,7 @@ parsePostfixExpression indexed smaller nodeId
               let expression = surfaceAstNode
                     (MkAstInfo indexNodeId
                       (mergeSpans indexed.astInfo.span (sourceSpan closeBounds)))
-                    (ExprIndex indexed index)
+                    (ExprPlace (PlaceIndex indexed index))
                in succF $
                     parsePostfixExpression expression smaller
                       afterIndexExpressionNodeId afterClose
@@ -97,7 +97,7 @@ parsePostfixExpression receiver smaller nodeId
       expression = surfaceAstNode
         (MkAstInfo fieldNodeId
           (mergeSpans receiver.astInfo.span (sourceSpan fieldBounds)))
-        (ExprField receiver fieldName)
+        (ExprPlace (PlaceField receiver fieldName))
    in succF $
         parsePostfixExpression expression smaller afterNameNodeId afterField
           (suffixWithin (uncons $ uncons Same) suffix) recur
@@ -115,7 +115,7 @@ parsePostfixExpression receiver smaller nodeId
 -- Fix (rustc's approach): add a clause for `.` followed by `TokFloatLitRaw`.
 -- Accept the raw text only when it is decimal digits, `.`, decimal digits,
 -- without an exponent, a suffix or underscores (reject `t.1e2` and
--- `t.0.1f32`). Split it at the dot into two `ExprTupleIndex` nodes, nested
+-- `t.0.1f32`). Split it at the dot into two `PlaceTupleIndex` nodes, nested
 -- left to right, each with its own part of the float token's source span.
 --
 -- The tuple-index clause below accepts any integer literal spelling, so
@@ -129,7 +129,7 @@ parsePostfixExpression receiver smaller nodeId
       expression = surfaceAstNode
         (MkAstInfo indexNodeId
           (mergeSpans receiver.astInfo.span (sourceSpan indexBounds)))
-        (ExprTupleIndex receiver indexRaw)
+        (ExprPlace (PlaceTupleIndex receiver indexRaw))
    in succF $
         parsePostfixExpression expression smaller afterIndexNodeId afterIndex
           (suffixWithin (uncons $ uncons Same) suffix) recur

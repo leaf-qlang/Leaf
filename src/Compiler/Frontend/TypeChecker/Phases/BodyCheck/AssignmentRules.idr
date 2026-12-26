@@ -13,7 +13,6 @@ import Compiler.Frontend.Source
 import Compiler.Frontend.TypeChecker.TcType
 import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.Syntax.Name
-import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Unification
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ReferenceRules
 import Compiler.Frontend.TypeChecker.TypeError
 
@@ -23,42 +22,17 @@ import Compiler.Frontend.TypeChecker.TypeError
 -- Pass B: assignment
 --------------------------------------------------------------------------------
 
-||| The reference types a write to an assignment target goes through, once the target is
-||| typed.
-export
-referenceTypesWrittenThroughToReachAssignmentTarget : AssignmentTargetNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) (List TcType)
-referenceTypesWrittenThroughToReachAssignmentTarget targetNode =
-  case targetNode of
-    AssignTargetName _ => pure []
-    AssignTargetIndex indexedObject _ => referenceTypesToReachPartOf indexedObject
-    AssignTargetTupleIndex tupleObject _ => referenceTypesToReachPartOf tupleObject
-    AssignTargetField _ _ => unreachable __FILE__ {function = "referenceTypesWrittenThroughToReachAssignmentTarget"} {reason = "typing a field target never succeeds"}
-    AssignTargetDereference dereferencedReference => do
-      referenceType <- recordedResolvedExpressionType dereferencedReference
-      referenceTypesToReachReference <- referenceTypesToReachPlace dereferencedReference
-      pure (referenceType :: referenceTypesToReachReference)
-
-||| The symbol whose own value holds the place an expression names: a name, or an index
-||| or a tuple index of such a place. A dereference, or any other expression, holds no
-||| place of a symbol's own value.
-rootSymbolOfPlace : (placeExpression : ResolvedExpr) -> Maybe SymbolId
-rootSymbolOfPlace (MkAstNode _ _ placeNode) =
+||| The symbol whose own value holds a place: a name, or an index or a tuple index of such a
+||| place, so `x` for `x`, `x[i].0` and `x.0`. A dereference, and a part of any other
+||| expression's value, holds no place of a symbol's own value.
+rootSymbolOfPlace : PlaceNode ResolvedAstPhase -> Maybe SymbolId
+rootSymbolOfPlace placeNode =
   case placeNode of
-    ExprName (MkAstNode _ _ resolvedName) => Just resolvedName.nameNodeSymbolId
-    ExprIndex indexedObject _ => rootSymbolOfPlace indexedObject
-    ExprTupleIndex tupleObject _ => rootSymbolOfPlace tupleObject
+    PlaceName (MkAstNode _ _ resolvedName) => Just resolvedName.nameNodeSymbolId
+    PlaceIndex (MkAstNode _ _ (ExprPlace indexedPlace)) _ => rootSymbolOfPlace indexedPlace
+    PlaceTupleIndex (MkAstNode _ _ (ExprPlace tuplePlace)) _ => rootSymbolOfPlace tuplePlace
+    PlaceField _ _ => unreachable __FILE__ {function = "rootSymbolOfPlace"} {reason = "typing a field place never succeeds"}
     _ => Nothing
-
-||| The symbol whose own value holds the place an assignment target names, as for
-||| rootSymbolOfPlace: `x` for `x = v`, `x[i].0 = v` and `x.0 += v`, and none for `*r = v`.
-rootSymbolOfAssignmentTarget : AssignmentTargetNode ResolvedAstPhase -> Maybe SymbolId
-rootSymbolOfAssignmentTarget targetNode =
-  case targetNode of
-    AssignTargetName (MkAstNode _ _ resolvedName) => Just resolvedName.nameNodeSymbolId
-    AssignTargetIndex indexedObject _ => rootSymbolOfPlace indexedObject
-    AssignTargetTupleIndex tupleObject _ => rootSymbolOfPlace tupleObject
-    AssignTargetField _ _ => unreachable __FILE__ {function = "rootSymbolOfAssignmentTarget"} {reason = "typing a field target never succeeds"}
-    AssignTargetDereference _ => Nothing
 
 ||| Only a local variable or a parameter has a place of its own to assign. A constant's
 ||| value is copied wherever the constant is used, and a function names code, so assigning
@@ -69,10 +43,10 @@ rootSymbolOfAssignmentTarget targetNode =
 ||| reference is left to checkWriteThroughReferences: a constant holds no `&mut`, so a write
 ||| through a reference it holds is AssignmentThroughSharedReference.
 export
-checkAssignmentTargetIsPartOfLocalOrParameter : (targetSpan : SourceSpan) -> AssignmentTargetNode ResolvedAstPhase -> (referenceTypesWrittenThrough : List TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+checkAssignmentTargetIsPartOfLocalOrParameter : (targetSpan : SourceSpan) -> PlaceNode ResolvedAstPhase -> (referenceTypesWrittenThrough : List TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkAssignmentTargetIsPartOfLocalOrParameter targetSpan targetNode referenceTypesWrittenThrough =
   when (null referenceTypesWrittenThrough) $
-    case rootSymbolOfAssignmentTarget targetNode of
+    case rootSymbolOfPlace targetNode of
       Nothing => pure ()
       Just rootSymbolId => do
         checkerState <- get
@@ -95,42 +69,32 @@ checkAssignmentTargetIsPartOfLocalOrParameter targetSpan targetNode referenceTyp
               SymbolQEnum => liftTypeError (InvalidAssignmentTarget "qenum" rootSymbolInfo.declaredName targetSpan)
               SymbolQEnumVariant => liftTypeError (InvalidAssignmentTarget "qenum variant" rootSymbolInfo.declaredName targetSpan)
 
-||| Runs once the target is typed, before the assigned value is checked, and returns
-||| whether it recorded the write check for writeback. A write through a qbit reference
-||| that is already known is AssignmentThroughQbitReference at the target: the place behind
-||| a qbit reference has the type the reference gives it, without quantum usage, so
-||| checking an owned qubit against it first would report a type mismatch instead (`p.0 =
-||| q;` with `p: &(qbit, i32)`). A referent that still holds an open general variable may
-||| yet hold a qbit, so the write check is then recorded and run at writeback, once
-||| every referent is final. Recording it before the value is checked keeps the diagnostic
-||| independent of where a referent's type is fixed, the value included, and a dereference
-||| on the target's path, recorded while the target was typed, still runs first: `*r = [q;
-||| 0];` with `r: &[_; 0]` is DereferenceOfQbitReference at `*r`, as it is when the
-||| referent is known to be `[qbit; 0]`.
+||| Runs once the target is typed, before the assigned value is checked. A write through a
+||| qbit reference that is already known is AssignmentThroughQbitReference at the target: the
+||| place behind a qbit reference has the type the reference gives it, without quantum usage,
+||| so checking an owned qubit against it first would report a type mismatch instead (`p.0 =
+||| q;` with `p: &(qbit, i32)`). Any other write is recorded for checkWriteThroughReferences,
+||| which writeback runs after every type rule, that of a dereference on the target's path
+||| among them, so `*r = [q; 0];` with `r: &[_; 0]` is DereferenceOfQbitReference at `*r`, as
+||| it is when the referent is known to be `[qbit; 0]`.
 export
-checkWriteThroughReferencesBeforeValue : (targetSpan : SourceSpan) -> (referenceTypesWrittenThrough : List TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
+checkWriteThroughReferencesBeforeValue : (targetSpan : SourceSpan) -> (referenceTypesWrittenThrough : List TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkWriteThroughReferencesBeforeValue targetSpan referenceTypesWrittenThrough = do
-  resolvedReferenceTypes <- liftInferenceOperationIntoTypeChecker (traverse resolveTcTypeThroughFixedVariables referenceTypesWrittenThrough)
+  resolvedReferenceTypes <- traverse resolveTcTypeThroughFixedVariables referenceTypesWrittenThrough
   if any isQbitReference resolvedReferenceTypes
     then liftTypeError (AssignmentThroughQbitReference targetSpan)
-    else do
-      referenceTypesHoldNoOpenGeneralVariable <- traverse typeHoldsNoOpenGeneralVariable resolvedReferenceTypes
-      if all id referenceTypesHoldNoOpenGeneralVariable
-        then pure False
-        else do
-          recordDeferredTypeRuleCheck (DeferredWriteThroughReferencesCheck targetSpan referenceTypesWrittenThrough)
-          pure True
+    else recordAccessThroughReferencesCheck (WriteThroughReferencesCheck targetSpan referenceTypesWrittenThrough)
 
-||| The write check for referents whose types are known: a write through a qbit reference
-||| is AssignmentThroughQbitReference at the target, and a write through any other shared
-||| reference is AssignmentThroughSharedReference. A write that goes through both kinds is
-||| AssignmentThroughQbitReference. It runs after the assigned value is checked, as rustc
-||| reports a type error before a write through a shared reference, or at writeback for a
-||| check that checkWriteThroughReferencesBeforeValue recorded.
+||| A write through a qbit reference is AssignmentThroughQbitReference at the target, and a
+||| write through any other shared reference is AssignmentThroughSharedReference. A write
+||| that goes through both kinds is AssignmentThroughQbitReference. It is checked at
+||| writeback, once every referent is final: one whose type was open at the write may have
+||| become a qbit reference, and rustc too reports a type error anywhere in the body before a
+||| write through a shared reference.
 export
 checkWriteThroughReferences : (targetSpan : SourceSpan) -> (referenceTypesWrittenThrough : List TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkWriteThroughReferences targetSpan referenceTypesWrittenThrough = do
-  resolvedReferenceTypes <- liftInferenceOperationIntoTypeChecker (traverse resolveTcTypeThroughFixedVariables referenceTypesWrittenThrough)
+  resolvedReferenceTypes <- traverse resolveTcTypeThroughFixedVariables referenceTypesWrittenThrough
   if any isQbitReference resolvedReferenceTypes
     then liftTypeError (AssignmentThroughQbitReference targetSpan)
     else when (any isSharedReference resolvedReferenceTypes) $

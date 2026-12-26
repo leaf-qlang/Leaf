@@ -588,7 +588,7 @@ preludeValueTests = Test.do
 
   -- test "a non-permuting gate does not satisfy an uncompsafe function type" $
   --   signaturesAndBodiesOutcome "fn run(g: uncompsafe fn(q: qbit) -> qbit, q: qbit) -> qbit { g(q) } fn main() -> qbit { run(H, qalloc()) }"
-  --     `shouldBe` rejectedWith (TypeMismatch (fnType EffectUncompsafe [linearQbit] linearQbit) (LeafFunctionType EffectUnitary [SupportAdjoint, SupportCtrl] [linearQbit] linearQbit) (spanAt 1 93))
+  --     `shouldBe` rejectedWith (TypeMismatch (fnType EffectUncompsafe [linearQbit] linearQbit) (fnTypeSupporting EffectUnitary [SupportAdjoint, SupportCtrl] [linearQbit] linearQbit) (spanAt 1 93))
 
   test "a rotation gate value takes an angle64 and a qubit" $
     signaturesAndBodiesOutcome "fn run(g: unitary fn(theta: angle64, q: qbit) -> qbit, q: qbit) -> qbit { g(0.5, q) } fn main() -> qbit { run(RX, qalloc()) }"

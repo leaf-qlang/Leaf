@@ -28,29 +28,25 @@ import Compiler.Frontend.TypeChecker.TypeError
 ||| or behind other references: `&mut q` with `q: qbit` or `q: &qbit`, and `&mut a` with
 ||| `a: [&qbit; 2]`. Qbit references are mutable by default, and a reference to a qbit
 ||| reference is a qbit reference, so `&q` is written instead. A type that still holds an
-||| open general variable may yet hold a qubit, so the borrow is recorded and checked at
-||| writeback, once the type is final.
-export
-checkMutablyBorrowedTypeHoldsNoQbit : (borrowSpan : SourceSpan) -> (borrowedType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
-checkMutablyBorrowedTypeHoldsNoQbit borrowSpan borrowedType = do
-  resolvedBorrowedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables borrowedType)
-  if resolvedTypeHoldsQbitEvenBehindReferences resolvedBorrowedType
-    then liftTypeError (InvalidQbitReference borrowSpan)
-    else
-      -- The conversion fails exactly when the type still holds an open general variable.
-      case resolvedTcTypeToDiagnosticLeafType resolvedBorrowedType of
-        Just _ => pure ()
-        Nothing => recordDeferredTypeRuleCheck (DeferredUnaryOperatorCheck borrowSpan (UnaryBorrow MutableBorrow) borrowedType)
-
+||| open general variable may yet hold a qubit, so such a borrow is confirmed once the type is
+||| final.
+|||
 ||| `&e` is `&T` and `&mut e` is `&mut T` for `e: T`. `e` may be an unsized place, so
 ||| `&a[1..3]` is `&[i32]`. Whether a mutably borrowed place is mutable, whether a borrow
 ||| conflicts with another one, and whether it outlives its place are pass C's checks.
 export
-typeBorrow : (borrowSpan : SourceSpan) -> BorrowKind -> (borrowedType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
+typeBorrow : (borrowSpan : SourceSpan) -> BorrowKind -> (borrowedType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TypingRuleAnswer
 typeBorrow borrowSpan borrowKind borrowedType = do
-  when (borrowKind == MutableBorrow) $ checkMutablyBorrowedTypeHoldsNoQbit borrowSpan borrowedType
-  resolvedBorrowedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables borrowedType)
-  pure (TcReferenceType borrowKind (removeQuantumUsageFromResolvedType resolvedBorrowedType))
+  resolvedBorrowedType <- resolveTcTypeThroughFixedVariables borrowedType
+  let referenceType = TcReferenceType borrowKind (removeQuantumUsageFromResolvedType resolvedBorrowedType)
+  case borrowKind of
+    SharedBorrow => pure (GivesType referenceType)
+    MutableBorrow =>
+      if resolvedTypeHoldsQbitEvenBehindReferences resolvedBorrowedType
+        then liftTypeError (InvalidQbitReference borrowSpan)
+        else do
+          borrowedTypeIsKnown <- typeHoldsNoOpenGeneralVariable resolvedBorrowedType
+          pure (if borrowedTypeIsKnown then GivesType referenceType else GivesTypeToConfirm referenceType)
 
 -- What expectedTypeOfBorrowedOperand returns once it knows the expected referenced type.
 operandTypeFromExpectedReferencedType : (resolvedReferencedType : TcType) -> (operand : ResolvedExpr) -> Maybe TcType
@@ -89,7 +85,7 @@ operandTypeFromExpectedReferencedType resolvedReferencedType operand@(MkAstNode 
 export
 expectedTypeOfBorrowedOperand : (expectedType : TcType) -> (operand : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) (Maybe TcType)
 expectedTypeOfBorrowedOperand expectedType operand = do
-  resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables expectedType)
+  resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
   expectedTypeIsKnown <- typeHoldsNoOpenGeneralVariable resolvedExpectedType
   case resolvedExpectedType of
     TcReferenceType _ resolvedReferencedType =>
@@ -102,15 +98,6 @@ expectedTypeOfBorrowedOperand expectedType operand = do
 -- Pass B: places reached through references
 --------------------------------------------------------------------------------
 
-||| The type pass B recorded for an expression it has already typed, resolved.
-export
-recordedResolvedExpressionType : (typedExpression : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
-recordedResolvedExpressionType typedExpression = do
-  checkerState <- get
-  case lookup typedExpression.astInfo.nodeId checkerState.inferenceState.expressionTypes of
-    Just expressionType => liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables expressionType)
-    Nothing => unreachable __FILE__ {function = "recordedResolvedExpressionType"} {reason = "an expression's type was asked for before the expression was typed"}
-
 mutual
   ||| The reference types an element or a component of `placeObject` is reached through:
   ||| every reference around the object, which indexing and tuple indexing read through, then
@@ -122,22 +109,31 @@ mutual
     referenceTypesToReachObject <- referenceTypesToReachPlace placeObject
     pure (referenceTypesAround objectType ++ referenceTypesToReachObject)
 
-  ||| The reference types the place an expression names is reached through, which a write to
-  ||| the place or a mutable borrow of it goes through, as in Rust's place expressions: an
-  ||| index or a tuple index reaches its place through its object, and a dereference through
-  ||| the one reference it dereferences. Any other expression, such as a local's name or a
-  ||| call, starts the path, so the references in its own type are not among them: `r = s;`
-  ||| writes `r` itself.
+  ||| The reference types a typed place is reached through, which a write to the place or a
+  ||| mutable borrow of it goes through, as in Rust's place expressions: an index or a tuple
+  ||| index reaches its place through its object, and a dereference through the one reference
+  ||| it dereferences. A name starts the path, so the references in its own type are not
+  ||| among them: `r = s;` writes `r` itself.
   export
-  referenceTypesToReachPlace : (placeExpression : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) (List TcType)
-  referenceTypesToReachPlace (MkAstNode _ _ placeNode) =
+  referenceTypesToReachPlaceNode : PlaceNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) (List TcType)
+  referenceTypesToReachPlaceNode placeNode =
     case placeNode of
-      ExprIndex indexedObject _ => referenceTypesToReachPartOf indexedObject
-      ExprTupleIndex tupleObject _ => referenceTypesToReachPartOf tupleObject
-      ExprUnary (MkAstNode _ _ UnaryDereference) dereferencedReference => do
+      PlaceName _ => pure []
+      PlaceIndex indexedObject _ => referenceTypesToReachPartOf indexedObject
+      PlaceTupleIndex indexedTuple _ => referenceTypesToReachPartOf indexedTuple
+      PlaceField _ _ => unreachable __FILE__ {function = "referenceTypesToReachPlaceNode"} {reason = "typing a field place never succeeds"}
+      PlaceDereference dereferencedReference => do
         referenceType <- recordedResolvedExpressionType dereferencedReference
         referenceTypesToReachReference <- referenceTypesToReachPlace dereferencedReference
         pure (referenceType :: referenceTypesToReachReference)
+
+  ||| referenceTypesToReachPlaceNode for the place a typed expression names. An expression
+  ||| that names no place, such as a call, is reached through no reference, as a name is.
+  export
+  referenceTypesToReachPlace : (placeExpression : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) (List TcType)
+  referenceTypesToReachPlace (MkAstNode _ _ expressionNode) =
+    case expressionNode of
+      ExprPlace placeNode => referenceTypesToReachPlaceNode placeNode
       _ => pure []
 
 ||| A qbit reference is a reference whose referent holds a qbit, directly or behind other
@@ -163,21 +159,17 @@ isQbitReference resolvedReferenceType =
 ||| `&mut` to a part of the value it matches (see recordLetPatternType). A borrow that goes
 ||| through both kinds is AssignmentThroughQbitReference. Whether a place reached only
 ||| through mutable references, or through none, may be borrowed mutably is pass C's check.
-||| A referent that still holds an open general variable may yet hold a qbit, directly or
-||| behind other references, so while no qbit reference is known, the check is recorded and
-||| repeated at writeback, once every referent is final.
+||| Each of these borrows is recorded where it is typed and checked at writeback, once every
+||| referent is final: one whose type was open at the borrow may have become a qbit reference,
+||| and rustc too reports a type error anywhere in the body before such a borrow.
 export
 checkMutableBorrowThroughReferences : (borrowSpan : SourceSpan) -> (referenceTypesBorrowedThrough : List TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkMutableBorrowThroughReferences borrowSpan referenceTypesBorrowedThrough = do
-  resolvedReferenceTypes <- liftInferenceOperationIntoTypeChecker (traverse resolveTcTypeThroughFixedVariables referenceTypesBorrowedThrough)
+  resolvedReferenceTypes <- traverse resolveTcTypeThroughFixedVariables referenceTypesBorrowedThrough
   if any isQbitReference resolvedReferenceTypes
     then liftTypeError (AssignmentThroughQbitReference borrowSpan)
-    else do
-      referenceTypesHoldNoOpenGeneralVariable <- traverse typeHoldsNoOpenGeneralVariable resolvedReferenceTypes
-      if all id referenceTypesHoldNoOpenGeneralVariable
-        then when (any isSharedReference resolvedReferenceTypes) $
-          liftTypeError (MutableBorrowThroughSharedReference borrowSpan)
-        else recordDeferredTypeRuleCheck (DeferredMutableBorrowThroughReferencesCheck borrowSpan referenceTypesBorrowedThrough)
+    else when (any isSharedReference resolvedReferenceTypes) $
+      liftTypeError (MutableBorrowThroughSharedReference borrowSpan)
 
 ||| Records that a value which is a reference is reborrowed, not moved, once it is typed.
 ||| The caller decides that, since the final types cannot show it: with `m: &mut i32` and
@@ -193,7 +185,7 @@ recordReborrowOfExclusiveReference referenceNodeId = do
   case lookup referenceNodeId checkerState.inferenceState.expressionTypes of
     Nothing => unreachable __FILE__ {function = "recordReborrowOfExclusiveReference"} {reason = "a reborrow was recorded before the reference was typed"}
     Just referenceType => do
-      resolvedReferenceType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables referenceType)
+      resolvedReferenceType <- resolveTcTypeThroughFixedVariables referenceType
       referenceTypeIsKnown <- typeHoldsNoOpenGeneralVariable resolvedReferenceType
       when (resolvedTypeHoldsExclusiveReference resolvedReferenceType || not referenceTypeIsKnown) $
         recordReborrow referenceNodeId
@@ -209,82 +201,17 @@ recordReborrowOfExclusiveReference referenceNodeId = do
 ||| DereferenceOfQbitReference at the dereference. Any other operand type is
 ||| InvalidUnaryOperand, and an operand typed by an open general variable is CannotInferType
 ||| at that variable's report span. A referent that still holds an open general variable
-||| may yet hold a qubit, so the dereference is recorded and checked at writeback, once
-||| the referent is final.
+||| may yet hold a qubit, so the dereference is confirmed once the referent is final.
 export
-typeDereference : (dereferenceSpan : SourceSpan) -> (operandType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
+typeDereference : (dereferenceSpan : SourceSpan) -> (operandType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TypingRuleAnswer
 typeDereference dereferenceSpan operandType = do
-  resolvedOperandType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables operandType)
+  resolvedOperandType <- resolveTcTypeThroughFixedVariables operandType
   case resolvedOperandType of
     TcReferenceType _ referencedType =>
       if resolvedTypeHoldsQbitEvenBehindReferences referencedType
         then liftTypeError (DereferenceOfQbitReference dereferenceSpan)
         else do
-          -- The conversion fails exactly when the type still holds an open general variable.
-          case resolvedTcTypeToDiagnosticLeafType referencedType of
-            Just _ => pure ()
-            Nothing => recordDeferredTypeRuleCheck (DeferredUnaryOperatorCheck dereferenceSpan UnaryDereference operandType)
-          pure referencedType
+          referencedTypeIsKnown <- typeHoldsNoOpenGeneralVariable referencedType
+          pure (if referencedTypeIsKnown then GivesType referencedType else GivesTypeToConfirm referencedType)
     TcVariable AnyTypeDomain variableId => reportCouldNotInferOperandType variableId
-    _ => reportInvalidUnaryOperand UnaryDereference dereferenceSpan resolvedOperandType
-
---------------------------------------------------------------------------------
--- Pass B: unary operators where a type is expected
---------------------------------------------------------------------------------
-
-||| Whether the type that is expected of `-e` or `!e` is also expected of `e`: as in Rust, it
-||| is when `e` is a block, a `loop` or another `-` or `!`, and when it is an `if`, provided
-||| that the expected type is known.
-export
-typeExpectedOfUnaryOperationReachesOperand : (expectedTypeIsKnown : Bool) -> (operand : ResolvedExpr) -> Bool
-typeExpectedOfUnaryOperationReachesOperand expectedTypeIsKnown (MkAstNode _ _ operandNode) =
-  case operandNode of
-    ExprBlock _ => True
-    ExprIf _ => expectedTypeIsKnown
-    ExprLoop _ => True
-    ExprUnary (MkAstNode _ _ UnaryNegate) _ => True
-    ExprUnary (MkAstNode _ _ UnaryLogicalNot) _ => True
-    _ => False
-
-mutual
-  ||| Checks the `-` and `!` operations that produce the value of an expression standing where
-  ||| a type is expected, known or not yet. The expression has been inferred. As in Rust, an
-  ||| operand that the expected type reaches must have the type of the operation, so the
-  ||| operator may not read through a reference there: with `r: &i32`, `let a = -{ r };` is a
-  ||| TypeMismatch at the block, while `-r` and `-{ *r }` are accepted. What is expected of a
-  ||| block is expected of its tail, and a known type is expected of each branch of an `if`. A
-  ||| `break` in a `loop` has its own value checked.
-  export
-  checkUnaryOperationsWhereTypeIsExpected : (expectedTypeIsKnown : Bool) -> (inferredExpression : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) ()
-  checkUnaryOperationsWhereTypeIsExpected expectedTypeIsKnown inferredExpression@(MkAstNode _ _ expressionNode) =
-    case expressionNode of
-      ExprUnary (MkAstNode _ _ UnaryNegate) operand => checkOperandHasTypeOfOperation expectedTypeIsKnown inferredExpression (assert_smaller inferredExpression operand)
-      ExprUnary (MkAstNode _ _ UnaryLogicalNot) operand => checkOperandHasTypeOfOperation expectedTypeIsKnown inferredExpression (assert_smaller inferredExpression operand)
-      ExprBlock block => checkUnaryOperationsInBlockTail expectedTypeIsKnown (assert_smaller inferredExpression block)
-      ExprIf ifNode => when expectedTypeIsKnown $ checkUnaryOperationsInBranches (assert_smaller inferredExpression ifNode)
-      _ => pure ()
-
-  checkOperandHasTypeOfOperation : (expectedTypeIsKnown : Bool) -> (operation : ResolvedExpr) -> (operand : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) ()
-  checkOperandHasTypeOfOperation expectedTypeIsKnown operation operand =
-    when (typeExpectedOfUnaryOperationReachesOperand expectedTypeIsKnown operand) $ do
-      operandType <- recordedResolvedExpressionType operand
-      case operandType of
-        TcReferenceType _ _ => do
-          operationType <- recordedResolvedExpressionType operation
-          reportTypeMismatch operand.astInfo.span operationType operandType
-        _ => checkUnaryOperationsWhereTypeIsExpected expectedTypeIsKnown operand
-
-  checkUnaryOperationsInBlockTail : (expectedTypeIsKnown : Bool) -> Block ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) ()
-  checkUnaryOperationsInBlockTail expectedTypeIsKnown block@(MkAstNode _ _ (MkBlockNode _ _ finalExpression)) =
-    case finalExpression of
-      Just tailExpression => checkUnaryOperationsWhereTypeIsExpected expectedTypeIsKnown (assert_smaller block tailExpression)
-      Nothing => pure ()
-
-  -- Only a known expected type reaches the branches of an `if`.
-  checkUnaryOperationsInBranches : ClassicalIfNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) ()
-  checkUnaryOperationsInBranches (MkClassicalIfNode _ thenBlock elseBranch) = do
-    checkUnaryOperationsInBlockTail True thenBlock
-    case elseBranch of
-      Nothing => pure ()
-      Just (ElseBlock elseBlock) => checkUnaryOperationsInBlockTail True elseBlock
-      Just (ElseChainedIf (MkAstNode _ _ chainedIfNode)) => checkUnaryOperationsInBranches chainedIfNode
+    _ => reportInvalidUnaryOperand "*" dereferenceSpan resolvedOperandType

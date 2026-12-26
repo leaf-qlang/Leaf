@@ -27,33 +27,29 @@ import Compiler.Frontend.TypeChecker.TypeError
 
 reportInvalidConditionType : (constructName : String) -> (conditionSpan : SourceSpan) -> (conditionType : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
 reportInvalidConditionType constructName conditionSpan conditionType = do
-  shownConditionType <- liftInferenceOperationIntoTypeChecker (leafTypeToShowInError conditionType)
-  case shownConditionType of
-    Just conditionLeafType => liftTypeError (InvalidConditionType constructName conditionLeafType conditionSpan)
-    Nothing => liftTypeError (CannotInferType conditionSpan)
+  shownConditionType <- typeToShowInError conditionType
+  liftTypeError (InvalidConditionType constructName shownConditionType conditionSpan)
 
 ||| The condition of an `if` or a `while` is a `bool`, or a `bit`, which is coerced to one. As
 ||| in Rust, a condition of type `!` never finishes, so it fits, and an open type becomes
-||| `bool`. An {integer} variable may still become `bit`, so it is checked at writeback, once
-||| its type is final. So is a reference to a value of open type: no reference is a condition,
-||| but by then the diagnostic can show the type that this one refers to.
+||| `bool`. An {integer} variable may still become `bit`, so it is confirmed once its type is
+||| final. No reference is a condition, whatever it refers to.
 export
-checkConditionType : (constructName : String) ->
-                     (conditionSpan : SourceSpan) ->
-                     (conditionNodeId : NodeId) ->
-                     (conditionType : TcType) ->
-                     StateT TypeCheckerState (Either CheckFailure) ()
-checkConditionType constructName conditionSpan conditionNodeId conditionType = do
+typeCondition : (constructName : String) ->
+                (conditionSpan : SourceSpan) ->
+                (conditionNodeId : NodeId) ->
+                (conditionType : TcType) ->
+                StateT TypeCheckerState (Either CheckFailure) TypingRuleAnswer
+typeCondition constructName conditionSpan conditionNodeId conditionType = do
   giveExpectedTypeToOpenType conditionSpan (TcPrimitiveType TypPrimBool) conditionType
-  resolvedConditionType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables conditionType)
+  resolvedConditionType <- resolveTcTypeThroughFixedVariables conditionType
   case resolvedConditionType of
-    TcPrimitiveType TypPrimBool => pure ()
-    TcPrimitiveType TypPrimBit => recordCoercion conditionNodeId BitToBool
-    TcNeverType => pure ()
-    TcVariable IntegerLiteralDomain _ =>
-      recordDeferredTypeRuleCheck (DeferredConditionCheck constructName conditionSpan conditionNodeId resolvedConditionType)
-    TcReferenceType _ (TcVariable AnyTypeDomain _) =>
-      recordDeferredTypeRuleCheck (DeferredConditionCheck constructName conditionSpan conditionNodeId resolvedConditionType)
+    TcPrimitiveType TypPrimBool => pure (GivesType (TcPrimitiveType TypPrimBool))
+    TcPrimitiveType TypPrimBit => do
+      recordCoercion conditionNodeId BitToBool
+      pure (GivesType (TcPrimitiveType TypPrimBool))
+    TcNeverType => pure (GivesType (TcPrimitiveType TypPrimBool))
+    TcVariable IntegerLiteralDomain _ => pure (GivesTypeToConfirm (TcPrimitiveType TypPrimBool))
     TcVariable FloatLiteralDomain _ => reportInvalidConditionType constructName conditionSpan conditionType
     _ => reportInvalidConditionType constructName conditionSpan conditionType
 
@@ -87,26 +83,23 @@ elseBranchValueSpan elseBranch =
 
 reportNotIterable : (iterableSpan : SourceSpan) -> (iterableType : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
 reportNotIterable iterableSpan iterableType = do
-  shownIterableType <- liftInferenceOperationIntoTypeChecker (leafTypeToShowInError iterableType)
-  case shownIterableType of
-    Just iterableLeafType => liftTypeError (NotIterable iterableLeafType iterableSpan)
-    Nothing => liftTypeError (CannotInferType iterableSpan)
+  shownIterableType <- typeToShowInError iterableType
+  liftTypeError (NotIterable shownIterableType iterableSpan)
 
 ||| As in Rust, only a range of integers can be iterated: a range of floats, angles, `bool`
 ||| or `bit` is NotIterable, and so is one whose endpoints all have type `!`. An {integer}
 ||| element may still become `bit`, and code after the start of the loop may still decide an
-||| element's open type, so both are recorded and checked at writeback, once the type is final.
-export
-checkForRangeElementType : (iterableSpan : SourceSpan) -> (rangeType : TcType) -> (elementType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
-checkForRangeElementType iterableSpan rangeType elementType = do
-  resolvedElementType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables elementType)
+||| element's open type, so both are confirmed once the type is final.
+typeForIterationOverRange : (iterableSpan : SourceSpan) -> (rangeType : TcType) -> (elementType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TypingRuleAnswer
+typeForIterationOverRange iterableSpan rangeType elementType = do
+  resolvedElementType <- resolveTcTypeThroughFixedVariables elementType
   case resolvedElementType of
     TcPrimitiveType elementPrimitive =>
-      unless (isJust (integerBitWidth elementPrimitive)) $ reportNotIterable iterableSpan rangeType
-    TcVariable AnyTypeDomain _ =>
-      recordDeferredTypeRuleCheck (DeferredForRangeCheck iterableSpan rangeType elementType)
-    TcVariable IntegerLiteralDomain _ =>
-      recordDeferredTypeRuleCheck (DeferredForRangeCheck iterableSpan rangeType elementType)
+      if isJust (integerBitWidth elementPrimitive)
+        then pure (GivesType elementType)
+        else reportNotIterable iterableSpan rangeType
+    TcVariable AnyTypeDomain _ => pure (GivesTypeToConfirm elementType)
+    TcVariable IntegerLiteralDomain _ => pure (GivesTypeToConfirm elementType)
     TcVariable FloatLiteralDomain _ => reportNotIterable iterableSpan rangeType
     _ => reportNotIterable iterableSpan rangeType
 
@@ -117,38 +110,27 @@ checkForRangeElementType iterableSpan rangeType elementType = do
 ||| always classical; qbit elements give Leaf's exclusive `&qbit`. A range without a start is
 ||| MissingRangeEndpoint "for", and any other type is NotIterable at the iterable expression.
 ||| As in Rust, `!` is one of those: `for i in return 1 { }` is rejected and
-||| `for i in { return 1; 0..3 } { }` is not. While the iterated type, or the type that a
-||| reference refers to, is open, the elements have an open type and the loop is recorded as a
-||| pending operation: after `let v = [];`, `for j in v[i] { }` waits for the type of `v`.
+||| `for i in { return 1; 0..3 } { }` is not. The loop waits while the iterated type, or the
+||| type that a reference refers to, is open: after `let v = [];`, `for j in v[i] { }` waits
+||| for the type of `v`.
 export
-forLoopElementType : (iterableSpan : SourceSpan) -> (iterableType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
-forLoopElementType iterableSpan iterableType = do
-  resolvedIterableType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables iterableType)
-  let waitForIteratedType : StateT TypeCheckerState (Either CheckFailure) TcType
-      waitForIteratedType = do
-        openElementType <- liftInferenceOperationIntoTypeChecker (freshTypeVariable iterableSpan AnyTypeDomain)
-        recordPendingOperation (PendingForIteration iterableSpan iterableType openElementType)
-        pure openElementType
+typeForIteration : (iterableSpan : SourceSpan) -> (iterableType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TypingRuleAnswer
+typeForIteration iterableSpan iterableType = do
+  resolvedIterableType <- resolveTcTypeThroughFixedVariables iterableType
   case resolvedIterableType of
-    TcRangeType (BoundedRange _) elementType => do
-      checkForRangeElementType iterableSpan resolvedIterableType elementType
-      pure elementType
-    TcRangeType (ReversedRange _) elementType => do
-      checkForRangeElementType iterableSpan resolvedIterableType elementType
-      pure elementType
-    TcRangeType FromRange elementType => do
-      checkForRangeElementType iterableSpan resolvedIterableType elementType
-      pure elementType
+    TcRangeType (BoundedRange _) elementType => typeForIterationOverRange iterableSpan resolvedIterableType elementType
+    TcRangeType (ReversedRange _) elementType => typeForIterationOverRange iterableSpan resolvedIterableType elementType
+    TcRangeType FromRange elementType => typeForIterationOverRange iterableSpan resolvedIterableType elementType
     TcRangeType (ToRange _) _ => liftTypeError (MissingRangeEndpoint "for" iterableSpan)
     TcRangeType FullRange _ => liftTypeError (MissingRangeEndpoint "for" iterableSpan)
-    TcArrayType elementType _ => pure elementType
+    TcArrayType elementType _ => pure (GivesType elementType)
     TcReferenceType borrowKind referencedType =>
       case referencedType of
-        TcArrayType elementType _ => pure (TcReferenceType borrowKind (removeQuantumUsageFromResolvedType elementType))
-        TcSliceType elementType => pure (TcReferenceType borrowKind (removeQuantumUsageFromResolvedType elementType))
-        TcVariable AnyTypeDomain _ => waitForIteratedType
+        TcArrayType elementType _ => pure (GivesType (TcReferenceType borrowKind (removeQuantumUsageFromResolvedType elementType)))
+        TcSliceType elementType => pure (GivesType (TcReferenceType borrowKind (removeQuantumUsageFromResolvedType elementType)))
+        TcVariable AnyTypeDomain _ => pure WaitsForAType
         _ => reportNotIterable iterableSpan resolvedIterableType
-    TcVariable AnyTypeDomain _ => waitForIteratedType
+    TcVariable AnyTypeDomain _ => pure WaitsForAType
     _ => reportNotIterable iterableSpan resolvedIterableType
 
 --------------------------------------------------------------------------------

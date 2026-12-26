@@ -10,7 +10,6 @@ import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.TypeChecker.TypeError
 import Compiler.Frontend.Syntax.Common
 import Compiler.Frontend.Syntax.Operator
-import Compiler.Frontend.Token
 import TypeChecker.Helper
 
 %default total
@@ -44,6 +43,19 @@ literalTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let x: i32 = 5u8; }"
       `shouldBe` rejectedWith (TypeMismatch i32 u8 (spanAt 1 23))
 
+  test "a u64 literal is not converted to the usize expected of it" $
+    signaturesAndBodiesOutcome "fn f() { let x: usize = 3u64; }"
+      `shouldBe` rejectedWith (TypeMismatch usize u64 (spanAt 1 25))
+
+  test "an integer literal is not a bool" $
+    signaturesAndBodiesOutcome "fn f() { let x: bool = 1; }"
+      `shouldBe` rejectedWith (TypeMismatch bool i32 (spanAt 1 24))
+
+  test "an integer literal binding is recorded with its suffix type, or as i32 without one" $
+    bimap show (\typeTables => map (\bindingName => localBindingTypes bindingName typeTables) ["w", "x", "y", "z"])
+      (signaturesAndBodiesTables "fn f() { let w = 42; let x = 7u8; let y = 18446744073709551615usize; let z = -128i8; }")
+      `shouldBe` Right [[i32], [u8], [usize], [i8]]
+
   test "an integer literal must fit its type" $
     signaturesAndBodiesOutcome "fn f() { let x: u8 = 256; }"
       `shouldBe` rejectedWith (IntegerLiteralOutOfRange 256 u8 (spanAt 1 22))
@@ -59,12 +71,24 @@ literalTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let x = 3000000000; }"
       `shouldBe` rejectedWith (IntegerLiteralOutOfRange 3000000000 i32 (spanAt 1 18))
 
+  test "an integer literal beyond the i32 and u32 ranges fits an expected usize, but not the default i32" $
+    (signaturesAndBodiesOutcome "fn f() { let x: usize = 4294967296; }", signaturesAndBodiesOutcome "fn f() { let x = 4294967296; }")
+      `shouldBe` (accepted, rejectedWith (IntegerLiteralOutOfRange 4294967296 i32 (spanAt 1 18)))
+
+  test "a usize literal fits up to the largest usize" $
+    (signaturesAndBodiesOutcome "fn f() { let x: usize = 18446744073709551615; }", signaturesAndBodiesOutcome "fn f() { let x = 18446744073709551616usize; }")
+      `shouldBe` (accepted, rejectedWith (IntegerLiteralOutOfRange 18446744073709551616 usize (spanAt 1 18)))
+
   test "a bit literal is 0 or 1" $
     signaturesAndBodiesOutcome "fn f() { let b: bit = 1; let c: bit = 0; }" `shouldBe` accepted
 
   test "a bit literal other than 0 or 1 is rejected" $
     signaturesAndBodiesOutcome "fn f() { let b: bit = 2; }"
       `shouldBe` rejectedWith (IntegerLiteralOutOfRange 2 bit (spanAt 1 23))
+
+  test "a u8 literal is not converted to the bit expected of it" $
+    signaturesAndBodiesOutcome "fn f() { let b: bit = 1u8; }"
+      `shouldBe` rejectedWith (TypeMismatch bit u8 (spanAt 1 23))
 
   test "hexadecimal, octal and binary literals take their suffix types" $
     signaturesAndBodiesOutcome "fn f() { let h: u8 = 0xff_u8; let o: i16 = 0o70_i16; let b: i64 = 0b1111_1111_1001_0000i64; }"
@@ -127,6 +151,47 @@ literalTests = Test.do
     (signaturesAndBodiesOutcome "fn f() { let x = 1e39; let y: f32 = x; }", signaturesAndBodiesOutcome "fn f() { let x = 1e39; let y: f64 = x; }")
       `shouldBe` (rejectedWith (FloatLiteralOutOfRange "1e39" f32 (spanAt 1 18)), accepted)
 
+  test "literals out of range are reported in the order they are written" $
+    (signaturesAndBodiesOutcome "fn f() { let a = 3000000000; let b = 1e999; }", signaturesAndBodiesOutcome "fn f() { let a = 1e999; let b = 3000000000; }")
+      `shouldBe` (rejectedWith (IntegerLiteralOutOfRange 3000000000 i32 (spanAt 1 18)), rejectedWith (FloatLiteralOutOfRange "1e999" f64 (spanAt 1 18)))
+
+  test "an operator's deferred type rule is reported before the range of an earlier float literal" $
+    signaturesAndBodiesOutcome "fn f() { let a = 1e999; let b = 1; let c = b + b; let d: bit = c; }"
+      `shouldBe` rejectedWith (InvalidBinaryOperands "+" bit bit (spanAt 1 44))
+
+  test "integer literals out of range are reported in the order they are written, whether or not their types are written" $
+    (signaturesAndBodiesOutcome "fn f() { let a = 300u8; let b = 3000000000; }", signaturesAndBodiesOutcome "fn f() { let a = 3000000000; let b = 300u8; }")
+      `shouldBe` (rejectedWith (IntegerLiteralOutOfRange 300 u8 (spanAt 1 18)), rejectedWith (IntegerLiteralOutOfRange 3000000000 i32 (spanAt 1 18)))
+
+  test "an integer literal's type mismatch is reported before its range" $
+    signaturesAndBodiesOutcome "fn f() { let x: bool = 300u8; }"
+      `shouldBe` rejectedWith (TypeMismatch bool u8 (spanAt 1 24))
+
+  test "a type mismatch is reported before the range of an earlier integer literal of a known type" $
+    [ signaturesAndBodiesOutcome "fn f() { let a = 300u8; let b: bool = 1.5; }"
+    , signaturesAndBodiesOutcome "fn f() { let a: u8 = 300; let b: bool = 1.5; }"
+    , signaturesAndBodiesOutcome "fn f() { let a: i8 = -129; let b: bool = 1.5; }"
+    , signaturesAndBodiesOutcome "fn g(x: u8) {} fn f() { g(300); let b: bool = 1.5; }"
+    , signaturesAndBodiesOutcome "fn f() { let a: (u8, bool) = (300, 1.5); }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch bool f64 (spanAt 1 39))
+      , rejectedWith (TypeMismatch bool f64 (spanAt 1 41))
+      , rejectedWith (TypeMismatch bool f64 (spanAt 1 42))
+      , rejectedWith (TypeMismatch bool f64 (spanAt 1 47))
+      , rejectedWith (TypeMismatch bool f64 (spanAt 1 36)) ]
+
+  test "an operator's deferred type rule is reported before the range of an earlier integer literal of a known type" $
+    signaturesAndBodiesOutcome "fn f() { let a: u8 = 300; let b = 1; let c = b + b; let d: bit = c; }"
+      `shouldBe` rejectedWith (InvalidBinaryOperands "+" bit bit (spanAt 1 46))
+
+  test "a type that nothing decides is reported before the range of an earlier integer literal of a known type" $
+    signaturesAndBodiesOutcome "fn f() { let a: u8 = 300; let b = []; }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 31))
+
+  test "a write through a shared reference is reported before the range of the literal written" $
+    signaturesAndBodiesOutcome "fn f(r: &u8) { *r = 300; }"
+      `shouldBe` rejectedWith (AssignmentThroughSharedReference (spanAt 1 16))
+
   test "a float literal's type mismatch is reported before its range" $
     signaturesAndBodiesOutcome "fn f() { let x: f64 = 1e39f32; }"
       `shouldBe` rejectedWith (TypeMismatch f64 f32 (spanAt 1 23))
@@ -158,6 +223,10 @@ literalTests = Test.do
   test "a suffixed negated literal is checked as one signed number" $
     signaturesAndBodiesOutcome "fn f() { let x = -128i8; }" `shouldBe` accepted
 
+  test "128i8 without a minus is out of range" $
+    signaturesAndBodiesOutcome "fn f() { let x = 128i8; }"
+      `shouldBe` rejectedWith (IntegerLiteralOutOfRange 128 i8 (spanAt 1 18))
+
   test "a suffixed negated literal below the signed minimum is rejected" $
     signaturesAndBodiesOutcome "fn f() { let x = -129i8; }"
       `shouldBe` rejectedWith (IntegerLiteralOutOfRange (-129) i8 (spanAt 1 18))
@@ -172,6 +241,22 @@ literalTests = Test.do
   test "a negated literal cannot take an unsigned annotated type" $
     signaturesAndBodiesOutcome "fn f() { let x: u8 = -1; }"
       `shouldBe` rejectedWith (InvalidUnaryOperand "-" u8 (spanAt 1 22))
+
+  test "a negated usize or bit literal is rejected, even for zero" $
+    (signaturesAndBodiesOutcome "fn f() { let x: usize = -0; }", signaturesAndBodiesOutcome "fn f() { let b: bit = -1; }")
+      `shouldBe` (rejectedWith (InvalidUnaryOperand "-" usize (spanAt 1 25)), rejectedWith (InvalidUnaryOperand "-" bit (spanAt 1 23)))
+
+  test "a negated unsigned suffixed literal is rejected before its type is compared with the expected one" $
+    signaturesAndBodiesOutcome "fn f() { let a: bool = -1u8; }"
+      `shouldBe` rejectedWith (InvalidUnaryOperand "-" u8 (spanAt 1 24))
+
+  -- Each minus and its literal are one expression each.
+  test "a negated literal and its minus are recorded with one type" $
+    ( bimap show (\typeTables => length (filter (== i8) (values typeTables.expressionTypes)))
+        (signaturesAndBodiesTables "fn f() { let x = -5i8; let y: i8 = -6; }")
+    , bimap show (\typeTables => length (filter (== i32) (values typeTables.expressionTypes)))
+        (signaturesAndBodiesTables "fn f() { let x = -7; }") )
+      `shouldBe` (Right 4, Right 2)
 
   test "a negated unsigned suffixed literal is rejected" $
     signaturesAndBodiesOutcome "fn f() { let x = -1u8; }"
@@ -222,7 +307,7 @@ paramAndStringTests = Test.do
     bimap show (\typeTables => (values typeTables.expressionTypes, describeCallResolutions typeTables))
       (signaturesAndBodiesTables "fn f() { let p = Param(\"theta\"); }")
       `shouldBe` Right
-        ( [LeafNeverType, unit, fnType EffectClassical [LeafStringLiteralType] param, param, LeafStringLiteralType]
+        ( [never, unit, fnType EffectClassical [LeafStringLiteralType] param, param, LeafStringLiteralType]
         , ["function Param, arguments [\"by value\"]"] )
 
   test "a string literal outside Param is unsupported" $
@@ -619,35 +704,42 @@ nameTests = Test.do
 
   test "GPHASE is a unitary gate that takes one angle and no qubit and returns unit" $
     signaturesAndBodiesOutcome "fn f() { let g: bool = GPHASE; }"
-      `shouldBe` rejectedWith (TypeMismatch bool (LeafFunctionType EffectUnitary [SupportAdjoint, SupportCtrl] [angle64] LeafUnitType) (spanAt 1 24))
+      `shouldBe` rejectedWith (TypeMismatch bool (fnTypeSupporting EffectUnitary [SupportAdjoint, SupportCtrl] [angle64] unit) (spanAt 1 24))
+
+  test "a math function is a classical function from f64 to f64" $
+    ( signaturesAndBodiesOutcome "fn f() { let g: bool = sin; }", signaturesAndBodiesOutcome "fn f() { let g: bool = max; }" )
+      `shouldBe`
+      ( rejectedWith (TypeMismatch bool (fnType EffectClassical [f64] f64) (spanAt 1 24))
+      , rejectedWith (TypeMismatch bool (fnType EffectClassical [f64, f64] f64) (spanAt 1 24))
+      )
 
   test "CU3 is a unitary gate that takes three angles and two qubits and returns both qubits" $
     signaturesAndBodiesOutcome "fn f() { let g: bool = CU3; }"
-      `shouldBe` rejectedWith (TypeMismatch bool (LeafFunctionType EffectUnitary [SupportAdjoint, SupportCtrl] [angle64, angle64, angle64, linearQbit, linearQbit] (tuple [linearQbit, linearQbit])) (spanAt 1 24))
+      `shouldBe` rejectedWith (TypeMismatch bool (fnTypeSupporting EffectUnitary [SupportAdjoint, SupportCtrl] [angle64, angle64, angle64, linearQbit, linearQbit] (tuple [linearQbit, linearQbit])) (spanAt 1 24))
 
   test "U is a unitary gate that takes three angles and one qubit and returns the qubit" $
     signaturesAndBodiesOutcome "fn f() { let g: bool = U; }"
-      `shouldBe` rejectedWith (TypeMismatch bool (LeafFunctionType EffectUnitary [SupportAdjoint, SupportCtrl] [angle64, angle64, angle64, linearQbit] linearQbit) (spanAt 1 24))
+      `shouldBe` rejectedWith (TypeMismatch bool (fnTypeSupporting EffectUnitary [SupportAdjoint, SupportCtrl] [angle64, angle64, angle64, linearQbit] linearQbit) (spanAt 1 24))
 
   test "CU is a unitary gate that takes four angles and two qubits and returns both qubits" $
     signaturesAndBodiesOutcome "fn f() { let g: bool = CU; }"
-      `shouldBe` rejectedWith (TypeMismatch bool (LeafFunctionType EffectUnitary [SupportAdjoint, SupportCtrl] [angle64, angle64, angle64, angle64, linearQbit, linearQbit] (tuple [linearQbit, linearQbit])) (spanAt 1 24))
+      `shouldBe` rejectedWith (TypeMismatch bool (fnTypeSupporting EffectUnitary [SupportAdjoint, SupportCtrl] [angle64, angle64, angle64, angle64, linearQbit, linearQbit] (tuple [linearQbit, linearQbit])) (spanAt 1 24))
 
   test "P is a unitary gate that takes one angle and one qubit and returns the qubit" $
     signaturesAndBodiesOutcome "fn f() { let g: bool = P; }"
-      `shouldBe` rejectedWith (TypeMismatch bool (LeafFunctionType EffectUnitary [SupportAdjoint, SupportCtrl] [angle64, linearQbit] linearQbit) (spanAt 1 24))
+      `shouldBe` rejectedWith (TypeMismatch bool (fnTypeSupporting EffectUnitary [SupportAdjoint, SupportCtrl] [angle64, linearQbit] linearQbit) (spanAt 1 24))
 
   test "CP is a unitary gate that takes one angle and two qubits and returns both qubits" $
     signaturesAndBodiesOutcome "fn f() { let g: bool = CP; }"
-      `shouldBe` rejectedWith (TypeMismatch bool (LeafFunctionType EffectUnitary [SupportAdjoint, SupportCtrl] [angle64, linearQbit, linearQbit] (tuple [linearQbit, linearQbit])) (spanAt 1 24))
+      `shouldBe` rejectedWith (TypeMismatch bool (fnTypeSupporting EffectUnitary [SupportAdjoint, SupportCtrl] [angle64, linearQbit, linearQbit] (tuple [linearQbit, linearQbit])) (spanAt 1 24))
 
   test "CH is a unitary gate that takes two qubits and returns both qubits" $
     signaturesAndBodiesOutcome "fn f() { let g: bool = CH; }"
-      `shouldBe` rejectedWith (TypeMismatch bool (LeafFunctionType EffectUnitary [SupportAdjoint, SupportCtrl] [linearQbit, linearQbit] (tuple [linearQbit, linearQbit])) (spanAt 1 24))
+      `shouldBe` rejectedWith (TypeMismatch bool (fnTypeSupporting EffectUnitary [SupportAdjoint, SupportCtrl] [linearQbit, linearQbit] (tuple [linearQbit, linearQbit])) (spanAt 1 24))
 
   test "RZX is a unitary gate that takes one angle and two qubits and returns both qubits" $
     signaturesAndBodiesOutcome "fn f() { let g: bool = RZX; }"
-      `shouldBe` rejectedWith (TypeMismatch bool (LeafFunctionType EffectUnitary [SupportAdjoint, SupportCtrl] [angle64, linearQbit, linearQbit] (tuple [linearQbit, linearQbit])) (spanAt 1 24))
+      `shouldBe` rejectedWith (TypeMismatch bool (fnTypeSupporting EffectUnitary [SupportAdjoint, SupportCtrl] [angle64, linearQbit, linearQbit] (tuple [linearQbit, linearQbit])) (spanAt 1 24))
 
   test "a local may shadow a prelude function" $
     signaturesAndBodiesOutcome "fn f() -> i32 { let sin = 3; sin + 1 }" `shouldBe` accepted
@@ -709,7 +801,7 @@ typeComparisonTests = Test.do
 
   test "function types inside a tuple must have the same capabilities" $
     signaturesAndBodiesOutcome "fn f() { let t = (H, 1); let u: (unitary fn(q: qbit) -> qbit, i32) = t; }"
-      `shouldBe` rejectedWith (TypeMismatch (tuple [fnType EffectUnitary [linearQbit] linearQbit, i32]) (tuple [LeafFunctionType EffectUnitary [SupportAdjoint, SupportCtrl] [linearQbit] linearQbit, i32]) (spanAt 1 70))
+      `shouldBe` rejectedWith (TypeMismatch (tuple [fnType EffectUnitary [linearQbit] linearQbit, i32]) (tuple [fnTypeSupporting EffectUnitary [SupportAdjoint, SupportCtrl] [linearQbit] linearQbit, i32]) (spanAt 1 70))
 
   test "a branch join drops a capability that one branch lacks" $
     signaturesAndBodiesOutcome "fn f(c: bool, g: unitary fn(q: qbit) -> qbit) { let h = if c { H } else { g }; let t = (h,); let u: (unitary fn(q: qbit) -> qbit,) = t; }"
@@ -717,7 +809,7 @@ typeComparisonTests = Test.do
 
   test "a branch join keeps a capability that both branches have" $
     signaturesAndBodiesOutcome "fn f(c: bool) { let h = if c { H } else { Y }; let t = (h,); let u: (unitary fn(q: qbit) -> qbit,) = t; }"
-      `shouldBe` rejectedWith (TypeMismatch (tuple [fnType EffectUnitary [linearQbit] linearQbit]) (tuple [LeafFunctionType EffectUnitary [SupportAdjoint, SupportCtrl] [linearQbit] linearQbit]) (spanAt 1 102))
+      `shouldBe` rejectedWith (TypeMismatch (tuple [fnType EffectUnitary [linearQbit] linearQbit]) (tuple [fnTypeSupporting EffectUnitary [SupportAdjoint, SupportCtrl] [linearQbit] linearQbit]) (spanAt 1 102))
 
   test "a tuple branch join joins the effects of its function components" $
     signaturesAndBodiesOutcome "classical fn inc(x: i32) -> i32 { x } fn gen(x: i32) -> i32 { x } fn f(flag: bool) { let pair = if flag { (inc, 1) } else { (gen, 2) }; let p: (fn(x: i32) -> i32, i32) = pair; }"
@@ -794,8 +886,8 @@ operatorTests = Test.do
       , accepted
       , accepted
       , accepted
-      , rejectedWith (InvalidUnaryOperand "-" LeafNeverType (spanAt 1 25))
-      , rejectedWith (InvalidUnaryOperand "!" (ref LeafNeverType) (spanAt 1 25))
+      , rejectedWith (InvalidUnaryOperand "-" never (spanAt 1 25))
+      , rejectedWith (InvalidUnaryOperand "!" (ref never) (spanAt 1 25))
       )
 
   test "! does not decide the type of a local, or of a part of one, that holds a value that never finishes" $
@@ -826,6 +918,44 @@ operatorTests = Test.do
       , accepted
       , rejectedWith (TypeMismatch i32 bool (spanAt 1 70))
       , rejectedWith (CannotInferType (spanAt 1 21))
+      )
+
+  test "the operand of a - or ! that a type expected of the outermost operator reaches must not be a reference" $
+    ( signaturesAndBodiesOutcome "fn f(r: &i32) { let x: i32 = - -{ r }; }"
+    , signaturesAndBodiesOutcome "fn f(c: bool, r: &i32) { let x: i32 = -if c { 1 } else { -{ r } }; }"
+    , signaturesAndBodiesOutcome "fn f(c: bool, r: &i32) { let x: i32 = -if c { 1 } else if c { -{ r } } else { 2 }; }"
+    , signaturesAndBodiesOutcome "fn f(r: &i32) { let x: i32 = - -r; }"
+    ) `shouldBe`
+      ( rejectedWith (TypeMismatch i32 (ref i32) (spanAt 1 33))
+      , rejectedWith (TypeMismatch i32 (ref i32) (spanAt 1 59))
+      , rejectedWith (TypeMismatch i32 (ref i32) (spanAt 1 64))
+      , accepted
+      )
+
+  test "the type expected of a borrow reaches a block under a - or ! that it borrows" $
+    ( signaturesAndBodiesOutcome "fn f(i: usize) { let v = []; let r: &bool = &!{ v[i] }; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize) { let v = []; let r: &i64 = &-{ v[i] }; let d: [i64; 0] = v; }"
+    , signaturesAndBodiesOutcome "fn f(s: &bool) { let r: &bool = &!{ s }; }"
+    , signaturesAndBodiesOutcome "fn f(s: &i32) { let r: &i32 = &-{ s }; }"
+    ) `shouldBe`
+      ( accepted
+      , accepted
+      , rejectedWith (TypeMismatch bool (ref bool) (spanAt 1 35))
+      , rejectedWith (TypeMismatch i32 (ref i32) (spanAt 1 33))
+      )
+
+  test "&& and || expect a bool of a block under a ! on either side" $
+    ( signaturesAndBodiesOutcome "fn f(i: usize) { let v = []; let b = !{ v[i] } && true; let d: [bool; 0] = v; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize) { let v = []; let b = true || !{ v[i] }; let d: [bool; 0] = v; }"
+    , signaturesAndBodiesOutcome "fn f(r: &bool) { let b = !{ r } && true; }"
+    , signaturesAndBodiesOutcome "fn f(r: &bool) { let b = true || !{ r }; }"
+    , signaturesAndBodiesOutcome "fn f(r: &bool) { let b = !r && !r; }"
+    ) `shouldBe`
+      ( accepted
+      , accepted
+      , rejectedWith (TypeMismatch bool (ref bool) (spanAt 1 27))
+      , rejectedWith (TypeMismatch bool (ref bool) (spanAt 1 35))
+      , accepted
       )
 
   -- As in Rust, the type expected of the operation is also expected of the block or the loop.
@@ -951,6 +1081,72 @@ operatorTests = Test.do
       , rejectedWith (InvalidBinaryOperands "==" (array i32 2) (ref (array i32 2)) (spanAt 1 29))
       )
 
+  test "by <, a slice on the left does not compare with an array" $
+    ( signaturesAndBodiesOutcome "fn f(a: [i32; 2], s: &[i32]) { let c = *s < a; }"
+    , signaturesAndBodiesOutcome "fn f(s: &[u8]) { let c = *s >= [1, 2]; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize, s: &[i32]) { let v = []; let c = *s < [v[i]]; }"
+    ) `shouldBe`
+      ( rejectedWith (InvalidBinaryOperands "<" (slice i32) (array i32 2) (spanAt 1 40))
+      , rejectedWith (InvalidBinaryOperands ">=" (slice u8) (array i32 2) (spanAt 1 26))
+      , rejectedWith (CannotInferType (spanAt 1 33))
+      )
+
+  test "by <, an array and a slice whose types only later code decides do not compare" $
+    ( signaturesAndBodiesOutcome "fn f(i: usize, s: &[i32]) { let v = []; let b = v[i] < *s; let d: [[i32; 2]; 0] = v; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize, s: &[i32]) { let v = []; let b = v[i] < s; let d: [[i32; 2]; 0] = v; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize, a: [i32; 2]) { let v = []; let b = v[i] < a; let d: [&[i32]; 0] = v; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize, s: &[i32]) { let v = []; let b = v[i] == s; let d: [[i32; 2]; 0] = v; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize, a: [i32; 2]) { let v = []; let b = v[i] == a; let d: [&[i32]; 0] = v; }"
+    ) `shouldBe`
+      ( rejectedWith (InvalidBinaryOperands "<" (array i32 2) (slice i32) (spanAt 1 49))
+      , rejectedWith (InvalidBinaryOperands "<" (array i32 2) (ref (slice i32)) (spanAt 1 49))
+      , rejectedWith (InvalidBinaryOperands "<" (ref (slice i32)) (array i32 2) (spanAt 1 51))
+      , accepted
+      , accepted
+      )
+
+  test "by ==, an array or a slice on the left decides the element type of an array, a slice or a slice reference on the right" $
+    ( signaturesAndBodiesOutcome "fn f(s: &[u8]) { let v = []; let b = *s == v[..]; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize, s: &[u8]) { let v = []; let b = *s == [v[i]]; }"
+    , signaturesAndBodiesOutcome "fn f(a: [u8; 1]) { let v = []; let b = a == v[..]; }"
+    , signaturesAndBodiesOutcome "fn f(a: [u8; 1]) { let v = []; let b = a == &v[..]; }"
+    , signaturesAndBodiesOutcome "fn f(s: &[u8]) { let v = []; let b = s == v; }"
+    ) `shouldBe` (accepted, accepted, accepted, accepted, accepted)
+
+  test "by ==, a slice or an array on the left leaves the type of a whole right operand, and a reference among its elements, open" $
+    ( signaturesAndBodiesOutcome "fn f(i: usize, s: &[i32]) { let v = []; let b = *s == v[i]; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize, x: i32) { let v = []; let b = [&x] == [v[i]]; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize, x: i32) { let v = []; let b = [&x] == [v[i]]; let d: [&i32; 0] = v; }"
+    ) `shouldBe`
+      ( rejectedWith (CannotInferType (spanAt 1 33))
+      , rejectedWith (CannotInferType (spanAt 1 30))
+      , accepted
+      )
+
+  test "a left operand of type ! makes the type of the right one !" $
+    ( signaturesAndBodiesOutcome "fn f(i: usize) { let v = []; let b = (return) == v[i]; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize) { let v = []; let b = (return) == v[i]; let d: [i32; 0] = v; }"
+    ) `shouldBe`
+      ( accepted
+      , rejectedWith (TypeMismatch (array i32 0) (array never 0) (spanAt 1 74))
+      )
+
+  test "by <, a range is not expected to compare with its own type" $
+    ( signaturesAndBodiesOutcome "fn f(x: i32) { let b = (0..x) < (0..=x); }"
+    , signaturesAndBodiesOutcome "fn f(x: i32) { let b = (0..x) < return; }"
+    ) `shouldBe`
+      ( rejectedWith (InvalidBinaryOperands "<" (range (BoundedRange RangeExclusive) i32) (range (BoundedRange RangeInclusive) i32) (spanAt 1 24))
+      , rejectedWith (InvalidBinaryOperands "<" (range (BoundedRange RangeExclusive) i32) never (spanAt 1 24))
+      )
+
+  test "a comparison of two ranges is rejected with the endpoint type that does not compare" $
+    ( signaturesAndBodiesOutcome "fn f(p: param) { let b = (p..p) == (p..p); }"
+    , signaturesAndBodiesOutcome "fn f(g: classical fn()) { let b = (g..) != (g..); }"
+    ) `shouldBe`
+      ( rejectedWith (InvalidBinaryOperands "==" param param (spanAt 1 26))
+      , rejectedWith (InvalidBinaryOperands "!=" (fnType EffectClassical [] unit) (fnType EffectClassical [] unit) (spanAt 1 35))
+      )
+
   test "a comparison of two arrays or tuples is rejected with the part that does not compare" $
     ( signaturesAndBodiesOutcome "fn f(a: [i32; 2], b: [u8; 2]) { let c = a == b; }"
     , signaturesAndBodiesOutcome "fn f(a: [param; 2]) { let c = a == a; }"
@@ -960,15 +1156,23 @@ operatorTests = Test.do
       ( rejectedWith (InvalidBinaryOperands "==" i32 u8 (spanAt 1 41))
       , rejectedWith (InvalidBinaryOperands "==" param param (spanAt 1 31))
       , rejectedWith (InvalidBinaryOperands "<" param param (spanAt 1 33))
-      , rejectedWith (InvalidBinaryOperands "==" (LeafPrimitiveType TypPrimQbit) (LeafPrimitiveType TypPrimQbit) (spanAt 1 36))
+      , rejectedWith (InvalidBinaryOperands "==" bareQbit bareQbit (spanAt 1 36))
       )
 
   test "function values cannot be compared" $
     signaturesAndBodiesOutcome "fn f(g: fn(a: i32) -> i32) { let c = g == g; }"
-      `shouldBe` rejectedWith (InvalidBinaryOperands "==" (LeafFunctionType EffectGeneral [] [i32] i32) (LeafFunctionType EffectGeneral [] [i32] i32) (spanAt 1 38))
+      `shouldBe` rejectedWith (InvalidBinaryOperands "==" (fnTypeSupporting EffectGeneral [] [i32] i32) (fnTypeSupporting EffectGeneral [] [i32] i32) (spanAt 1 38))
 
   test "shift operands may have different integer types" $
     signaturesAndBodiesOutcome "fn f(a: u8, s: i32) -> u8 { a << s }" `shouldBe` accepted
+
+  test "a shift with one unsuffixed operand is rejected when later code makes that operand a bit" $
+    ( signaturesAndBodiesOutcome "fn f(a: u8) { let x = 1; let y = a << x; let b: bit = x; }"
+    , signaturesAndBodiesOutcome "fn f(a: u8) { let x = 1; let y = x >> a; let b: bit = x; }"
+    ) `shouldBe`
+      ( rejectedWith (InvalidBinaryOperands "<<" u8 bit (spanAt 1 34))
+      , rejectedWith (InvalidBinaryOperands ">>" bit u8 (spanAt 1 34))
+      )
 
   test "a shift has its left operand's type" $
     signaturesAndBodiesOutcome "fn f(a: u8, s: i32) -> i32 { a << s }"
@@ -1070,6 +1274,92 @@ operatorTests = Test.do
       , rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 69))
       )
 
+  test "by <, <=, > and >=, the right operand does not decide what a reference on the left refers to" $
+    ( signaturesAndBodiesOutcome "fn f(i: usize, x: i32, r: &i32, m: &mut i32, c: bool) { let v = []; let b = &v[i] < &x; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize, x: i32, r: &i32, m: &mut i32, c: bool) { let v = []; let b = &v[i] <= &x; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize, x: i32, r: &i32, m: &mut i32, c: bool) { let v = []; let b = &v[i] > r; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize, x: i32, r: &i32, m: &mut i32, c: bool) { let v = []; let b = &&v[i] >= &&x; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize, x: i32, r: &i32, m: &mut i32, c: bool) { let mut v = []; let b = &mut v[i] < m; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize, x: i32, r: &i32, m: &mut i32, c: bool) { let v = []; let w = []; let b = &v[i] < &w[i]; let d: [i32; 0] = w; }"
+    ) `shouldBe`
+      ( rejectedWith (CannotInferType (spanAt 1 61))
+      , rejectedWith (CannotInferType (spanAt 1 61))
+      , rejectedWith (CannotInferType (spanAt 1 61))
+      , rejectedWith (CannotInferType (spanAt 1 61))
+      , rejectedWith (CannotInferType (spanAt 1 61))
+      , rejectedWith (CannotInferType (spanAt 1 61))
+      )
+
+  test "a comparison waits until later code decides what a reference on its left refers to" $
+    ( signaturesAndBodiesOutcome "fn f(i: usize, x: i32, r: &i32, m: &mut i32, c: bool) { let v = []; let b = &v[i] < &x; let d: [i32; 0] = v; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize, x: i32, r: &i32, m: &mut i32, c: bool) { let v = []; let b = &&v[i] < &&x; let d: [i32; 0] = v; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize, x: i32, r: &i32, m: &mut i32, c: bool) { let mut v = []; let b = &mut v[i] < m; let d: [i32; 0] = v; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize, x: i32, r: &i32, m: &mut i32, c: bool) { let v = []; let w = []; let b = &v[i] < &w[i]; let d: [i32; 0] = v; let e = -w[i]; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize, x: i32, r: &i32, m: &mut i32, c: bool) { let v = []; let b = &v[i] < &x; let d: [i64; 0] = v; }"
+    ) `shouldBe`
+      ( accepted
+      , accepted
+      , accepted
+      , accepted
+      , rejectedWith (InvalidBinaryOperands "<" i64 i32 (spanAt 1 77))
+      )
+
+  test "a comparison whose left operand turns out to be a reference leaves open what that refers to" $
+    ( signaturesAndBodiesOutcome "fn f(i: usize) { let p = []; let mut v = []; let w = []; let b = p[i] < w[i]; let d = [p[i], &mut v[i]]; let e: [&mut i32; 0] = w; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize) { let p = []; let v = []; let w = []; let b = p[i] < w[i]; let d = [p[i], &&v[i]]; let e: [&&i32; 0] = w; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize) { let p = []; let v = []; let w = []; let b = p[i] < w[i]; let d = [p[i], &&v[i]]; let e: [&&i32; 0] = w; let g: [i32; 0] = v; }"
+    ) `shouldBe`
+      ( rejectedWith (CannotInferType (spanAt 1 22))
+      , rejectedWith (CannotInferType (spanAt 1 22))
+      , accepted
+      )
+
+  test "by <, the right operand is not coerced while a shared reference on the left refers to an open type" $
+    signaturesAndBodiesOutcome "fn f(i: usize, x: i32, r: &i32, m: &mut i32, c: bool) { let v = []; let b = &v[i] < m; let d: [i32; 0] = v; }"
+      `shouldBe` rejectedWith (InvalidBinaryOperands "<" (ref i32) (refMut i32) (spanAt 1 77))
+
+  test "by <, any other reference to an open type makes the right operand a reference of the same kind" $
+    ( signaturesAndBodiesOutcome "fn f(i: usize, x: i32, r: &i32, m: &mut i32, c: bool) { let v = []; let mut q = r; let b = &&v[i] < &mut q; let d: [i32; 0] = v; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize, x: i32, r: &i32, m: &mut i32, c: bool) { let mut v = []; let w = []; let b = &mut v[i] < w[i]; let e = *w[i]; let d: [i32; 0] = v; }"
+    ) `shouldBe`
+      ( accepted
+      , accepted
+      )
+
+  test "by <, the right operand may refer to a slice while the left one refers to an open type" $
+    signaturesAndBodiesOutcome "fn f(i: usize, x: i32, r: &i32, m: &mut i32, c: bool) { let mut v = []; let mut a = [x]; let b = &mut v[i] < &mut a[0..1]; let d: [i32; 0] = v; }"
+      `shouldBe` rejectedWith (InvalidBinaryOperands "<" i32 (slice i32) (spanAt 1 98))
+
+  test "by <, an array, a slice or a tuple on the left takes the open parts of its type from the right operand" $
+    ( signaturesAndBodiesOutcome "fn f(i: usize, x: i32, r: &i32, m: &mut i32, c: bool) { let v = []; let b = &[v[i]] < &[x]; let e = -v[i]; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize, x: i32, r: &i32, m: &mut i32, c: bool) { let v = []; let b = &(&v[i], 1) < &(r, 1); let e = -v[i]; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize, x: i32, r: &i32, m: &mut i32, c: bool) { let p = []; let v = []; let b = p[i] < [x]; let d = [p[i], [v[i]]]; let e = -v[i]; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize, x: i32, r: &i32, m: &mut i32, c: bool) { let p = []; let v = []; let b = p[i] < &[x]; let d = [p[i], &[v[i]]]; let e = -v[i]; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize, x: i32, r: &i32, m: &mut i32, c: bool) { let p = []; let v = []; let b = p[i] == [x]; let d = [p[i], [v[i]]]; }"
+    ) `shouldBe`
+      ( accepted
+      , accepted
+      , accepted
+      , accepted
+      , rejectedWith (CannotInferType (spanAt 1 61))
+      )
+
+  test "a reference to an unsuffixed literal compares with a reference to an integer" $
+    ( signaturesAndBodiesOutcome "fn f(i: usize, x: i32, r: &i32, m: &mut i32, c: bool) { let b = &1 < &x; let d = &1 < m; let e = &&1 < &r; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize, x: i32, r: &i32, m: &mut i32, c: bool) { let b = &1 < loop { if c { break m; } break r; }; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize, x: i32, r: &i32, m: &mut i32, c: bool) { let b = &1 < if c { m } else { r }; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize, x: i32, r: &i32, m: &mut i32, c: bool) { let n = 1; let v = []; let b = &n < &v[i]; let d: [u8; 0] = v; let e: u8 = n; }"
+    ) `shouldBe`
+      ( accepted
+      , accepted
+      , accepted
+      , accepted
+      )
+
+  test "a reference to an unsuffixed literal does not compare with a reference to a `bool`" $
+    signaturesAndBodiesOutcome "fn f(i: usize, x: i32, r: &i32, m: &mut i32, c: bool) { let b = &1 < &c; }"
+      `shouldBe` rejectedWith (TypeMismatch (ref i32) (ref bool) (spanAt 1 70))
+
   test "negation applies to angles" $
     signaturesAndBodiesOutcome "fn f(a: angle64) { let x = -a; }" `shouldBe` accepted
 
@@ -1144,11 +1434,11 @@ operatorTests = Test.do
     , signaturesAndBodiesOutcome "fn f(p: param) { let d = p == return; }"
     , signaturesAndBodiesOutcome "fn f(x: i32) { let a = return; let d = a == x; }"
     ) `shouldBe`
-      ( rejectedWith (InvalidBinaryOperands "==" LeafNeverType i32 (spanAt 1 24))
-      , rejectedWith (InvalidBinaryOperands "==" i32 LeafNeverType (spanAt 1 18))
-      , rejectedWith (InvalidBinaryOperands "==" (ref i32) LeafNeverType (spanAt 1 25))
+      ( rejectedWith (InvalidBinaryOperands "==" never i32 (spanAt 1 24))
+      , rejectedWith (InvalidBinaryOperands "==" i32 never (spanAt 1 18))
+      , rejectedWith (InvalidBinaryOperands "==" (ref i32) never (spanAt 1 25))
       , rejectedWith (InvalidBinaryOperands "==" param param (spanAt 1 26))
-      , rejectedWith (InvalidBinaryOperands "==" LeafNeverType i32 (spanAt 1 40))
+      , rejectedWith (InvalidBinaryOperands "==" never i32 (spanAt 1 40))
       )
 
   test "a diverging right operand is accepted where the left operand compares only with its own type" $
@@ -1162,7 +1452,7 @@ operatorTests = Test.do
       , accepted
       , accepted
       , accepted
-      , rejectedWith (InvalidBinaryOperands "==" (array i32 2) LeafNeverType (spanAt 1 29))
+      , rejectedWith (InvalidBinaryOperands "==" (array i32 2) never (spanAt 1 29))
       )
 
   test "a compound left operand decides the open parts of the right one" $
@@ -1261,9 +1551,9 @@ operatorTests = Test.do
     , signaturesAndBodiesOutcome "fn f() { let c = (0..1) == (1..=2); }"
     ) `shouldBe`
       ( accepted
-      , rejectedWith (InvalidBinaryOperands "<" (LeafRangeType (BoundedRange RangeExclusive) i32) (LeafRangeType (BoundedRange RangeExclusive) i32) (spanAt 1 18))
-      , rejectedWith (InvalidBinaryOperands "<" (LeafRangeType (BoundedRange RangeExclusive) i32) (LeafRangeType (BoundedRange RangeExclusive) i32) (spanAt 1 18))
-      , rejectedWith (TypeMismatch (LeafRangeType (BoundedRange RangeExclusive) i32) (LeafRangeType (BoundedRange RangeInclusive) i32) (spanAt 1 28))
+      , rejectedWith (InvalidBinaryOperands "<" (range (BoundedRange RangeExclusive) i32) (range (BoundedRange RangeExclusive) i32) (spanAt 1 18))
+      , rejectedWith (InvalidBinaryOperands "<" (range (BoundedRange RangeExclusive) i32) (range (BoundedRange RangeExclusive) i32) (spanAt 1 18))
+      , rejectedWith (TypeMismatch (range (BoundedRange RangeExclusive) i32) (range (BoundedRange RangeInclusive) i32) (spanAt 1 28))
       )
 
   test "negation needs its operand's type where it is applied" $
@@ -1301,6 +1591,33 @@ operationWaitingForOperandTypeTests = Test.do
       , rejectedWith (CannotInferType (spanAt 1 51))
       )
 
+  test "the result of a waiting operation has a type before the next part of the expression that decides its operands' types" $
+    signaturesAndBodiesOutcome "fn f(i: usize) { let v = []; let b = v[i] + 1; let t = ([v, [1; 0]], -b); }" `shouldBe` accepted
+
+  test "a comparison that waits for a type is a bool already" $
+    ( signaturesAndBodiesOutcome "fn f(i: usize) { let v = []; let b = v[i] == 1; let c = !b; let d: [i32; 0] = v; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize) { let v = []; let c: i32 = v[i] == 1; let d: [i32; 0] = v; }"
+    ) `shouldBe`
+      ( accepted
+      , rejectedWith (TypeMismatch i32 bool (spanAt 1 43))
+      )
+
+  test "a waiting operation whose operand becomes an unsuffixed literal is rejected when later code makes that literal a bit" $
+    ( signaturesAndBodiesOutcome "fn f(i: usize) { let v = []; let n = 1; let x = v[i] + n; let w = [v[i], n]; let b: bit = n; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize) { let v = []; let n = 1; let x = v[i] << 1; let w = [v[i], n]; let b: bit = n; }"
+    ) `shouldBe`
+      ( rejectedWith (InvalidBinaryOperands "+" bit bit (spanAt 1 49))
+      , rejectedWith (InvalidBinaryOperands "<<" bit i32 (spanAt 1 49))
+      )
+
+  test "of two waiting operations that do not accept their operands' type, the first is reported" $
+    signaturesAndBodiesOutcome "fn f(i: usize) { let v = []; let x = v[i] + 1; let y = v[i] + 1; let d: [bool; 0] = v; }"
+      `shouldBe` rejectedWith (InvalidBinaryOperands "+" bool i32 (spanAt 1 38))
+
+  test "a waiting operation that a statement makes invalid is reported before an error in the next statement" $
+    signaturesAndBodiesOutcome "fn f(i: usize) { let v = []; let x = v[i] + 1; let d: [bool; 0] = v; let s: [i32]; }"
+      `shouldBe` rejectedWith (InvalidBinaryOperands "+" bool i32 (spanAt 1 38))
+
   test "later code decides the types of both operands and of the result" $
     bimap show (\typeTables => (localBindingTypes "k" typeTables, localBindingTypes "b" typeTables))
       (signaturesAndBodiesTables "fn f(i: usize) { let v = []; let k = 1; let b = k + v[i]; let d: [u8; 0] = v; }")
@@ -1317,7 +1634,7 @@ operationWaitingForOperandTypeTests = Test.do
       , rejectedWith (InvalidBinaryOperands "+" (tuple [i32, i32]) i32 (spanAt 1 55))
       , rejectedWith (InvalidBinaryOperands "<<" i32 f64 (spanAt 1 55))
       , rejectedWith (InvalidUnaryOperand "-" bool (spanAt 1 70))
-      , rejectedWith (InvalidBinaryOperands "+" LeafNeverType i32 (spanAt 1 34))
+      , rejectedWith (InvalidBinaryOperands "+" never i32 (spanAt 1 34))
       )
 
   test "a waiting operation whose result was given another type first is reported at the operation" $
@@ -1399,7 +1716,7 @@ operationWaitingForOperandTypeTests = Test.do
     , signaturesAndBodiesOutcome "fn f() { let x = 1; let b = x == return; }"
     ) `shouldBe`
       ( accepted
-      , rejectedWith (InvalidBinaryOperands "==" i32 LeafNeverType (spanAt 1 29))
+      , rejectedWith (InvalidBinaryOperands "==" i32 never (spanAt 1 29))
       )
 
   test "a condition and an operand of && or || make an open type bool" $
@@ -1418,12 +1735,62 @@ operationWaitingForOperandTypeTests = Test.do
       , rejectedWith (TypeMismatch (array i32 0) (array bool 0) (spanAt 1 77))
       )
 
-  test "a reference to an open type is not a condition or an operand of &&, whatever later code decides" $
+  test "a condition and an operand of && or || make the result of a ! that waits for its operand's type bool" $
+    ( signaturesAndBodiesOutcome "fn f(i: usize) { let v = []; let r = &v[i]; if !r { } let d: [bool; 0] = v; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize) { let v = []; let r = &v[i]; while !r { } let d: [bool; 0] = v; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize) { let v = []; let r = &v[i]; let b = !r && true; let d: [bool; 0] = v; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize) { let v = []; let r = &v[i]; let b = true || !r; let d: [bool; 0] = v; }"
+    ) `shouldBe` (accepted, accepted, accepted, accepted)
+
+  test "a - or ! that waits for its operand's type is rejected when a condition or && makes its result bool and the operand is an integer" $
+    ( signaturesAndBodiesOutcome "fn f() { let r = &5; if !r { } }"
+    , signaturesAndBodiesOutcome "fn f() { let r = &5; if -r { } }"
+    , signaturesAndBodiesOutcome "fn f() { let r = &5; let b = !r && true; }"
+    ) `shouldBe`
+      ( rejectedWith (TypeMismatch bool i32 (spanAt 1 25))
+      , rejectedWith (TypeMismatch bool i32 (spanAt 1 25))
+      , rejectedWith (TypeMismatch bool i32 (spanAt 1 30))
+      )
+
+  -- As in Rust, the inner `!` must have a known type before the outer one applies.
+  test "a condition does not decide the result of a ! under another !" $
+    signaturesAndBodiesOutcome "fn f(i: usize) { let v = []; let r = &v[i]; if !!r { } let d: [bool; 0] = v; }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 49))
+
+  test "a reference to an open type is not a condition or an operand of && or ||, whatever later code decides" $
     ( signaturesAndBodiesOutcome "fn f(i: usize, c: bool, x: i32) { let v = []; let q = &v[i]; if q { } let d: [bool; 0] = v; }"
     , signaturesAndBodiesOutcome "fn f(i: usize, c: bool, x: i32) { let v = []; let q = &v[i]; let b = q && c; let d: [bool; 0] = v; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize, c: bool, x: i32) { let v = []; let q = &v[i]; let b = c || q; let d: [bool; 0] = v; }"
     ) `shouldBe`
-      ( rejectedWith (InvalidConditionType "if" (ref bool) (spanAt 1 65))
-      , rejectedWith (InvalidBinaryOperands "&&" (ref bool) bool (spanAt 1 70))
+      ( rejectedWith (InvalidConditionType "if" (ref unknown) (spanAt 1 65))
+      , rejectedWith (InvalidBinaryOperands "&&" (ref unknown) bool (spanAt 1 70))
+      , rejectedWith (InvalidBinaryOperands "||" bool (ref unknown) (spanAt 1 70))
+      )
+
+  test "a reference to an open type is not an index, whether the index has that type at once or later" $
+    ( signaturesAndBodiesOutcome "fn f(i: usize) { let v = []; let j = &v[i]; let a = [1, 2]; let b = a[j]; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize) { let v = []; let w = []; let a = [1, 2]; let b = a[v[i]]; let r = &w[i]; let c = [v, [r; 0]]; }"
+    ) `shouldBe`
+      ( rejectedWith (TypeMismatch usize (ref unknown) (spanAt 1 71))
+      , rejectedWith (TypeMismatch usize (ref unknown) (spanAt 1 68))
+      )
+
+  test "an error shows the part of a type that nothing has decided as `_`" $
+    ( signaturesAndBodiesOutcome "fn f() { let a: i32 = ([], 1); }"
+    , signaturesAndBodiesOutcome "fn f() { let v = 5; let e = [[], v]; }"
+    , signaturesAndBodiesOutcome "fn f() { let v = []; v(); }"
+    , signaturesAndBodiesOutcome "fn f() { let v = []; let b = -v; }"
+    , signaturesAndBodiesOutcome "fn f() { let v = []; let b = v + 1; }"
+    , signaturesAndBodiesOutcome "fn f() { for x in ([], 1) { } }"
+    , signaturesAndBodiesOutcome "fn f() { let v = ([], 1); let b = v[0]; }"
+    ) `shouldBe`
+      ( rejectedWith (TypeMismatch i32 (tuple [array unknown 0, i32]) (spanAt 1 23))
+      , rejectedWith (TypeMismatch (array unknown 0) i32 (spanAt 1 34))
+      , rejectedWith (NotCallable (array unknown 0) (spanAt 1 22))
+      , rejectedWith (InvalidUnaryOperand "-" (array unknown 0) (spanAt 1 30))
+      , rejectedWith (InvalidBinaryOperands "+" (array unknown 0) i32 (spanAt 1 30))
+      , rejectedWith (NotIterable (tuple [array unknown 0, i32]) (spanAt 1 19))
+      , rejectedWith (NotIndexable (tuple [array unknown 0, i32]) (spanAt 1 35))
       )
 
   test "a cast waits until later code decides the type of its source" $
@@ -1470,7 +1837,7 @@ operationWaitingForOperandTypeTests = Test.do
       ( rejectedWith (CannotInferType (spanAt 1 56))
       , rejectedWith (TypeMismatch bool i32 (spanAt 1 56))
       , rejectedWith (NotIterable i32 (spanAt 1 56))
-      , rejectedWith (NotIterable (LeafRangeType FromRange f64) (spanAt 1 56))
+      , rejectedWith (NotIterable (range FromRange f64) (spanAt 1 56))
       )
 
   test "indexing waits until later code decides the type of the index" $
@@ -1479,6 +1846,52 @@ operationWaitingForOperandTypeTests = Test.do
     , signaturesAndBodiesOutcome "fn f(i: usize, y: [i32; 3]) { let v = []; let mut w = y; w[v[i]] += 5; let d: [usize; 0] = v; }"
     , signaturesAndBodiesOutcome "fn f(y: [i32; 3]) { let mut a = return; let b = &y[a]; a = 1; let e = -*b; }"
     ) `shouldBe` (accepted, accepted, accepted, accepted)
+
+  test "a value that decides the type of an index decides the type expected of the next value too" $
+    ( signaturesAndBodiesOutcome "fn f(a: [&[i32]; 1], c: bool, u: usize) { for k in [] { let mut t = (k, a[k]); t = (u, if c { &[1] } else { &[1, 2] }); } }"
+    , signaturesAndBodiesOutcome "fn f(a: [&[i32]; 1], c: bool) { for k in [] { let mut t = (k, 0i32, a[k]); t = (0usize, 0i32, if c { &[1] } else { &[1, 2] }); } }"
+    , signaturesAndBodiesOutcome "fn f(a: [&[i32]; 1], c: bool, u: usize) { for k in [] { let mut t = (k, a[k]); t = (u, loop { if c { break &[1]; } break &[1, 2]; }); } }"
+    , signaturesAndBodiesOutcome "fn f(a: [(&[i32], i32); 1], u: usize) { for k in [] { let mut t = (k, a[k]); t = (u, (&[1], 2)); } }"
+    , signaturesAndBodiesOutcome "fn g(m: usize, n: i32) { } fn f(a: [&[i32]; 1], c: bool) { for k in [] { let mut t = a[k]; g(k, { t = if c { &[1] } else { &[1, 2] }; 1 }); } }"
+    , signaturesAndBodiesOutcome "fn f(a: [&[i32]; 1], c: bool, u: usize) { for k in [] { let mut t = a[k]; let z = [k, u, { t = if c { &[1] } else { &[1, 2] }; 1 }]; } }"
+    ) `shouldBe` (accepted, accepted, accepted, accepted, accepted, accepted)
+
+  test "an array element that decides the type of an index decides the type expected of the next element too" $
+    ( signaturesAndBodiesOutcome "fn f(a: [&[i32]; 1], c: bool, u: usize) { for k in [] { let t = [(k, a[k]), (u, loop { }), (u, if c { &[1] } else { &[1, 2] })]; } }"
+    , signaturesAndBodiesOutcome "fn f(a: [&[i32]; 1], c: bool, u: usize) { for k in [] { let t = [(k, a[k]), (u, loop { }), (u, if c { &[1] } else { &[true] })]; } }"
+    ) `shouldBe`
+      ( accepted
+      , rejectedWith (TypeMismatch i32 bool (spanAt 1 119))
+      )
+
+  test "a later joined value is checked against a first type whose open part it decides" $
+    ( signaturesAndBodiesOutcome "fn f(a: [&[i32]; 1], u: usize) { for k in [] { let t = [(k, a[k]), (u, &[1])]; } }"
+    , signaturesAndBodiesOutcome "fn f(a: [&[i32]; 1], c: bool, u: usize) { for k in [] { let t = [(k, a[k]), (u, if c { &[1] } else { &[1, 2] })]; } }"
+    , signaturesAndBodiesOutcome "fn f(a: [&[i32]; 1], c: bool, u: usize) { for k in [] { let t = loop { if c { break (k, a[k]); } break (u, if c { &[1] } else { &[1, 2] }); }; } }"
+    , signaturesAndBodiesOutcome "fn g(m: usize) { } fn f(a: [&[i32]; 1], c: bool) { for k in [] { let t = [a[k], { g(k); if c { &[1] } else { &[1, 2] } }]; } }"
+    ) `shouldBe` (accepted, accepted, accepted, accepted)
+
+  test "a later joined value that does not fit the open part it decides, or that comes before the part is decided, is rejected" $
+    ( signaturesAndBodiesOutcome "fn f(a: [&[i32]; 1], c: bool, u: usize) { for k in [] { let t = [(k, a[k]), (u, if c { &[1] } else { &[true] })]; } }"
+    , signaturesAndBodiesOutcome "fn f(a: [&[i32]; 1], c: bool, u: usize) { for k in [] { let t = [(a[k], k), (if c { &[1] } else { &[1, 2] }, u)]; } }"
+    ) `shouldBe`
+      ( rejectedWith (TypeMismatch i32 bool (spanAt 1 104))
+      , rejectedWith (TypeMismatch (ref (array i32 1)) (ref (array i32 2)) (spanAt 1 99))
+      )
+
+  test "a function joins the functions before it also when an earlier element decided the type of the first" $
+    signaturesAndBodiesOutcome "fn f(a: [classical fn(); 1], h: fn(), u: usize) { for k in [] { let t = [(k, a[k]), (u, loop { }), (u, h)]; } }" `shouldBe` accepted
+
+  test "a function joins the functions before it also when the join of the element before it decided the type of the first" $
+    signaturesAndBodiesOutcome "fn f(a: [classical fn(); 1], h: fn(), u: usize) { for k in [] { let p = (u, loop { }); let t = [(k, a[k]), p, (u, h)]; } }" `shouldBe` accepted
+
+  test "a value after an index whose type is still open, or that does not fit the type it decides, is rejected" $
+    ( signaturesAndBodiesOutcome "fn f(a: [&[i32]; 1], c: bool, u: usize) { for k in [] { let mut t = a[k]; let z = k + u; t = if c { &[1] } else { &[1, 2] }; } }"
+    , signaturesAndBodiesOutcome "fn f(a: [&[i32]; 1], c: bool, u: usize) { for k in [] { let mut t = (k, a[k]); t = (u, if c { &[1] } else { &[true] }); } }"
+    ) `shouldBe`
+      ( rejectedWith (TypeMismatch (ref (array i32 1)) (ref (array i32 2)) (spanAt 1 115))
+      , rejectedWith (TypeMismatch i32 bool (spanAt 1 111))
+      )
 
   test "indexing that does not fit the type that later code decides, or whose value is used before, is rejected" $
     ( signaturesAndBodiesOutcome "fn f(i: usize, y: [i32; 3]) { let v = []; let mut w = y; let b = y[v[i]]; let e = -b; let d: [usize; 0] = v; }"
@@ -1509,7 +1922,7 @@ operationWaitingForOperandTypeTests = Test.do
       , rejectedWith (UnsizedValue (slice i32) (spanAt 1 41))
       , rejectedWith (UnsizedValue (slice i32) (spanAt 1 50))
       , rejectedWith (UnsizedValue (slice i32) (spanAt 1 64))
-      , rejectedWith (UnsizedValue (slice i32) (spanAt 1 45))
+      , rejectedWith (UnsizedValue (slice i32) (spanAt 1 60))
       )
 
   test "an indexing whose index has an open type is rejected when the part it yields does not fit" $
@@ -1619,6 +2032,12 @@ compoundAssignmentTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let mut x = 0; x += 1; let b: bit = x; }"
       `shouldBe` rejectedWith (InvalidBinaryOperands "+=" bit bit (spanAt 1 25))
 
+  -- The u8 is the type of the target; no expression has it, since the literal is an i32.
+  test "an assignment target's type is recorded" $
+    bimap show (\typeTables => length (filter (== u8) (values typeTables.expressionTypes)))
+      (signaturesAndBodiesTables "fn f(mut t: (u8, i32)) { t.0 <<= 1i32; }")
+      `shouldBe` Right 1
+
   -- The bit condition in the index records a BitToBool coercion each time it is
   -- typed, so a single coercion shows that the index, side effect included, is
   -- typed once.
@@ -1707,6 +2126,10 @@ castTests = Test.do
     signaturesAndBodiesOutcome "fn f(b: bool) { let x = b as f64; }"
       `shouldBe` rejectedWith (InvalidCast bool f64 (spanAt 1 25))
 
+  test "a type mismatch after an invalid cast is reported first" $
+    signaturesAndBodiesOutcome "fn f(b: bool) { let x = b as f64; let c: i32 = true; }"
+      `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 48))
+
   test "every classical primitive casts to itself" $
     signaturesAndBodiesOutcome "fn f(b: bool, c: bit, a: angle32, d: angle64, p: param) { let v = b as bool; let w = c as bit; let x = a as angle32; let y = d as angle64; let z = p as param; }"
       `shouldBe` accepted
@@ -1718,7 +2141,7 @@ castTests = Test.do
     signaturesAndBodiesOutcome "fn f(p: param) { let x = p as f64; }"
       `shouldBe` rejectedWith (InvalidCast param f64 (spanAt 1 26))
 
-  test "a cast from an unsuffixed integer is checked again once its type is known" $
+  test "a cast from an unsuffixed integer is checked once its type is known" $
     signaturesAndBodiesOutcome "fn f() { let x = 1; let f = x as f64; let b: bit = x; }"
       `shouldBe` rejectedWith (InvalidCast bit f64 (spanAt 1 29))
 
@@ -1729,7 +2152,7 @@ castTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let x = 1; let y = x as bit; }"
       `shouldBe` rejectedWith (InvalidCast i32 bit (spanAt 1 29))
 
-  test "a cast from an unsuffixed float is checked again once its type is known" $
+  test "a cast from an unsuffixed float is checked once its type is known" $
     signaturesAndBodiesOutcome "fn f() { let x = 1.5; let y = x as f32; let a: angle64 = x; }"
       `shouldBe` rejectedWith (InvalidCast angle64 f32 (spanAt 1 31))
 
@@ -1760,7 +2183,7 @@ castTests = Test.do
 
   test "a diverging value does not cast to a non-primitive type" $
     signaturesAndBodiesOutcome "fn f() -> i32 { let t = (return 1) as [i32; 2]; }"
-      `shouldBe` rejectedWith (InvalidCast LeafNeverType (array i32 2) (spanAt 1 25))
+      `shouldBe` rejectedWith (InvalidCast never (array i32 2) (spanAt 1 25))
 
   test "an affine qualifier in a cast target is unsupported in stage 1" $
     signaturesAndBodiesOutcome "fn f(q: qbit) { let r = q as affine qbit; }"
@@ -1986,7 +2409,7 @@ arrayTests = Test.do
 
   test "a repeated element holding a reference to a value with a qubit cannot be copied" $
     signaturesAndBodiesOutcome "fn f(p: &(qbit, i32)) { let rs = [(p, 1); 2]; }"
-      `shouldBe` rejectedWith (RepeatedElementNotCopyable (tuple [ref (tuple [LeafPrimitiveType TypPrimQbit, i32]), i32]) (spanAt 1 35))
+      `shouldBe` rejectedWith (RepeatedElementNotCopyable (tuple [ref (tuple [bareQbit, i32]), i32]) (spanAt 1 35))
 
   test "a shared classical reference can be copied into a repeat expression" $
     signaturesAndBodiesOutcome "fn f(x: i32) { let rs = [&x; 3]; }" `shouldBe` accepted
@@ -2002,6 +2425,10 @@ arrayTests = Test.do
   test "a repeated reference that a later use makes a qubit reference cannot be copied" $
     signaturesAndBodiesOutcome "fn f(i: usize) { let e = []; let a = [&e[i]; 3]; let b: [qbit; 0] = e; }"
       `shouldBe` rejectedWith (RepeatedElementNotCopyable qbitRef (spanAt 1 39))
+
+  test "a type mismatch after a repeated element that cannot be copied is reported first" $
+    signaturesAndBodiesOutcome "fn f(r: &mut i32) { let rs = [r; 2]; let c: i32 = true; }"
+      `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 51))
 
   test "a constant may be a repeat count" $
     signaturesAndBodiesOutcome "const N: u32 = 3; fn f() { let a: [i32; 3] = [0; N as usize]; }" `shouldBe` accepted
@@ -2044,6 +2471,85 @@ arrayTests = Test.do
   test "of several unconstrained groups the one holding the first empty array is reported" $
     signaturesAndBodiesOutcome "fn f() { let a = []; let b = []; let c = []; let d = [c, a]; }"
       `shouldBe` rejectedWith (CannotInferType (spanAt 1 14))
+
+  test "an unconstrained empty array is reported at the first let whose type holds it, even when an assignment put it there" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let x; x = []; }"
+      , "fn f() { let x; if true { x = []; } else { x = []; } let w = x; }"
+      , "fn f() { let x; let y = []; x = y; }"
+      , "fn f() { let x; let y = []; let c = [x, y]; }"
+      , "fn f() { let x; x = ([], 5); let (a, b) = x; }" ]
+      `shouldBe` replicate 5 (rejectedWith (CannotInferType (spanAt 1 14)))
+
+  test "an operand whose type cannot be inferred is reported at the let that an assignment gave its type" $
+    signaturesAndBodiesOutcome "fn f(i: usize) { let x; x = []; let y = x[i].0; }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 22))
+
+  test "an invalid cast or a repeated element that cannot be copied is reported before a type that cannot be inferred" $
+    ( signaturesAndBodiesOutcome "fn f(b: bool) { let x = b as f64; let v = []; }"
+    , signaturesAndBodiesOutcome "fn f(b: bool) { let v = []; let x = b as f64; }"
+    , signaturesAndBodiesOutcome "fn f(m: &mut i32) { let x = [m; 2]; let v = []; }"
+    , signaturesAndBodiesOutcome "const C: f64 = { let w = []; true as f64 };"
+    ) `shouldBe`
+      ( rejectedWith (InvalidCast bool f64 (spanAt 1 25))
+      , rejectedWith (InvalidCast bool f64 (spanAt 1 37))
+      , rejectedWith (RepeatedElementNotCopyable (refMut i32) (spanAt 1 30))
+      , rejectedWith (InvalidCast bool f64 (spanAt 1 30))
+      )
+
+  test "the first of two invalid casts is reported, also when a type cannot be inferred" $
+    ( signaturesAndBodiesOutcome "fn f(b: bool) { let x = b as f64; let y = b as f32; }"
+    , signaturesAndBodiesOutcome "fn f(b: bool) { let v = []; let x = b as f64; let y = b as f32; }"
+    ) `shouldBe`
+      ( rejectedWith (InvalidCast bool f64 (spanAt 1 25))
+      , rejectedWith (InvalidCast bool f64 (spanAt 1 37))
+      )
+
+  test "a cast whose own source type cannot be inferred is reported as such" $
+    signaturesAndBodiesOutcome "fn f(i: usize) { let v = []; let x = v[i] as f64; }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 22))
+
+  test "a value that would be a slice is reported at the let that holds it, not at an earlier one that refers to it" $
+    ( signaturesAndBodiesOutcome "fn f() { let p; let x; p = &x; let s: &[i32] = p; }"
+    , signaturesAndBodiesOutcome "fn f() { let p; let x; p = &mut x; let s: &mut [i32] = p; }"
+    , signaturesAndBodiesOutcome "fn f() { let p; let x; p = (&x, 1); let s: &[i32] = p.0; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize) { let p = []; let x; let q = [p, [&x; 0]]; let s: &[i32] = p[i]; }"
+    ) `shouldBe`
+      ( rejectedWith (UnsizedValue (slice i32) (spanAt 1 21))
+      , rejectedWith (UnsizedValue (slice i32) (spanAt 1 21))
+      , rejectedWith (UnsizedValue (slice i32) (spanAt 1 21))
+      , rejectedWith (UnsizedValue (slice i32) (spanAt 1 34))
+      )
+
+  test "a value that would be a slice is reported at the first of the lets that hold it" $
+    signaturesAndBodiesOutcome "fn f() { let x; let y = (x, 1); let s: &[i32] = &x; }"
+      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 14))
+
+  test "a local whose type becomes a tuple that holds a slice is reported at its let" $
+    signaturesAndBodiesOutcome "fn f(y: [i32; 3]) { let mut a = return; let x; let t = (y[a], 1); a = 0..2; x = t; }"
+      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 45))
+
+  test "a type that cannot be inferred is reported at the let with a simpler type than a reference or a tuple" $
+    ( signaturesAndBodiesOutcome "fn f() { let p; let x; p = &x; }"
+    , signaturesAndBodiesOutcome "fn f() { let p; let x = []; p = &x; }"
+    , signaturesAndBodiesOutcome "fn f() { let y = ([], 1); let x; x = y.0; }"
+    ) `shouldBe`
+      ( rejectedWith (CannotInferType (spanAt 1 21))
+      , rejectedWith (CannotInferType (spanAt 1 21))
+      , rejectedWith (CannotInferType (spanAt 1 31))
+      )
+
+  test "a type that cannot be inferred is reported at the first let when no later one has a simpler type" $
+    ( signaturesAndBodiesOutcome "fn f() { let r = &[]; let q = &r; }"
+    , signaturesAndBodiesOutcome "fn f() { let y = &[]; let z = (*y, 1); }"
+    ) `shouldBe`
+      ( rejectedWith (CannotInferType (spanAt 1 14))
+      , rejectedWith (CannotInferType (spanAt 1 14))
+      )
+
+  test "an element that would be a slice is reported at the let that an assignment gave its array" $
+    signaturesAndBodiesOutcome "fn f() { let x; x = []; for z in x { let r: &[i32] = &z; } }"
+      `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 14))
 
   test "an expected array type reaches each element literal" $
     signaturesAndBodiesOutcome "fn f() { let a: [u8; 2] = [1, 255]; }" `shouldBe` accepted
@@ -2100,27 +2606,27 @@ arrayTests = Test.do
 
   test "an index that never finishes is rejected" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 3]) -> i32 { a[return 1] }"
-      `shouldBe` rejectedWith (TypeMismatch usize LeafNeverType (spanAt 1 30))
+      `shouldBe` rejectedWith (TypeMismatch usize never (spanAt 1 30))
 
   test "an index of a slice that never finishes is rejected" $
     signaturesAndBodiesOutcome "fn f(s: &[i32]) -> i32 { s[loop { }] }"
-      `shouldBe` rejectedWith (TypeMismatch usize LeafNeverType (spanAt 1 28))
+      `shouldBe` rejectedWith (TypeMismatch usize never (spanAt 1 28))
 
   test "an index that is a local holding a value that never finishes is rejected unless other code decides its type" $
     ( signaturesAndBodiesOutcome "fn f(a: [i32; 3]) -> i32 { let i = return 1; a[i] }"
     , signaturesAndBodiesOutcome "fn f(a: [i32; 3]) -> i32 { let i = return 1; let j: usize = i; a[i] }"
     ) `shouldBe`
-      ( rejectedWith (TypeMismatch usize LeafNeverType (spanAt 1 48))
+      ( rejectedWith (TypeMismatch usize never (spanAt 1 48))
       , accepted
       )
 
   test "an index of an assignment's target that never finishes is rejected" $
     signaturesAndBodiesOutcome "fn f() -> i32 { let mut a = [0]; a[return 1] = 2; 3 }"
-      `shouldBe` rejectedWith (TypeMismatch usize LeafNeverType (spanAt 1 36))
+      `shouldBe` rejectedWith (TypeMismatch usize never (spanAt 1 36))
 
   test "an index of a compound assignment's target that never finishes is rejected" $
     signaturesAndBodiesOutcome "fn f() -> i32 { let mut a = [0]; loop { a[break 2] += 2; } }"
-      `shouldBe` rejectedWith (TypeMismatch usize LeafNeverType (spanAt 1 43))
+      `shouldBe` rejectedWith (TypeMismatch usize never (spanAt 1 43))
 
   test "an index that returns before its value is accepted" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 3]) -> i32 { a[{ return 1; 0 }] }" `shouldBe` accepted
@@ -2215,6 +2721,129 @@ sliceTests = Test.do
     signaturesAndBodiesOutcome "fn f(a: [i32; 5]) { a[1..3]; }"
       `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 21))
 
+  -- `_` stores nothing, so the slice is never held by value.
+  test "a wildcard let accepts a slice by value" $
+    ( signaturesAndBodiesOutcome "fn f(a: [i32; 5]) { let _ = a[1..3]; }"
+    , signaturesAndBodiesOutcome "fn f(a: [i32; 5]) { let (_) = a[1..3]; }"
+    , signaturesAndBodiesOutcome "fn f(a: [i32; 5]) { let _ = a[..][1..3]; }"
+    , signaturesAndBodiesOutcome "fn f(a: [i32; 5]) { let r = 1..3; let _ = a[r]; }"
+    , signaturesAndBodiesOutcome "fn f(s: &[i32]) { let _ = *s; }"
+    , signaturesAndBodiesOutcome "fn f(ms: &[&mut [i32]]) { let _ = *ms[0]; }"
+    , signaturesAndBodiesOutcome "fn f(qs: [qbit; 3]) { let _ = qs[0..2]; }"
+    ) `shouldBe` (accepted, accepted, accepted, accepted, accepted, accepted, accepted)
+
+  test "a wildcard let accepts a slice that only later code finds" $
+    ( signaturesAndBodiesOutcome "fn f(y: [i32; 3]) { let mut a = return; let _ = y[a]; a = 0..2; }"
+    , signaturesAndBodiesOutcome "fn f(y: [i32; 3]) { let mut a = return; let b = &y[a]; let _ = *b; a = 0..2; }"
+    , signaturesAndBodiesOutcome "fn f() { let v = []; let _ = v[..]; let d: [i32; 0] = v; }"
+    ) `shouldBe` (accepted, accepted, accepted)
+
+  -- The value moves through the block, the branch, the break, the tuple or the array first.
+  test "a wildcard let does not accept a slice that a part of its initializer holds by value" $
+    ( signaturesAndBodiesOutcome "fn f(a: [i32; 5]) { let _ = { a[1..3] }; }"
+    , signaturesAndBodiesOutcome "fn f(c: bool, s: &[i32]) { let _ = if c { *s } else { *s }; }"
+    , signaturesAndBodiesOutcome "fn f(s: &[i32]) { let _ = loop { break *s; }; }"
+    , signaturesAndBodiesOutcome "fn f(s: &[i32]) { let _ = (*s, 1); }"
+    , signaturesAndBodiesOutcome "fn f(s: &[i32]) { let _ = [*s]; }"
+    ) `shouldBe`
+      ( rejectedWith (UnsizedValue (slice i32) (spanAt 1 31))
+      , rejectedWith (UnsizedValue (slice i32) (spanAt 1 43))
+      , rejectedWith (UnsizedValue (slice i32) (spanAt 1 40))
+      , rejectedWith (UnsizedValue (slice i32) (spanAt 1 28))
+      , rejectedWith (UnsizedValue (slice i32) (spanAt 1 28))
+      )
+
+  test "a pattern around a wildcard does not accept a slice by value" $
+    ( signaturesAndBodiesOutcome "fn f(s: &[i32]) { let (_, _) = (*s, 1); }"
+    , signaturesAndBodiesOutcome "fn f(s: &[i32]) { let [_] = *s; }"
+    ) `shouldBe`
+      ( rejectedWith (UnsizedValue (slice i32) (spanAt 1 33))
+      , rejectedWith (UnsizedValue (slice i32) (spanAt 1 29))
+      )
+
+  test "the other rules still apply to the initializer of a wildcard let" $
+    ( signaturesAndBodiesOutcome "fn f(a: [i32; 5]) { let _ = a[2..6]; }"
+    , signaturesAndBodiesOutcome "fn f() { let e = []; let _ = e[..]; }"
+    , signaturesAndBodiesOutcome "fn f(r: &i32) { let _ = -{ r }; }"
+    ) `shouldBe`
+      ( rejectedWith (IndexOutOfBounds 6 5 (spanAt 1 29))
+      , rejectedWith (CannotInferType (spanAt 1 14))
+      , rejectedWith (TypeMismatch i32 (ref i32) (spanAt 1 26))
+      )
+
+  test "a wildcard let may be annotated with a slice type" $
+    ( signaturesAndBodiesOutcome "fn f() { let _: [i32]; }"
+    , signaturesAndBodiesOutcome "fn f(a: [i32; 5]) { let _: [i32] = a[1..3]; }"
+    , signaturesAndBodiesOutcome "fn f(a: [i32; 5]) { let (_): ([i32]) = a[1..3]; }"
+    , signaturesAndBodiesOutcome "fn f(s: &[i32]) { let _: [i32] = *s; }"
+    , signaturesAndBodiesOutcome "fn f(n: [[i32; 2]; 3]) { let _: [[i32; 2]] = n[1..]; }"
+    , signaturesAndBodiesOutcome "fn f(ms: &[&mut [i32]]) { let _: [&mut [i32]] = ms[..]; }"
+    , signaturesAndBodiesOutcome "fn f(qs: [qbit; 3]) { let _: [qbit] = qs[0..2]; }"
+    ) `shouldBe` (accepted, accepted, accepted, accepted, accepted, accepted, accepted)
+
+  test "the slice type of a wildcard let decides the open parts of its initializer's type" $
+    ( signaturesAndBodiesOutcome "fn f() { let _: [u8] = [1, 2][..]; }"
+    , signaturesAndBodiesOutcome "fn f() { let _: [u8] = [1, 300][..]; }"
+    , signaturesAndBodiesOutcome "fn f() { let v = []; let _: [i32] = v[..]; let x: [i32; 0] = v; }"
+    , signaturesAndBodiesOutcome "fn f() { let v = []; let _: [i32] = v[..]; let x: [bool; 0] = v; }"
+    , signaturesAndBodiesOutcome "fn f(y: [i32; 3]) { let mut a = return; let _: [i32] = y[a]; a = 0..2; }"
+    , signaturesAndBodiesOutcome "fn f(y: [i32; 3]) { let mut a = return; let _: [i32] = y[a]; a = 0; }"
+    ) `shouldBe`
+      ( accepted
+      , rejectedWith (IntegerLiteralOutOfRange 300 u8 (spanAt 1 28))
+      , accepted
+      , rejectedWith (TypeMismatch (array bool 0) (array i32 0) (spanAt 1 63))
+      , accepted
+      , rejectedWith (TypeMismatch (slice i32) i32 (spanAt 1 56))
+      )
+
+  test "a slice type annotates only a wildcard, and its element type must be sized" $
+    ( signaturesAndBodiesOutcome "fn f(s: &[i32]) { let x: [i32] = *s; }"
+    , signaturesAndBodiesOutcome "fn f(s: &[i32]) { let [_]: [i32] = *s; }"
+    , signaturesAndBodiesOutcome "fn f() { let _: ([i32], i32); }"
+    , signaturesAndBodiesOutcome "fn f() { let _: [[i32]]; }"
+    , signaturesAndBodiesOutcome "fn f() { let _: [affine qbit]; }"
+    ) `shouldBe`
+      ( rejectedWith (UnsizedValue (slice i32) (spanAt 1 26))
+      , rejectedWith (UnsizedValue (slice i32) (spanAt 1 28))
+      , rejectedWith (UnsizedValue (slice i32) (spanAt 1 18))
+      , rejectedWith (UnsizedValue (slice i32) (spanAt 1 18))
+      , rejectedWith (UnsupportedFeature "affine" (spanAt 1 18))
+      )
+
+  test "the initializer of a wildcard let with a slice type must have that type, without a coercion" $
+    ( signaturesAndBodiesOutcome "fn f(a: [i32; 5]) { let _: [i32] = a; }"
+    , signaturesAndBodiesOutcome "fn f(s: &[i32]) { let _: [i32] = s; }"
+    , signaturesAndBodiesOutcome "fn f(s: &[i32]) { let _: [i64] = *s; }"
+    , signaturesAndBodiesOutcome "fn f(a: [i32; 5]) { let _: [i32] = a[0]; }"
+    , signaturesAndBodiesOutcome "fn f(rs: &[&[i32; 2]]) { let _: [&[i32]] = rs[..]; }"
+    ) `shouldBe`
+      ( rejectedWith (TypeMismatch (slice i32) (array i32 5) (spanAt 1 36))
+      , rejectedWith (TypeMismatch (slice i32) (ref (slice i32)) (spanAt 1 34))
+      , rejectedWith (TypeMismatch (slice i64) (slice i32) (spanAt 1 34))
+      , rejectedWith (TypeMismatch (slice i32) i32 (spanAt 1 36))
+      , rejectedWith (TypeMismatch (slice (ref (slice i32))) (slice (ref (array i32 2))) (spanAt 1 44))
+      )
+
+  -- A slice type expected of a block, a branch or a break must not let it hold a slice.
+  test "a wildcard let with a slice type does not accept a slice that is held by value" $
+    ( signaturesAndBodiesOutcome "fn f(s: &[i32]) { let _: [i32] = { *s }; }"
+    , signaturesAndBodiesOutcome "fn f(c: bool, s: &[i32]) { let _: [i32] = if c { *s } else { *s }; }"
+    , signaturesAndBodiesOutcome "fn f(c: bool, s: &[i32]) { let _: [i32] = if c { return } else { *s }; }"
+    , signaturesAndBodiesOutcome "fn f(s: &[i32]) { let _: [i32] = loop { break *s; }; }"
+    , signaturesAndBodiesOutcome "fn f() { let _: [i32] = return; }"
+    , signaturesAndBodiesOutcome "fn f() { let _: [i32] = { return; }; }"
+    , signaturesAndBodiesOutcome "fn f() { let x; let _: [i32] = x; }"
+    ) `shouldBe`
+      ( rejectedWith (UnsizedValue (slice i32) (spanAt 1 36))
+      , rejectedWith (UnsizedValue (slice i32) (spanAt 1 50))
+      , rejectedWith (UnsizedValue (slice i32) (spanAt 1 66))
+      , rejectedWith (UnsizedValue (slice i32) (spanAt 1 47))
+      , rejectedWith (UnsizedValue (slice i32) (spanAt 1 25))
+      , rejectedWith (UnsizedValue (slice i32) (spanAt 1 25))
+      , rejectedWith (UnsizedValue (slice i32) (spanAt 1 14))
+      )
+
   test "a temporary tuple cannot hold a slice" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 5]) -> i32 { (a[1..3], 1).1 }"
       `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 29))
@@ -2264,6 +2893,18 @@ sliceTests = Test.do
   test "a block cannot produce a slice by value" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 5]) -> i32 { ({ a[0..2] })[0] }"
       `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 31))
+
+  test "a slice held by value is reported where it is, not where an earlier value of open type is" $
+    ( signaturesAndBodiesOutcome "fn f(s: &[i32]) { let a = [loop { }, *s]; }"
+    , signaturesAndBodiesOutcome "fn f(s: &[i32], y: [i32; 3]) { let mut i = return; let a = [y[i], *s]; i = 0..2; }"
+    , signaturesAndBodiesOutcome "fn f(s: &[i32], y: [i32; 3]) { let mut i = return; let r = y[i]..*s; i = 0..2; }"
+    , signaturesAndBodiesOutcome "fn f(s: &[i32]) { let a = [return, loop { break *s; }]; }"
+    ) `shouldBe`
+      ( rejectedWith (UnsizedValue (slice i32) (spanAt 1 38))
+      , rejectedWith (UnsizedValue (slice i32) (spanAt 1 67))
+      , rejectedWith (UnsizedValue (slice i32) (spanAt 1 66))
+      , rejectedWith (UnsizedValue (slice i32) (spanAt 1 49))
+      )
 
   test "a loop cannot break with a slice by value" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 5]) -> i32 { (loop { break a[0..2]; })[0] }"
@@ -2325,6 +2966,17 @@ sliceTests = Test.do
   test "a literal slice start past the length is reported before an end past it and before a backwards range" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 3]) { let s = &a[5..4]; }"
       `shouldBe` rejectedWith (IndexOutOfBounds 5 3 (spanAt 1 30))
+
+  test "an index or slice endpoint beyond the usize range is reported at the literal, not as out of bounds" $
+    [ signaturesAndBodiesOutcome "fn f(a: [i32; 3]) -> i32 { a[18446744073709551616] }"
+    , signaturesAndBodiesOutcome "fn f(a: [i32; 3]) -> i32 { a[18446744073709551616usize] }"
+    , signaturesAndBodiesOutcome "fn f(a: [i32; 3]) { let s = &a[18446744073709551616..2]; }"
+    , signaturesAndBodiesOutcome "fn f(a: [i32; 3]) { let s = &a[1..=18446744073709551616usize]; }" ]
+      `shouldBe`
+      [ rejectedWith (IntegerLiteralOutOfRange 18446744073709551616 usize (spanAt 1 30))
+      , rejectedWith (IntegerLiteralOutOfRange 18446744073709551616 usize (spanAt 1 30))
+      , rejectedWith (IntegerLiteralOutOfRange 18446744073709551616 usize (spanAt 1 32))
+      , rejectedWith (IntegerLiteralOutOfRange 18446744073709551616 usize (spanAt 1 36)) ]
 
   -- Waits for steps 8, 9 and 11 (references, calls and qalloc).
   -- test "a qubit slice lends its qubits in place" $
@@ -2396,7 +3048,70 @@ referenceTests = Test.do
 
   test "a borrow drops a qualifier that inference adds to its referent after the borrow" $
     bimap show (localBindingTypes "r") (signaturesAndBodiesTables "fn f() { let e = []; let r = &e; let b: [qbit; 0] = e; }")
-      `shouldBe` Right [ref (array (LeafPrimitiveType TypPrimQbit) 0)]
+      `shouldBe` Right [ref (array bareQbit 0)]
+
+  test "a qualifier that inference adds behind a reference does not keep the reference from fitting an unqualified type" $
+    ( signaturesAndBodiesOutcome "fn f() { let e = []; let r = &e; let b: [qbit; 0] = e; let rr = &r; let s: & &[qbit; 0] = rr; }"
+    , signaturesAndBodiesOutcome "fn f(q: &[qbit; 0]) { let e = []; let mut r = &e; let b: [qbit; 0] = e; r = q; }"
+    ) `shouldBe` (accepted, accepted)
+
+  test "a reference annotation leaves the qubits in the borrowed value's tuples, arrays and slices linear" $
+    ( bimap show (localBindingTypes "e") (signaturesAndBodiesTables "fn f() { let e = []; let r: &[(qbit, i32); 0] = &e; let b: [(qbit, i32); 0] = e; }")
+    , bimap show (localBindingTypes "e") (signaturesAndBodiesTables "fn f() { let e = []; let r: &[[qbit; 2]; 0] = &e; let b: [[qbit; 2]; 0] = e; }")
+    , signaturesAndBodiesOutcome "fn f(y: [qbit; 3]) { let mut a = return; let r: &[qbit] = &y[a]; a = 0..2; }"
+    ) `shouldBe`
+      ( Right [array (tuple [linearQbit, i32]) 0]
+      , Right [array (array linearQbit 2) 0]
+      , accepted
+      )
+
+  -- With `r: &[(qbit, i32); 0]` written, `p.0` is a `qbit` without a qualifier too.
+  test "a for over a borrowed array or slice gives no linear qubit, also when inference makes the array's qubits linear" $
+    ( signaturesAndBodiesOutcome "fn f() { let e = []; let r = &e; let b: [(qbit, i32); 0] = e; for p in r { let u: qbit = p.0; } }"
+    , signaturesAndBodiesOutcome "fn f() { let e = []; let r = &e[..]; let b: [(qbit, i32); 0] = e; for p in r { let u: qbit = p.0; } }"
+    ) `shouldBe`
+      ( rejectedWith (TypeMismatch linearQbit bareQbit (spanAt 1 90))
+      , rejectedWith (TypeMismatch linearQbit bareQbit (spanAt 1 94))
+      )
+
+  -- With `r: &[qbit; 3]` written, `r[0]` is a `qbit` without a qualifier too.
+  test "an index through a reference gives no linear qubit, also when inference makes the qubits linear after the borrow" $
+    ( signaturesAndBodiesOutcome "fn f(q: [qbit; 3]) { let x; let r = &x; x = q; let u: qbit = r[0]; }"
+    , signaturesAndBodiesOutcome "fn f(q: [qbit; 3]) { let x; let r = &x; let s = &r; x = q; let u: qbit = s[0]; }"
+    , signaturesAndBodiesOutcome "fn f(q: [(qbit, i32); 3]) { let x; let r = &x; x = q; let u: qbit = r[0].0; }"
+    , signaturesAndBodiesOutcome "fn f(q: [qbit; 3]) { let x; let r = &x; x = q; let u: qbit = r[..][0]; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize) { let e = []; let r = &e[..]; let b: [qbit; 0] = e; let u: qbit = r[i]; }"
+    ) `shouldBe`
+      ( rejectedWith (TypeMismatch linearQbit bareQbit (spanAt 1 62))
+      , rejectedWith (TypeMismatch linearQbit bareQbit (spanAt 1 74))
+      , rejectedWith (TypeMismatch linearQbit bareQbit (spanAt 1 69))
+      , rejectedWith (TypeMismatch linearQbit bareQbit (spanAt 1 62))
+      , rejectedWith (TypeMismatch linearQbit bareQbit (spanAt 1 82))
+      )
+
+  test "an index through a reference that waits for the index's type gives no linear qubit either" $
+    signaturesAndBodiesOutcome "fn f(q: [qbit; 3]) { let x; let r = &x; x = q; let mut a = return; let u: qbit = r[a]; a = 0; }"
+      `shouldBe` rejectedWith (TypeMismatch linearQbit bareQbit (spanAt 1 82))
+
+  test "a tuple index through a reference gives no linear qubit, also when inference makes the qubit linear after the borrow" $
+    ( signaturesAndBodiesOutcome "fn f(t: (qbit, i32)) { let x; let r = &x; x = t; let u: qbit = r.0; }"
+    , signaturesAndBodiesOutcome "fn f(t: (qbit, i32)) { let x; let r = &x; let s = &r; x = t; let u: qbit = s.0; }"
+    , signaturesAndBodiesOutcome "fn f(t: ([qbit; 2], i32)) { let x; let r = &x; x = t; let u: qbit = r.0[1]; }"
+    ) `shouldBe`
+      ( rejectedWith (TypeMismatch linearQbit bareQbit (spanAt 1 64))
+      , rejectedWith (TypeMismatch linearQbit bareQbit (spanAt 1 76))
+      , rejectedWith (TypeMismatch linearQbit bareQbit (spanAt 1 69))
+      )
+
+  test "a qubit reached through a reference can be borrowed, and a classical component read, when inference makes the qubit linear after the borrow" $
+    ( signaturesAndBodiesOutcome "fn f(q: [qbit; 3]) { let x; let r = &x; x = q; let u: &qbit = &r[0]; let v: &[qbit] = &r[1..]; }"
+    , signaturesAndBodiesOutcome "fn f(t: (qbit, i32)) { let x; let r = &x; x = t; let u: &qbit = &r.0; let n: i32 = r.1; }"
+    ) `shouldBe` (accepted, accepted)
+
+  test "an index or a tuple index of a borrowed array or tuple itself still gives a linear qubit" $
+    ( signaturesAndBodiesOutcome "fn f(q: [qbit; 3]) { let x; let r = &x; x = q; let u: qbit = x[0]; }"
+    , signaturesAndBodiesOutcome "fn f(t: (qbit, i32)) { let x; let r = &x; x = t; let u: qbit = x.0; }"
+    ) `shouldBe` (accepted, accepted)
 
   test "a reference annotation that types the borrowed array's qubits leaves them linear" $
     signaturesAndBodiesOutcome "fn f() -> [qbit; 0] { let a = []; let r: &[qbit; 0] = &a; a }" `shouldBe` accepted
@@ -2410,11 +3125,11 @@ referenceTests = Test.do
 
   test "a type mismatch shows a referenced type without qualifiers" $
     signaturesAndBodiesOutcome "fn f() { let a = []; let r = &a; let b: [qbit; 0] = a; let s: &[i32; 0] = r; }"
-      `shouldBe` rejectedWith (TypeMismatch (ref (array i32 0)) (ref (array (LeafPrimitiveType TypPrimQbit) 0)) (spanAt 1 75))
+      `shouldBe` rejectedWith (TypeMismatch (ref (array i32 0)) (ref (array bareQbit 0)) (spanAt 1 75))
 
   test "a borrow of a range drops the qualifier of its qubit endpoint" $
     signaturesAndBodiesOutcome "fn f(q: qbit) { let a = q..; let r: &i32 = &a; }"
-      `shouldBe` rejectedWith (TypeMismatch (ref i32) (ref (LeafRangeType FromRange (LeafPrimitiveType TypPrimQbit))) (spanAt 1 44))
+      `shouldBe` rejectedWith (TypeMismatch (ref i32) (ref (range FromRange bareQbit)) (spanAt 1 44))
 
   test "a mutable borrow is rejected when an inferred element type becomes a qubit" $
     signaturesAndBodiesOutcome "fn f() { let mut e = []; let r = &mut e; let b: [qbit; 0] = e; }"
@@ -2509,6 +3224,42 @@ referenceTests = Test.do
     signaturesAndBodiesOutcome "fn f(rr: & &mut i32) { let m = &mut **rr; }"
       `shouldBe` rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 32))
 
+  test "a type mismatch after a write, a mutable borrow or a reborrow through a shared reference is reported first" $
+    ( signaturesAndBodiesOutcome "fn f(r: &(i32, i32)) { r.0 = 5; let c: i32 = true; }"
+    , signaturesAndBodiesOutcome "fn f(r: &(i32, i32)) { let m = &mut r.0; let c: i32 = true; }"
+    , signaturesAndBodiesOutcome "fn inc(r: &mut i32) {} fn f(rs: &[&mut i32]) { inc(rs[0]); let c: i32 = true; }"
+    ) `shouldBe`
+      ( rejectedWith (TypeMismatch i32 bool (spanAt 1 46))
+      , rejectedWith (TypeMismatch i32 bool (spanAt 1 55))
+      , rejectedWith (TypeMismatch i32 bool (spanAt 1 73))
+      )
+
+  test "a type mismatch after a coercion to a mutable reference that passes a shared one is reported first" $
+    ( signaturesAndBodiesOutcome "fn f(x: &mut &i32) { let r: &mut i32 = x; let c: i32 = true; }"
+    , signaturesAndBodiesOutcome "fn inc(r: &mut i32) {} fn f(x: &mut &i32) { inc(x); let c: i32 = true; }"
+    , signaturesAndBodiesOutcome "fn f(x: &mut &i32, m: &mut i32) { let a: [&mut i32; 2] = [m, x]; let c: i32 = true; }"
+    ) `shouldBe`
+      ( rejectedWith (TypeMismatch i32 bool (spanAt 1 56))
+      , rejectedWith (TypeMismatch i32 bool (spanAt 1 66))
+      , rejectedWith (TypeMismatch i32 bool (spanAt 1 79))
+      )
+
+  test "a write through a shared reference before a coercion to a mutable reference that passes a shared one is reported first" $
+    signaturesAndBodiesOutcome "fn f(s: &i32, x: &mut &i32) { *s = 1; let r: &mut i32 = x; }"
+      `shouldBe` rejectedWith (AssignmentThroughSharedReference (spanAt 1 31))
+
+  test "an invalid cast or a repeated element that cannot be copied is reported before a write or a mutable borrow through a shared reference" $
+    ( signaturesAndBodiesOutcome "fn f(r: &(f64, i32), b: bool) { r.0 = b as f64; }"
+    , signaturesAndBodiesOutcome "fn f(r: &([&mut i32; 2], i32), m: &mut i32) { r.0 = [m; 2]; }"
+    , signaturesAndBodiesOutcome "fn f(r: &i32, b: bool) { *r = 1; let x = b as f64; }"
+    , signaturesAndBodiesOutcome "fn f(r: &(f64, i32), b: bool) { let m = &mut r.1; let x = b as f64; }"
+    ) `shouldBe`
+      ( rejectedWith (InvalidCast bool f64 (spanAt 1 39))
+      , rejectedWith (RepeatedElementNotCopyable (refMut i32) (spanAt 1 54))
+      , rejectedWith (InvalidCast bool f64 (spanAt 1 42))
+      , rejectedWith (InvalidCast bool f64 (spanAt 1 59))
+      )
+
   test "places reached through mutable references can be borrowed mutably" $
     signaturesAndBodiesOutcome "fn f(r: &mut (i32, i32), rr: &mut &mut i32) { let m = &mut r.0; let n = &mut **rr; }" `shouldBe` accepted
 
@@ -2600,6 +3351,14 @@ referenceTests = Test.do
 
   test "a mutable reference reached through mutable references can be reborrowed" $
     signaturesAndBodiesOutcome "fn inc(r: &mut i32) { *r += 1; } fn f(rs: &mut [&mut i32], rr: &mut &mut i32) { inc(rs[0]); inc(*rr); }" `shouldBe` accepted
+
+  test "of two array elements that cannot be reborrowed mutably, the first is reported" $
+    signaturesAndBodiesOutcome "fn f(m: &mut i32, rs: &[&mut i32]) { let a = [m, rs[0], rs[1]]; }"
+      `shouldBe` rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 50))
+
+  test "a later break value cannot reach the type of the earlier ones mutably through a shared reference inside it" $
+    signaturesAndBodiesOutcome "fn f(c: bool, m: &mut i32, x: &mut &i32) { let a = loop { if c { break m; } break x; }; }"
+      `shouldBe` rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 83))
 
   test "a tuple field at a call can reborrow a mutable reference reached through a mutable slice" $
     signaturesAndBodiesOutcome "fn g(p: (&mut i32, i32)) {} fn f(rs: &mut [&mut i32]) { g((rs[0], 2)); }" `shouldBe` accepted
@@ -2771,7 +3530,7 @@ sliceArgumentRecordsOnlyItsArrayToSliceCoercion : TypeTables -> Bool
 sliceArgumentRecordsOnlyItsArrayToSliceCoercion typeTables =
   case Data.SortedMap.toList typeTables.coercions of
     [(coercedNodeId, [ArrayToSlice 2])] =>
-      map show (lookup coercedNodeId typeTables.expressionTypes) == Just (show (ref (array i32 2)))
+      lookup coercedNodeId typeTables.expressionTypes == Just (ref (array i32 2))
     _ => False
 
 callTests : List TestResult
@@ -2857,7 +3616,7 @@ callTests = Test.do
 
   test "a callee that never finishes cannot be called" $
     signaturesAndBodiesOutcome "fn f() -> i32 { (return 1)(2) }"
-      `shouldBe` rejectedWith (NotCallable LeafNeverType (spanAt 1 17))
+      `shouldBe` rejectedWith (NotCallable never (spanAt 1 17))
 
   test "an integer literal cannot be called, and is shown with its default type" $
     signaturesAndBodiesOutcome "fn f() { 5(1); }"
@@ -3005,9 +3764,9 @@ conditionalTests = Test.do
     signaturesAndBodiesOutcome "fn f() { if 1 { } }"
       `shouldBe` rejectedWith (InvalidConditionType "if" i32 (spanAt 1 13))
 
-  test "a condition that is a reference to a type that nothing decides is reported where the type was created" $
+  test "a condition that is a reference to a type that nothing decides is reported at the condition" $
     signaturesAndBodiesOutcome "fn f(i: usize) { let a = []; let r = &a[i]; if r { } }"
-      `shouldBe` rejectedWith (CannotInferType (spanAt 1 22))
+      `shouldBe` rejectedWith (InvalidConditionType "if" (ref unknown) (spanAt 1 48))
 
   test "an unsuffixed integer condition that later becomes a bit is accepted" $
     signaturesAndBodiesOutcome "fn f() { let x = 1; if x { }; let b: bit = x; }" `shouldBe` accepted
@@ -3186,20 +3945,20 @@ forLoopTests = Test.do
 
   test "a range of floats cannot be iterated" $
     signaturesAndBodiesOutcome "fn f() { for x in 0.5..2.5 { } }"
-      `shouldBe` rejectedWith (NotIterable (LeafRangeType (BoundedRange RangeExclusive) f64) (spanAt 1 19))
+      `shouldBe` rejectedWith (NotIterable (range (BoundedRange RangeExclusive) f64) (spanAt 1 19))
 
   -- Waits for step 11 (rev).
   -- test "a reversed range of floats cannot be iterated" $
   --   signaturesAndBodiesOutcome "fn f() { for x in rev(0.5..2.5) { } }"
-  --     `shouldBe` rejectedWith (NotIterable (LeafRangeType (ReversedRange RangeExclusive) f64) (spanAt 1 19))
+  --     `shouldBe` rejectedWith (NotIterable (range (ReversedRange RangeExclusive) f64) (spanAt 1 19))
 
   test "a range of bools cannot be iterated" $
     signaturesAndBodiesOutcome "fn f(a: bool, b: bool) { for x in a..=b { } }"
-      `shouldBe` rejectedWith (NotIterable (LeafRangeType (BoundedRange RangeInclusive) bool) (spanAt 1 35))
+      `shouldBe` rejectedWith (NotIterable (range (BoundedRange RangeInclusive) bool) (spanAt 1 35))
 
   test "an unsuffixed integer range that later becomes a bit range cannot be iterated" $
     signaturesAndBodiesOutcome "fn f() { for i in 0..2 { let b: bit = i; } }"
-      `shouldBe` rejectedWith (NotIterable (LeafRangeType (BoundedRange RangeExclusive) bit) (spanAt 1 19))
+      `shouldBe` rejectedWith (NotIterable (range (BoundedRange RangeExclusive) bit) (spanAt 1 19))
 
   test "an iterable whose type nothing fixes is reported where it was created" $
     signaturesAndBodiesOutcome "fn f(k: usize) { let e = []; for x in e[k] { } }"
@@ -3226,23 +3985,23 @@ forLoopTests = Test.do
 
   test "a value that never finishes cannot be iterated" $
     signaturesAndBodiesOutcome "fn f() -> i32 { for i in return 1 { } 2 }"
-      `shouldBe` rejectedWith (NotIterable LeafNeverType (spanAt 1 26))
+      `shouldBe` rejectedWith (NotIterable never (spanAt 1 26))
 
   test "a local that holds a value that never finishes cannot be iterated unless other code decides its type" $
     ( signaturesAndBodiesOutcome "fn f() -> i32 { let r = return 1; for i in r { } 2 }"
     , signaturesAndBodiesOutcome "fn f() -> i32 { let r = return 1; let a: [u8; 2] = r; for i in r { } 2 }"
     ) `shouldBe`
-      ( rejectedWith (NotIterable LeafNeverType (spanAt 1 44))
+      ( rejectedWith (NotIterable never (spanAt 1 44))
       , accepted
       )
 
   test "a range whose start never finishes cannot be iterated" $
     signaturesAndBodiesOutcome "fn f() -> i32 { for i in (return 1).. { } 2 }"
-      `shouldBe` rejectedWith (NotIterable (LeafRangeType FromRange LeafNeverType) (spanAt 1 26))
+      `shouldBe` rejectedWith (NotIterable (range FromRange never) (spanAt 1 26))
 
   test "a stored range whose endpoints both never finish cannot be iterated" $
     signaturesAndBodiesOutcome "fn f() -> i32 { let r = (return 1)..(return 2); for i in r { } 3 }"
-      `shouldBe` rejectedWith (NotIterable (LeafRangeType (BoundedRange RangeExclusive) LeafNeverType) (spanAt 1 58))
+      `shouldBe` rejectedWith (NotIterable (range (BoundedRange RangeExclusive) never) (spanAt 1 58))
 
   test "a range with one integer endpoint can be iterated although the other never finishes" $
     signaturesAndBodiesOutcome "fn f() -> i32 { for i in (return 1)..3 { } for i in 0..(return 1) { } 2 }" `shouldBe` accepted
@@ -3252,7 +4011,7 @@ forLoopTests = Test.do
     , signaturesAndBodiesOutcome "fn f() -> i32 { for i in (return 1).. { let b: bool = i; } 2 }"
     ) `shouldBe`
       ( accepted
-      , rejectedWith (NotIterable (LeafRangeType FromRange bool) (spanAt 1 26))
+      , rejectedWith (NotIterable (range FromRange bool) (spanAt 1 26))
       )
 
   test "a range stored in a local can be iterated" $
@@ -3286,7 +4045,7 @@ forLoopTests = Test.do
 
   test "a for loop over a reference to an array of qubit ranges binds unqualified range references" $
     signaturesAndBodiesOutcome "fn f(q: qbit) { let a = [q..]; for x in &a { let r: &i32 = x; } }"
-      `shouldBe` rejectedWith (TypeMismatch (ref i32) (ref (LeafRangeType FromRange (LeafPrimitiveType TypPrimQbit))) (spanAt 1 60))
+      `shouldBe` rejectedWith (TypeMismatch (ref i32) (ref (range FromRange bareQbit)) (spanAt 1 60))
 
   test "a for variable named like a constant whose type has one value is an irrefutable pattern" $
     ( signaturesAndBodiesOutcome "const UNIT: () = (); fn f() { for UNIT in [(), ()] { } }"
@@ -3308,11 +4067,11 @@ rangeTests = Test.do
     bimap show (\typeTables => map (\bindingName => localBindingTypes bindingName typeTables) ["r1", "r2", "r3", "r4", "r5"])
       (signaturesAndBodiesTables "fn f(a: i32, b: i32) { let r1 = a..b; let r2 = a..=b; let r3 = 1..; let r4 = ..5; let r5 = ..=5; }")
       `shouldBe` Right
-        [ [LeafRangeType (BoundedRange RangeExclusive) i32]
-        , [LeafRangeType (BoundedRange RangeInclusive) i32]
-        , [LeafRangeType FromRange i32]
-        , [LeafRangeType (ToRange RangeExclusive) i32]
-        , [LeafRangeType (ToRange RangeInclusive) i32]
+        [ [range (BoundedRange RangeExclusive) i32]
+        , [range (BoundedRange RangeInclusive) i32]
+        , [range FromRange i32]
+        , [range (ToRange RangeExclusive) i32]
+        , [range (ToRange RangeInclusive) i32]
         ]
 
   test "range endpoints must have one type" $
@@ -3335,7 +4094,7 @@ rangeTests = Test.do
 
   test "a range's literal start takes the end's type" $
     bimap show (localBindingTypes "r") (signaturesAndBodiesTables "fn f(a: u8) { let r = 0..a; }")
-      `shouldBe` Right [LeafRangeType (BoundedRange RangeExclusive) u8]
+      `shouldBe` Right [range (BoundedRange RangeExclusive) u8]
 
   test "range endpoints need not be integers" $
     signaturesAndBodiesOutcome "fn f(b: bit) { let r1 = true..false; let r2 = 1.0..2.5; let r3 = ..b; }"
@@ -3343,23 +4102,23 @@ rangeTests = Test.do
 
   test "a full range is a usize range" $
     bimap show (localBindingTypes "r") (signaturesAndBodiesTables "fn f() { let r = ..; }")
-      `shouldBe` Right [LeafRangeType FullRange usize]
+      `shouldBe` Right [range FullRange usize]
 
   test "ranges of the same shape join" $
     bimap show (localBindingTypes "r") (signaturesAndBodiesTables "fn f(c: bool) { let r = if c { 0..2 } else { 1..3 }; }")
-      `shouldBe` Right [LeafRangeType (BoundedRange RangeExclusive) i32]
+      `shouldBe` Right [range (BoundedRange RangeExclusive) i32]
 
   test "ranges of different shapes do not join" $
     signaturesAndBodiesOutcome "fn f(c: bool) { let r = if c { 0..2 } else { 1..=3 }; }"
-      `shouldBe` rejectedWith (TypeMismatch (LeafRangeType (BoundedRange RangeExclusive) i32) (LeafRangeType (BoundedRange RangeInclusive) i32) (spanAt 1 46))
+      `shouldBe` rejectedWith (TypeMismatch (range (BoundedRange RangeExclusive) i32) (range (BoundedRange RangeInclusive) i32) (spanAt 1 46))
 
   test "a range is not its element type" $
     signaturesAndBodiesOutcome "fn f() { let x = 0..2; let y: i32 = x; }"
-      `shouldBe` rejectedWith (TypeMismatch i32 (LeafRangeType (BoundedRange RangeExclusive) i32) (spanAt 1 37))
+      `shouldBe` rejectedWith (TypeMismatch i32 (range (BoundedRange RangeExclusive) i32) (spanAt 1 37))
 
   test "a range whose start is ! takes the end's type" $
     bimap show (localBindingTypes "r") (signaturesAndBodiesTables "fn f() -> i32 { let r = (return 1)..5u8; }")
-      `shouldBe` Right [LeafRangeType (BoundedRange RangeExclusive) u8]
+      `shouldBe` Right [range (BoundedRange RangeExclusive) u8]
 
   test "a range end of type ! fits the start's type" $
     signaturesAndBodiesOutcome "fn f() -> i32 { let r = 0..(return 1); }" `shouldBe` accepted
@@ -3437,7 +4196,7 @@ blockTests = Test.do
 
   test "an unreachable generated return is recorded as ! and its value as ()" $
     bimap show
-      (\typeTables => (length (filter (== unit) (values typeTables.expressionTypes)), length (filter (== LeafNeverType) (values typeTables.expressionTypes))))
+      (\typeTables => (length (filter (== unit) (values typeTables.expressionTypes)), length (filter (== never) (values typeTables.expressionTypes))))
       (signaturesAndBodiesTables "fn f(c: bool) -> i32 { if c { return 1; } else { return 2; }; }")
       `shouldBe` Right (1, 4)
 
@@ -3582,7 +4341,7 @@ patternTests = Test.do
 
   test "a constant pattern does not match a reference to a diverging value" $
     signaturesAndBodiesOutcome "const UNIT: &() = &(); fn f() { let UNIT = &return; }"
-      `shouldBe` rejectedWith (TypeMismatch (ref LeafNeverType) (ref unit) (spanAt 1 37))
+      `shouldBe` rejectedWith (TypeMismatch (ref never) (ref unit) (spanAt 1 37))
 
   test "a constant pattern that does not match every value is refutable for a diverging value too" $
     signaturesAndBodiesOutcome "const ONE: i32 = 1; fn f() { let ONE = return; }"
@@ -3644,9 +4403,9 @@ patternTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let (a, [b, c]) = (1, 2); }"
       `shouldBe` rejectedWith (PatternShapeMismatch "array" i32 (spanAt 1 18))
 
-  test "a value of the wrong shape with a still open part cannot be shown" $
+  test "a value of the wrong shape is shown with its open part as `_`" $
     signaturesAndBodiesOutcome "fn f() { let (a, b) = []; }"
-      `shouldBe` rejectedWith (CannotInferType (spanAt 1 14))
+      `shouldBe` rejectedWith (PatternShapeMismatch "tuple" (array unknown 0) (spanAt 1 14))
 
   test "an array pattern splits an array of qubits" $
     signaturesAndBodiesOutcome "fn f(qs: [qbit; 2]) -> (qbit, qbit) { let [q0, q1] = qs; (q0, q1) }" `shouldBe` accepted
@@ -3661,9 +4420,9 @@ patternTests = Test.do
     signaturesAndBodiesOutcome "fn f(i: usize) { let e = []; let [a, b] = e[i]; let x: [bool; 3] = e[i]; }"
       `shouldBe` rejectedWith (TypeMismatch (array bool 3) (array bool 2) (spanAt 1 68))
 
-  test "pattern parts that nothing fixes are reported at the let pattern" $
+  test "pattern parts that nothing fixes are reported at the first let whose type holds them" $
     signaturesAndBodiesOutcome "fn f(i: usize) { let e = []; let (a, b) = e[i]; }"
-      `shouldBe` rejectedWith (CannotInferType (spanAt 1 34))
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 22))
 
   -- As in Rust, a diverging value takes the pattern's shape, and other code decides its parts.
   test "a diverging value matches tuple, array and unit patterns when later code decides the parts" $
@@ -3679,7 +4438,7 @@ patternTests = Test.do
       (signaturesAndBodiesTables "fn f() -> i32 { let (a, b) = return 1; let c: (u8, bool) = (a, b); 2 }")
       `shouldBe` Right ([u8], [bool])
 
-  test "parts of a diverging value that nothing decides are reported at the let pattern" $
+  test "parts of a diverging value that nothing decides are reported at the first let whose type holds them" $
     ( signaturesAndBodiesOutcome "fn f() { let (a, b) = return; }"
     , signaturesAndBodiesOutcome "fn f() { let (_, _) = return; }"
     , signaturesAndBodiesOutcome "fn f() -> i32 { let [] = return 1; }"
@@ -3692,13 +4451,13 @@ patternTests = Test.do
       , rejectedWith (CannotInferType (spanAt 1 21))
       , rejectedWith (CannotInferType (spanAt 1 14))
       , rejectedWith (CannotInferType (spanAt 1 14))
-      , rejectedWith (CannotInferType (spanAt 1 30))
+      , rejectedWith (CannotInferType (spanAt 1 14))
       )
 
   test "a name or a wildcard that matches a diverging value has the type `!` when nothing decides it" $
     bimap show (\typeTables => (localBindingTypes "a" typeTables, localBindingTypes "b" typeTables))
       (signaturesAndBodiesTables "fn f() -> i32 { let _ = return 1; let a = return 2; let (b, _) = (return 3, return 4); }")
-      `shouldBe` Right ([LeafNeverType], [LeafNeverType])
+      `shouldBe` Right ([never], [never])
 
   -- As in Rust, `!` coerces to any type, so a diverging value leaves the type of what holds it
   -- open, and that type is `!` only when no other code decides it.
@@ -3740,7 +4499,7 @@ patternTests = Test.do
     ( signaturesAndBodiesOutcome "fn f() { let a = &return; let b: &i32 = a; }"
     , signaturesAndBodiesOutcome "fn f() { let a = &(return, 1); let b = !a.0; }"
     ) `shouldBe`
-      ( rejectedWith (TypeMismatch (ref i32) (ref LeafNeverType) (spanAt 1 41))
+      ( rejectedWith (TypeMismatch (ref i32) (ref never) (spanAt 1 41))
       , rejectedWith (CannotInferType (spanAt 1 14))
       )
 
@@ -3771,14 +4530,14 @@ patternTests = Test.do
     , signaturesAndBodiesOutcome "fn f() { let y = [return]; let x: i32 = y; }"
     , signaturesAndBodiesOutcome "fn f() { let x = !(return, 1); }"
     ) `shouldBe`
-      ( rejectedWith (TypeMismatch i32 (tuple [LeafNeverType, bool]) (spanAt 1 23))
-      , rejectedWith (TypeMismatch i32 (array LeafNeverType 1) (spanAt 1 41))
-      , rejectedWith (InvalidUnaryOperand "!" (tuple [LeafNeverType, i32]) (spanAt 1 18))
+      ( rejectedWith (TypeMismatch i32 (tuple [never, bool]) (spanAt 1 23))
+      , rejectedWith (TypeMismatch i32 (array never 1) (spanAt 1 41))
+      , rejectedWith (InvalidUnaryOperand "!" (tuple [never, i32]) (spanAt 1 18))
       )
 
   test "a reference to a diverging value does not take the pattern's shape" $
     signaturesAndBodiesOutcome "fn f() { let (a, b) = &return; }"
-      `shouldBe` rejectedWith (PatternShapeMismatch "tuple" (ref LeafNeverType) (spanAt 1 14))
+      `shouldBe` rejectedWith (PatternShapeMismatch "tuple" (ref never) (spanAt 1 14))
 
   -- As in Rust, a tuple, array or unit pattern looks through the references around its value.
   test "a tuple pattern on a reference binds references to the components" $
@@ -3972,6 +4731,10 @@ quantumUsageTests = Test.do
   test "a linear qualifier is checked against the binding's defaulted type" $
     signaturesAndBodiesOutcome "fn f() { let linear x = 5; }"
       `shouldBe` rejectedWith (InvalidQuantumQualifier "linear" i32 (spanAt 1 14))
+
+  test "a linear qualifier is checked in turn with the other deferred type rules" $
+    (signaturesAndBodiesOutcome "fn f() { let linear n = 5; let b = 1; let c = b + b; let d: bit = c; }", signaturesAndBodiesOutcome "fn f() { let b = 1; let c = b + b; let linear n = 5; let d: bit = c; }")
+      `shouldBe` (rejectedWith (InvalidQuantumQualifier "linear" i32 (spanAt 1 14)), rejectedWith (InvalidBinaryOperands "+" bit bit (spanAt 1 29)))
 
   test "an affine qualifier written in a let annotation is unsupported in stage 1" $
     signaturesAndBodiesOutcome "fn f(q: qbit) { let r: affine qbit = q; }"
@@ -4245,7 +5008,7 @@ mutableArrayBorrowRecordsBothReferenceCoercionsInOrder : TypeTables -> Bool
 mutableArrayBorrowRecordsBothReferenceCoercionsInOrder typeTables =
   case Data.SortedMap.toList typeTables.coercions of
     [(coercedNodeId, [MutableToSharedReference, ArrayToSlice 2])] =>
-      map show (lookup coercedNodeId typeTables.expressionTypes) == Just (show (refMut (array i32 2)))
+      lookup coercedNodeId typeTables.expressionTypes == Just (refMut (array i32 2))
     _ => False
 
 referenceToMutableReferenceRecordsBothCoercionsInOrder : TypeTables -> Bool
@@ -4578,6 +5341,23 @@ referenceJoinTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let a = [&[1, 2], &[3]]; }"
       `shouldBe` rejectedWith (TypeMismatch (ref (array i32 2)) (ref (array i32 1)) (spanAt 1 28))
 
+  test "a repeated element takes the reference type of the elements in the earlier array" $
+    bimap show (localBindingTypes "a") (signaturesAndBodiesTables "fn f(s: &[i32]) { let a = [[s, s], [&[1, 2]; 2]]; }")
+      `shouldBe` Right [array (array (ref (slice i32)) 2) 2]
+
+  -- The one coercion is that of `m`.
+  test "a block that never finishes is not coerced to the type of the elements around it" $
+    bimap show (\typeTables => length (values typeTables.coercions)) (signaturesAndBodiesTables "fn f(m: &mut i32, s: &i32) { let a = [m, { return; }, s]; }")
+      `shouldBe` Right 1
+
+  test "a loop that never finishes behind two borrows keeps its own type" $
+    signaturesAndBodiesOutcome "fn f(x: i32) { let a = [&&x, &&loop { }]; }"
+      `shouldBe` rejectedWith (TypeMismatch (ref (ref i32)) (ref (ref never)) (spanAt 1 30))
+
+  test "a break value under a - in a loop that is joined with earlier values must not be a reference" $
+    signaturesAndBodiesOutcome "fn f(r: &i32) { let a = [1, loop { break -{ r }; }]; }"
+      `shouldBe` rejectedWith (TypeMismatch i32 (ref i32) (spanAt 1 43))
+
   test "a reference to an array and a mutable slice reference do not join" $
     signaturesAndBodiesOutcome "fn f(a: &[i32; 2], m: &mut [i32]) { let xs = [a, m]; }"
       `shouldBe` rejectedWith (TypeMismatch (ref (array i32 2)) (refMut (slice i32)) (spanAt 1 50))
@@ -4682,9 +5462,9 @@ mathPreludeTests = Test.do
     signaturesAndBodiesOutcome "fn f(x: f64) { let a: f64 = sin(x); let b: f64 = cos(x); let c: f64 = tan(x); let d: f64 = asin(x); let e: f64 = acos(x); let f: f64 = atan(x); let g: f64 = exp(x); let h: f64 = ln(x); let i: f64 = log2(x); let j: f64 = log10(x); let k: f64 = sqrt(x); }"
       `shouldBe` accepted
 
-  test "a transcendental call does not widen an f32 argument" $
-    signaturesAndBodiesOutcome "fn f(x: f32) { let y = sin(x); }"
-      `shouldBe` rejectedWith (TypeMismatch f64 f32 (spanAt 1 28))
+  test "a transcendental call on an f32 gives an f32" $
+    bimap show (localBindingTypes "y") (signaturesAndBodiesTables "fn f(x: f32) { let y = sin(x); }")
+      `shouldBe` Right [f32]
 
   test "min checks both arguments against the same overload" $
     signaturesAndBodiesOutcome "fn f(x: i32, y: i64) { let z = min(x, y); }"
@@ -4701,6 +5481,14 @@ mathPreludeTests = Test.do
   test "turns does not return an ordinary float, and defaults to angle32" $
     signaturesAndBodiesOutcome "fn f() -> f64 { turns(1, 4) }"
       `shouldBe` rejectedWith (TypeMismatch f64 angle32 (spanAt 1 17))
+
+  test "turns rejects a float numerator or denominator" $
+    ( rejected (signaturesAndBodiesOutcome "fn f() -> angle64 { turns(1.5, 4) }")
+    , rejected (signaturesAndBodiesOutcome "fn f(d: f32) -> angle64 { turns(1, d) }")
+    ) `shouldBe`
+      ( True
+      , True
+      )
 
 -- Function values and the effect order: a provided effect
 -- satisfies a required one when classical ≤ uncompsafe ≤ unitary ≤
@@ -4884,7 +5672,7 @@ unreachableBreakTests = Test.do
 
   test "a break whose value never finishes is checked against the loop's expected type" $
     signaturesAndBodiesOutcome "fn f() -> i32 { loop { break (break 1, true); } }"
-      `shouldBe` rejectedWith (TypeMismatch i32 (tuple [LeafNeverType, bool]) (spanAt 1 30))
+      `shouldBe` rejectedWith (TypeMismatch i32 (tuple [never, bool]) (spanAt 1 30))
 
   -- The constant in this test and the next is cyclic, so waiting for it would be
   -- reported as CyclicDeclaration instead of the mismatch.
@@ -4954,6 +5742,41 @@ unreachableBreakTests = Test.do
     signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { let x = loop { if c { break 1; } let y: i32 = loop { return 2; }; }; }"
       `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 22))
 
+  test "an earlier break lets the outer loop finish even when an inner loop joined with an earlier value never finishes" $
+    signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { loop { if c { break; } let a = [1, loop { return 1; }]; }; }"
+      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 22))
+
+  test "an earlier break of the outer loop does not let an inner loop finish whose only break value never finishes" $
+    ( signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { loop { if c { break; } let y: i32 = { let x = loop { break return 1; }; }; } 2 }"
+    , signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { loop { if c { break; } let y: i32 = { let a = [1, loop { break return 1; }]; }; } 2 }"
+    , signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { loop { if c { break; } let y: i32 = { let x: i32 = loop { break return 1; }; }; } 2 }"
+    ) `shouldBe` (accepted, accepted, accepted)
+
+  test "a borrowed block, if or loop whose value never finishes takes the type that later code decides" $
+    ( signaturesAndBodiesOutcome "fn f() { let r = &{ return }; let x: &i32 = r; }"
+    , signaturesAndBodiesOutcome "fn f(c: bool) { let r = &if c { return; } else { return; }; let x: &i32 = r; }"
+    , signaturesAndBodiesOutcome "fn f() { let r = &loop { break return; }; let x: &i32 = r; }"
+    , signaturesAndBodiesOutcome "fn f() { let r = &return; let x: &i32 = r; }"
+    ) `shouldBe`
+      ( accepted
+      , accepted
+      , accepted
+      , rejectedWith (TypeMismatch (ref i32) (ref never) (spanAt 1 41))
+      )
+
+  test "a loop is recorded as ! where a type is expected of it only when it has no break" $
+    ( bimap show (\typeTables => length (filter (== i32) (values typeTables.expressionTypes)))
+        (signaturesAndBodiesTables "fn f() { let x: i32 = loop { return; }; }")
+    , bimap show (\typeTables => length (filter (== i32) (values typeTables.expressionTypes)))
+        (signaturesAndBodiesTables "fn f() { let x: i32 = loop { break return; }; }")
+    ) `shouldBe` (Right 0, Right 1)
+
+  -- The 5 and the loop are the only expressions that can have the type i32.
+  test "a loop between a value that never finishes and an integer takes the integer's type" $
+    bimap show (\typeTables => length (filter (== i32) (values typeTables.expressionTypes)))
+      (signaturesAndBodiesTables "fn f() { let a = [return, loop { break return; }, 5]; }")
+      `shouldBe` Right 2
+
   test "a break in a reference compound-assigned after a target that diverges is checked against the loop's expected type" $
     signaturesAndBodiesOutcome "fn f() -> i32 { let mut a = [0]; loop { a[{ return 0; 0 }] += &{ break true; 0 }; } }"
       `shouldBe` rejectedWith (TypeMismatch i32 bool (spanAt 1 72))
@@ -5014,6 +5837,18 @@ unreachableBreakTests = Test.do
     signaturesAndBodiesOutcome "fn f() -> i32 { let x = loop { break loop { return 1; break 2; }; }; }"
       `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 15))
 
+  test "a break inside the value of another break that never finishes lets their loop finish" $
+    signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { let x = loop { break { if c { break 2; } return 1; }; }; }"
+      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 22))
+
+  test "a break inside the value of another break that never finishes lets their loop with an expected type finish" $
+    signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { let x: i32 = loop { break { if c { break 2; } return 1; }; }; }"
+      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 22))
+
+  test "a break inside the value of another break that never finishes lets their loop joined with an earlier value finish" $
+    signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { let x = [&1, loop { break { if c { break &2; } return 1; }; }]; }"
+      `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 22))
+
   test "a loop with an expected type and only unreachable breaks is recorded with that type" $
     bimap show (\typeTables => length (filter (== u8) (values typeTables.expressionTypes)))
       (signaturesAndBodiesTables "fn f() -> i32 { let x: u8 = loop { return 1; break 2; }; 3 }")
@@ -5071,7 +5906,7 @@ storedRangeIndexTests = Test.do
   -- Waits for step 11 (rev).
   -- test "a reversed range stored in a local cannot index an array" $
   --   signaturesAndBodiesOutcome "fn f(a: [i32; 3]) { let r = rev(0usize..2usize); let s = &a[r]; }"
-  --     `shouldBe` rejectedWith (TypeMismatch usize (LeafRangeType (ReversedRange RangeExclusive) usize) (spanAt 1 61))
+  --     `shouldBe` rejectedWith (TypeMismatch usize (range (ReversedRange RangeExclusive) usize) (spanAt 1 61))
 
   test "empty slices may start at the array's end" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 3]) { let s: &[i32] = &a[3..3]; let t: &[i32] = &a[3..]; }"
@@ -5083,11 +5918,11 @@ storedRangeIndexTests = Test.do
 
   test "indexing makes a stored open range a usize range" $
     bimap show (localBindingTypes "r") (signaturesAndBodiesTables "fn f(a: [i32; 3]) -> i32 { let r = 1..; a[r][0] }")
-      `shouldBe` Right [LeafRangeType FromRange usize]
+      `shouldBe` Right [range FromRange usize]
 
   test "a stored range with non-usize endpoints cannot index an array" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 3]) -> i32 { let r = 0u64..2u64; a[r][0] }"
-      `shouldBe` rejectedWith (TypeMismatch (LeafRangeType (BoundedRange RangeExclusive) usize) (LeafRangeType (BoundedRange RangeExclusive) u64) (spanAt 1 50))
+      `shouldBe` rejectedWith (TypeMismatch (range (BoundedRange RangeExclusive) usize) (range (BoundedRange RangeExclusive) u64) (spanAt 1 50))
 
 invalidIterationOperandTests : List TestResult
 invalidIterationOperandTests = Test.do
@@ -5220,16 +6055,20 @@ arrayLengthTypeTests = Test.do
     arrayLengthOutcome "fn f() -> i32 { loop { qalloc(()); } }"
       `shouldBe` rejectedWith (IncorrectArrayLengthType unit (spanAt 1 31))
 
-  test "an array length whose own type is open cannot be inferred" $
+  test "an array length whose type has an open part is not a usize" $
     arrayLengthOutcome "fn f() -> i32 { loop { qalloc([]); } }"
-      `shouldBe` rejectedWith (CannotInferType (spanAt 1 31))
+      `shouldBe` rejectedWith (IncorrectArrayLengthType (array unknown 0) (spanAt 1 31))
 
   test "an unsuffixed literal length must fit usize" $
     arrayLengthOutcome "fn f() -> i32 { loop { qalloc(18446744073709551616); } }"
       `shouldBe` rejectedWith (IntegerLiteralOutOfRange 18446744073709551616 usize (spanAt 1 31))
 
-  test "a suffixed literal length must first fit its own type" $
+  test "a suffixed literal length's wrong type is reported before its range" $
     arrayLengthOutcome "fn f() -> i32 { loop { qalloc(256u8); } }"
+      `shouldBe` rejectedWith (IncorrectArrayLengthType u8 (spanAt 1 31))
+
+  test "a suffixed literal inside a length must fit its own type" $
+    arrayLengthOutcome "fn f() -> i32 { loop { qalloc(256u8 as usize); } }"
       `shouldBe` rejectedWith (IntegerLiteralOutOfRange 256 u8 (spanAt 1 31))
 
   test "a negated literal is not a length" $
@@ -5253,7 +6092,8 @@ arrayLengthTypeTests = Test.do
       `shouldBe` rejectedWith (TypeMismatch usize u8 (spanAt 1 44))
 
   test "a length that never produces a value has no wrong type" $
-    arrayLengthOutcome "fn f() -> i32 { loop { qalloc((loop {}, 1).0); } }" `shouldBe` accepted
+    ( arrayLengthOutcome "fn f() -> i32 { loop { qalloc((loop {}, 1).0); } }", arrayLengthOutcome "fn f() -> i32 { loop { qalloc(!loop {}); } }" )
+      `shouldBe` (accepted, accepted)
 
 -- A length is checked apart from the body it is written in. Post-parse validation rejects a
 -- jump out of an array length or a repeat count, so only a `qalloc` count can hold one here.

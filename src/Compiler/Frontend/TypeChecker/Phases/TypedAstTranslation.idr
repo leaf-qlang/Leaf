@@ -57,8 +57,6 @@ translatePattern (MkAstNode patternInfo (MkProvenanceMetadata provenance) patter
         PatternPath (translatePath valuePath)
       PatternLiteral literal =>
         PatternLiteral (translateAstNode literal)
-      PatternParenthesized innerPattern =>
-        unreachable __FILE__ {function = "translatePattern"} {reason = "parenthesized patterns should have been removed during desugaring"}
       PatternTuple elementPatterns =>
         PatternTuple (map recur elementPatterns)
       PatternArray elementPatterns =>
@@ -94,20 +92,16 @@ mutual
   translateExpressionNode expression =
     case expression of
       ExprLiteral literal => ExprLiteral (translateAstNode literal)
-      ExprName name => ExprName (translateName name)
+      ExprPlace placeNode => ExprPlace (translatePlaceNode placeNode)
       ExprPath path => ExprPath (translatePath path)
       ExprBuiltin builtin => ExprBuiltin builtin
       ExprSelf selfReceiver => ExprSelf selfReceiver
-      ExprParenthesized inner => unreachable __FILE__ {function = "translateExpressionNode"} {reason = "parenthesized expressions should have been removed during desugaring"}
       ExprTuple elements => ExprTuple (map translateNestedExpression elements)
       ExprArray elements => ExprArray (map translateNestedExpression elements)
       ExprRepeatedArray element count => ExprRepeatedArray (translateNestedExpression element) (translateNestedExpression count)
       ExprStructLiteral path fields => notImplemented __FILE__ {function = "translateExpressionNode"} {feature = "ExprStructLiteral"}
       ExprCall callee arguments => ExprCall (translateNestedExpression callee) (map translateNestedExpression arguments)
       ExprMethodCall receiver name arguments => ExprMethodCall (translateNestedExpression receiver) (translateMemberName name) (map translateNestedExpression arguments)
-      ExprField object name => ExprField (translateNestedExpression object) (translateMemberName name)
-      ExprTupleIndex tuple indexText => ExprTupleIndex (translateNestedExpression tuple) indexText
-      ExprIndex object index => ExprIndex (translateNestedExpression object) (translateNestedExpression index)
       ExprUnary operator operand => ExprUnary (translateAstNode operator) (translateNestedExpression operand)
       ExprBinary operator left right => ExprBinary (translateAstNode operator) (translateNestedExpression left) (translateNestedExpression right)
       ExprRange start operator end => ExprRange (map translateNestedExpression start) (translateAstNode operator) (map translateNestedExpression end)
@@ -144,7 +138,7 @@ mutual
         MkClassicalIfNode
           (translateNestedExpression ifCondition)
           (translateBlockExpression ifThenBlock)
-          (map translateElseNode ifElseBranch)
+          (translateElseNode ifElseBranch)
         where
           translateElseNode : ClassicalElseNode ResolvedAstPhase -> ClassicalElseNode TypedAstPhase
           translateElseNode (ElseBlock elseBlock) =
@@ -182,8 +176,6 @@ mutual
           TyPath (translatePath typePath)
         TyUnit =>
           TyUnit
-        TyParenthesized innerType =>
-          unreachable __FILE__ {function = "translateType"} {reason = "parenthesized types should have been removed during desugaring"}
         TyTuple elementTypes =>
           TyTuple (map translateNestedType elementTypes)
         TyArray elementType sizeExpression =>
@@ -269,26 +261,14 @@ mutual
   translateLetInitializer (MkLetInitializerNode marker value) =
     MkLetInitializerNode (translateAstNode marker) (translateExpression value)
 
-  translateAssignmentTarget : ResolvedAstNode (AssignmentTargetNode ResolvedAstPhase) -> TypedAstNode (AssignmentTargetNode TypedAstPhase)
-  translateAssignmentTarget (MkAstNode assignmentTargetAstInfo (MkProvenanceMetadata provenance) assignmentTargetNode) =
-    translateNode assignmentTargetAstInfo (MkProvenanceMetadata provenance) $
-      case assignmentTargetNode of
-        AssignTargetName targetName =>
-          AssignTargetName (translateName targetName)
-        AssignTargetIndex targetObject indexExpression =>
-          AssignTargetIndex
-            (translateExpression targetObject)
-            (translateExpression indexExpression)
-        AssignTargetField targetObject fieldName =>
-          AssignTargetField
-            (translateExpression targetObject)
-            (translateMemberName fieldName)
-        AssignTargetTupleIndex targetObject tupleIndexRawText =>
-          AssignTargetTupleIndex
-            (translateExpression targetObject)
-            tupleIndexRawText
-        AssignTargetDereference targetReference =>
-          AssignTargetDereference (translateExpression targetReference)
+  translatePlaceNode : PlaceNode ResolvedAstPhase -> PlaceNode TypedAstPhase
+  translatePlaceNode placeNode =
+    case placeNode of
+      PlaceName name => PlaceName (translateName name)
+      PlaceIndex indexedObject index => PlaceIndex (translateExpression indexedObject) (translateExpression index)
+      PlaceField fieldObject fieldName => PlaceField (translateExpression fieldObject) (translateMemberName fieldName)
+      PlaceTupleIndex indexedTuple tupleIndexRawText => PlaceTupleIndex (translateExpression indexedTuple) tupleIndexRawText
+      PlaceDereference dereferencedReference => PlaceDereference (translateExpression dereferencedReference)
 
   translateStatement : Statement ResolvedAstPhase -> Statement TypedAstPhase
   translateStatement (MkAstNode statementAstInfo (MkProvenanceMetadata provenance) statementNode) =
@@ -301,10 +281,10 @@ mutual
               (translatePattern pattern)
               (map (\ty => translateType (assert_smaller statementNode ty)) typeAnnotation)
               (map (\init => translateLetInitializer (assert_smaller statementNode init)) initializer)
-        StatementAssignment (MkAssignmentNode assignmentTarget assignmentOperator assignmentValue) =>
+        StatementAssignment (MkAssignmentNode (MkAstNode targetInfo targetMetadata targetNode) assignmentOperator assignmentValue) =>
           StatementAssignment $
             MkAssignmentNode
-              (translateAssignmentTarget assignmentTarget)
+              (translateNode targetInfo targetMetadata (translatePlaceNode targetNode))
               (translateAstNode assignmentOperator)
               (translateExpression assignmentValue)
         StatementSemiExpression statementExpression =>
@@ -366,10 +346,10 @@ translateItem (MkAstNode itemInfo (MkProvenanceMetadata provenance) item) =
                 (map translateAttribute functionAttributes)
                 (map translateAstNode functionVisibility)
                 (map translateAstNode functionConstness)
-                (map translateAstNode functionEffect)
+                (translateAstNode functionEffect)
                 (translateName functionName)
                 (map translateFunctionParameter functionParameters)
-                (map translateType returnType)
+                (translateType returnType)
                 (map translateAstNode supportClause)
                 (map translateContractClause contractClauses)
                 (translateFunctionBody functionBody)

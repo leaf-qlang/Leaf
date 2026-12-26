@@ -48,7 +48,7 @@ integer = integerAt 0
 ||| A name expression; the name's ID follows the expression's.
 export
 nameExprAt : Nat -> String -> SurfaceExpr
-nameExprAt surfaceId nameText = surfaceAt surfaceId (ExprName (nameAt (S surfaceId) nameText))
+nameExprAt surfaceId nameText = surfaceAt surfaceId (ExprPlace (PlaceName (nameAt (S surfaceId) nameText)))
 
 export
 nameExpr : String -> SurfaceExpr

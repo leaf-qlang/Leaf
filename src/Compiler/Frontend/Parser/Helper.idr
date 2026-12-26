@@ -179,7 +179,6 @@ unaryOperator : Symbol -> Maybe UnaryOperator
 unaryOperator SymMinus = Just UnaryNegate
 unaryOperator SymBang  = Just UnaryLogicalNot
 unaryOperator SymAmp   = Just (UnaryBorrow SharedBorrow)
-unaryOperator SymStar  = Just UnaryDereference
 unaryOperator _        = Nothing
 
 public export
@@ -299,7 +298,7 @@ makeNameExpression nameText bounds nodeId =
   let (expressionNodeId, afterExpressionNodeId) = reserveNodeId nodeId
       (surfaceName, nextNodeId) = makeName nameText bounds afterExpressionNodeId
       nameExpression = surfaceAstNode (MkAstInfo expressionNodeId (sourceSpan bounds))
-                                      (ExprName surfaceName)
+                                      (ExprPlace (PlaceName surfaceName))
    in (nameExpression, nextNodeId)
 
 public export
@@ -310,17 +309,6 @@ makeBuiltinExpression builtin bounds nodeId =
                                          (ExprBuiltin builtin)
    in (builtinExpression, nextNodeId)
 
-
-public export
-assignmentTargetFromExpression : SurfaceExpr -> Maybe (AssignmentTargetNode SurfaceAstPhase)
-assignmentTargetFromExpression (MkAstNode _ _ expressionNode) =
-  case expressionNode of
-    ExprName targetName => Just (AssignTargetName targetName)
-    ExprIndex targetObject index => Just (AssignTargetIndex targetObject index)
-    ExprField targetObject fieldName => Just (AssignTargetField targetObject fieldName)
-    ExprTupleIndex targetObject tupleIndexRawText => Just (AssignTargetTupleIndex targetObject tupleIndexRawText)
-    ExprUnary (MkAstNode _ _ UnaryDereference) targetReference => Just (AssignTargetDereference targetReference)
-    _ => Nothing
 
 public export
 isComparisonOperator : BinaryOperator -> Bool

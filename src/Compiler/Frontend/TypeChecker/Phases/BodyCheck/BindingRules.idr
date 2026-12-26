@@ -31,10 +31,8 @@ import Compiler.Frontend.TypeChecker.TypeError
 
 reportPatternShapeMismatch : (patternKind : String) -> SourceSpan -> (valueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) a
 reportPatternShapeMismatch patternKind sourceSpan valueType = do
-  shownValueType <- liftInferenceOperationIntoTypeChecker (leafTypeToShowInError valueType)
-  case shownValueType of
-    Just valueLeafType => liftTypeError (PatternShapeMismatch patternKind valueLeafType sourceSpan)
-    Nothing => liftTypeError (CannotInferType sourceSpan)
+  shownValueType <- typeToShowInError valueType
+  liftTypeError (PatternShapeMismatch patternKind shownValueType sourceSpan)
 
 -- Whether a constant's type has only one value: `()`, a tuple or an array of such types, a
 -- reference to one, and an array of length 0. A slice's length is not in its type, so a
@@ -84,7 +82,7 @@ typeBehindReferencesAndPassedBorrowKind passedBorrowKind resolvedMatchedType =
 ||| part, so the pattern sees a reference of that kind to it.
 recordPatternTypeBehindReferences : (referenceTypesToReachValue : List TcType) -> (passedBorrowKind : Maybe BorrowKind) -> Pattern ResolvedAstPhase -> (matchedType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 recordPatternTypeBehindReferences referenceTypesToReachValue passedBorrowKind (MkAstNode patternInfo patternMetadata patternNode) matchedType = do
-  resolvedMatchedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables matchedType)
+  resolvedMatchedType <- resolveTcTypeThroughFixedVariables matchedType
   let patternType : TcType
       patternType =
         case passedBorrowKind of
@@ -97,7 +95,7 @@ recordPatternTypeBehindReferences referenceTypesToReachValue passedBorrowKind (M
       when (isJust mutability && isJust passedBorrowKind) $
         liftTypeError (UnsupportedFeature "mut on a name that a pattern binds to a reference" patternInfo.span)
       when (passedBorrowKind == Just MutableBorrow) $
-        checkMutableBorrowThroughReferences patternInfo.span referenceTypesToReachValue
+        recordAccessThroughReferencesCheck (MutableBorrowThroughReferencesCheck patternInfo.span referenceTypesToReachValue)
       recordPatternType patternInfo.nodeId patternType
       recordBinderType binderName.nameNodeSymbolId patternType
     PatternPath (MkAstNode _ _ constantPath) => do
@@ -107,7 +105,6 @@ recordPatternTypeBehindReferences referenceTypesToReachValue passedBorrowKind (M
       recordPatternType patternInfo.nodeId patternType
       unify patternInfo.span typeBehindReferences TcUnitType
     PatternLiteral _ => liftTypeError (RefutableBindingPattern patternInfo.span)
-    PatternParenthesized innerPattern => unreachable __FILE__ {function = "recordPatternTypeBehindReferences"} {reason = "parenthesized patterns should have been removed during the desugaring phase"}
     PatternTuple elementPatterns => do
       recordPatternType patternInfo.nodeId patternType
       case (typeBehindReferences, elementBorrowKind) of
@@ -116,7 +113,7 @@ recordPatternTypeBehindReferences referenceTypesToReachValue passedBorrowKind (M
             then traverse_ (recordElementPatternType elementBorrowKind) (zip elementPatterns componentTypes)
             else liftTypeError (WrongPatternArity (length componentTypes) (length elementPatterns) patternInfo.span)
         _ => do
-          componentTypes <- traverse (\_ => liftInferenceOperationIntoTypeChecker (freshTypeVariable patternInfo.span AnyTypeDomain)) elementPatterns
+          componentTypes <- traverse (\_ => freshTypeVariable patternInfo.span AnyTypeDomain) elementPatterns
           valueTakesTheTupleShape <- unifyAndReturnWhetherTypesMatch patternInfo.span (isJust elementBorrowKind) typeBehindReferences (TcTupleType componentTypes)
           unless valueTakesTheTupleShape $ reportPatternShapeMismatch "tuple" patternInfo.span matchedType
           traverse_ (recordElementPatternType elementBorrowKind) (zip elementPatterns componentTypes)
@@ -128,7 +125,7 @@ recordPatternTypeBehindReferences referenceTypesToReachValue passedBorrowKind (M
             then traverse_ (\elementPattern => recordElementPatternType elementBorrowKind (elementPattern, elementType)) elementPatterns
             else liftTypeError (WrongPatternArity arrayLength (length elementPatterns) patternInfo.span)
         _ => do
-          elementType <- liftInferenceOperationIntoTypeChecker (freshTypeVariable patternInfo.span AnyTypeDomain)
+          elementType <- freshTypeVariable patternInfo.span AnyTypeDomain
           valueTakesTheArrayShape <- unifyAndReturnWhetherTypesMatch patternInfo.span (isJust elementBorrowKind) typeBehindReferences (TcArrayType elementType (length elementPatterns))
           unless valueTakesTheArrayShape $ reportPatternShapeMismatch "array" patternInfo.span matchedType
           traverse_ (\elementPattern => recordElementPatternType elementBorrowKind (elementPattern, elementType)) elementPatterns
@@ -172,7 +169,7 @@ export
 checkStageOneLetQualifier: (patternNodeId : NodeId) -> AstNode ResolvedAstPhase QuantumStorageQualifier -> StateT TypeCheckerState (Either CheckFailure) ()
 checkStageOneLetQualifier patternNodeId (MkAstNode qualifierInfo qualifierMetadata qualifier) =
   case qualifier of
-    QualifierLinear => recordLinearQualifier qualifierInfo.span patternNodeId
+    QualifierLinear => recordDeferredTypeRuleCheck (DeferredLinearQualifierCheck qualifierInfo.span patternNodeId)
     QualifierAffine => liftTypeError (UnsupportedFeature "affine" qualifierInfo.span)
     QualifierScratch => liftTypeError (UnsupportedFeature "scratch" qualifierInfo.span)
 

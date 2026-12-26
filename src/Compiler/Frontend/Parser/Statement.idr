@@ -200,17 +200,13 @@ parseAssignmentStatement :
   -> NestedRule True SurfaceStatement root
 parseAssignmentStatement targetExpression writtenAssignmentOperator operatorBounds smaller nodeId
     afterOperator suffix _ =
-  case assignmentTargetFromExpression targetExpression of
-    Nothing =>
-      failWithCustomError
-        (ParseErrorWithMessage "Expression is not a valid assignment target.")
-        operatorBounds
-    Just targetValue =>
+  case targetExpression.nodeValue of
+    ExprPlace targetPlace =>
       let (statementNodeId, afterStatementNodeId) = reserveNodeId nodeId
           (targetNodeId, afterTargetNodeId) = reserveNodeId afterStatementNodeId
           (operatorNodeId, afterOperatorNodeId) = reserveNodeId afterTargetNodeId
           assignmentTarget = surfaceAstNode
-            (MkAstInfo targetNodeId targetExpression.astInfo.span) targetValue
+            (MkAstInfo targetNodeId targetExpression.astInfo.span) targetPlace
           locatedOperator = surfaceAstNode
             (MkAstInfo operatorNodeId (sourceSpan operatorBounds)) writtenAssignmentOperator
        in case smaller.entry CompleteExpression afterOperatorNodeId afterOperator suffix of
@@ -230,3 +226,7 @@ parseAssignmentStatement targetExpression writtenAssignmentOperator operatorBoun
                 (B unexpected unexpectedBounds) :: _ =>
                   Fail0 (B (Expected [";"] (describeToken unexpected)) unexpectedBounds)
                 [] => Fail0 (B EOI NoBounds)
+    _ =>
+      failWithCustomError
+        (ParseErrorWithMessage "Expression is not a valid assignment target.")
+        operatorBounds

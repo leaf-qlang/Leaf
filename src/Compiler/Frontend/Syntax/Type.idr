@@ -103,10 +103,11 @@ mutual
     -- Leaf has one-element tuple types `(T,)`: with both in the grammar,
     -- `(T)` and `(T,)` differ by a single token, and diagnostics like
     -- "help: `(T)` is a parenthesized type, not a 1-tuple -- add a trailing
-    -- comma" need the written form. Discarded during canonicalization.
+    -- comma" need the written form. Discarded during canonicalization, so only
+    -- the surface phase has it.
     TyParenthesized :
-         (innerType : AstNode phase (TyNode phase arraySizeExprType))
-      -> TyNode phase arraySizeExprType
+         (innerType : AstNode SurfaceAstPhase (TyNode SurfaceAstPhase arraySizeExprType))
+      -> TyNode SurfaceAstPhase arraySizeExprType
 
     -- Tuple type with AT LEAST one element: (i32, f64), (qbit,).
     -- The List1 shape makes a zero-element tuple type unrepresentable --

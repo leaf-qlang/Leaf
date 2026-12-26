@@ -144,7 +144,7 @@ runASTPrettyPrinterTests = runTests $ Test.do
       `shouldBe` ["qif 0 { -2 }", "qif 0 { (-2) }"]
 
   test "a dereferenced quantum then-branch is printed as a block" $
-    let dereferenced = surface (ExprUnary (surface UnaryDereference) (nameExpr "r"))
+    let dereferenced = surface (ExprPlace (PlaceDereference (nameExpr "r")))
     in inBothStyles (\style => showExpr style (qif (nameExpr "q") dereferenced Nothing))
       `shouldBe` ["qif q { *r }", "qif q { (*r) }"]
 
@@ -245,6 +245,20 @@ runASTPrettyPrinterTests = runTests $ Test.do
                   "if (break) { } while (break) { } for i in (break) { } } }")
         fragments = ["break + a", "break == a", "break as u8", "if break {", "while break {", "for i in break {"]
     in (canonicalHasAll fragments source, roundTripFailures source) `shouldBe` (Right (), Right [])
+
+  test "a dereferenced return is parenthesized only where something follows the dereference" $
+    printsAsWritten "fn f() { let x = *return; let y = *return r; let z = *(return r) + 1; let w = *(return) * 2; *(return r) = 1; }"
+
+  test "a return is parenthesized under a dereference that is assigned to" $
+    let source = "fn f() { *(return r) = 1; *(return r) += 1; }"
+    in (canonicalHasAll ["*(return r) = 1;", "*(return r) += 1;"] source, roundTripFailures source) `shouldBe` (Right (), Right [])
+
+  test "a dereferenced return without a value before a keyword is parenthesized" $
+    let dereferencedReturn = surface (ExprPlace (PlaceDereference (surface (ExprReturn Nothing))))
+    in map (showExpr PrettyLax)
+         [ sif dereferencedReturn (integer "2") (integer "3"), sif (integer "0") dereferencedReturn (integer "3")
+         , sif (integer "0") (integer "2") dereferencedReturn ]
+      `shouldBe` ["sif (*return) then 2 selse 3", "sif 0 then (*return) selse 3", "sif 0 then 2 selse *return"]
 
   -- Unlike a `break`, a `return` in a head would read the block as its value.
   test "a return without a value before the block of a head is parenthesized" $

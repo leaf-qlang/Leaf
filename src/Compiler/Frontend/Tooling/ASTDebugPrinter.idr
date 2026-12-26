@@ -579,7 +579,7 @@ mutual
   exprParts expressionNode =
     case expressionNode of
       ExprLiteral literalNode => ("ExprLiteral", [], [debugLiteral literalNode])
-      ExprName valueName      => ("ExprName", [], [debugName valueName])
+      ExprPlace placeNode     => placeParts "Expr" placeNode
       ExprPath valuePath      => ("ExprPath", [], [debugPath valuePath])
       ExprBuiltin builtin     => ("ExprBuiltin", [show builtin], [])
       ExprSelf selfReceiver   => ("ExprSelf", [symbolText (selfSymbol {phase} selfReceiver)], [])
@@ -593,9 +593,6 @@ mutual
       ExprCall callee arguments => ("ExprCall", [], [debugExpr callee, concatMap debugExpr arguments])
       ExprMethodCall receiver methodName arguments =>
         ("ExprMethodCall", [], [debugExpr receiver, debugMember methodName, concatMap debugExpr arguments])
-      ExprField accessedObject fieldName                 => ("ExprField", [], [debugExpr accessedObject, debugMember fieldName])
-      ExprTupleIndex accessedObject index                => ("ExprTupleIndex", [escapePayloadText index], [debugExpr accessedObject])
-      ExprIndex accessedObject index                     => ("ExprIndex", [], [debugExpr accessedObject, debugExpr index])
       ExprUnary unaryOperator operand                    => ("ExprUnary", [], [leaf "UnaryOperator" unaryOperator, debugExpr operand])
       ExprBinary binaryOperator leftOperand rightOperand => ("ExprBinary", [], [debugExpr leftOperand, leaf "BinaryOperator" binaryOperator, debugExpr rightOperand])
       ExprRange rangeStart rangeOperator rangeEnd =>
@@ -626,6 +623,17 @@ mutual
       ExprAdjoint (AdjointOfCallable callable)  => ("ExprAdjoint", ["callable"], [debugExpr callable])
       ExprAdjoint (AdjointBlock adjointedBlock) => ("ExprAdjoint", ["block"], [debugBlock adjointedBlock])
 
+  -- `exprParts` for a place, whose label starts with the construct that holds it:
+  -- `ExprIndex` in an expression, `AssignTargetIndex` as an assignment's target.
+  placeParts : PhaseDebug phase => (labelPrefix : String) -> PlaceNode phase -> (String, List String, List Forest)
+  placeParts labelPrefix placeNode =
+    case placeNode of
+      PlaceName name                         => (labelPrefix ++ "Name", [], [debugName name])
+      PlaceIndex indexedObject index         => (labelPrefix ++ "Index", [], [debugExpr indexedObject, debugExpr index])
+      PlaceField fieldObject fieldName       => (labelPrefix ++ "Field", [], [debugExpr fieldObject, debugMember fieldName])
+      PlaceTupleIndex indexedTuple index     => (labelPrefix ++ "TupleIndex", [escapePayloadText index], [debugExpr indexedTuple])
+      PlaceDereference dereferencedReference => (labelPrefix ++ "Dereference", [], [debugExpr dereferencedReference])
+
   debugBasis : PhaseDebug phase => AstNode phase String -> Forest
   debugBasis astNode = node "ControlBasis" [escapePayloadText astNode.nodeValue] astNode []
 
@@ -638,7 +646,7 @@ mutual
   -- Children only: the owning node already names the construct.
   debugIf : PhaseDebug phase => ClassicalIfNode phase -> Forest
   debugIf (MkClassicalIfNode ifCondition thenBlock elseBranch) =
-    concat [debugExpr ifCondition, debugBlock thenBlock, optional debugElse elseBranch]
+    concat [debugExpr ifCondition, debugBlock thenBlock, optional debugElse (elseBranchIfPresent elseBranch)]
 
   debugElse : PhaseDebug phase => ClassicalElseNode phase -> Forest
   debugElse (ElseBlock elseBlock) = debugBlock elseBlock
@@ -704,15 +712,9 @@ mutual
   debugInitializer (MkLetInitializerNode initializerMarker initializerValue) =
     concat [leaf "InitializerMarker" initializerMarker, debugExpr initializerValue]
 
-  debugAssignmentTarget : PhaseDebug phase => AssignmentTarget phase -> Forest
+  debugAssignmentTarget : PhaseDebug phase => Place phase -> Forest
   debugAssignmentTarget astNode@(MkAstNode _ _ targetNode) =
-    case targetNode of
-      AssignTargetName targetName              => node "AssignTargetName" [] astNode [debugName targetName]
-      AssignTargetIndex targetObject index     => node "AssignTargetIndex" [] astNode [debugExpr targetObject, debugExpr index]
-      AssignTargetField targetObject fieldName => node "AssignTargetField" [] astNode [debugExpr targetObject, debugMember fieldName]
-      AssignTargetTupleIndex targetObject index =>
-        node "AssignTargetTupleIndex" [escapePayloadText index] astNode [debugExpr targetObject]
-      AssignTargetDereference targetReference  => node "AssignTargetDereference" [] astNode [debugExpr targetReference]
+    let (label, payload, children) = placeParts "AssignTarget" targetNode in node label payload astNode children
 
 --------------------------------------------------------------------------------
 -- Contracts and functions
@@ -747,8 +749,8 @@ debugFunction
     (MkFunctionDeclarationNode functionDocs functionAttributes visibility constness functionEffect functionName functionParameters returnType supportKinds contractClauses functionBody) =
   concat
     [ concatMap debugDoc functionDocs, concatMap debugAttribute functionAttributes, debugVisibility visibility
-    , optional (leaf "FunctionConstness") constness, optional (leaf "FunctionEffect") functionEffect
-    , debugName functionName, concatMap debugParameter functionParameters, optional debugTy returnType
+    , optional (leaf "FunctionConstness") constness, optional (leaf "FunctionEffect") (functionEffectIfPresent functionEffect)
+    , debugName functionName, concatMap debugParameter functionParameters, optional debugTy (returnTypeIfPresent returnType)
     , concatMap (leaf "SupportKind") supportKinds, concatMap debugContract contractClauses, debugBlock functionBody ]
 
 -- Outer docs and attributes are listed as children, so snippets start at the

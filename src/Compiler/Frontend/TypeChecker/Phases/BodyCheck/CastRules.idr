@@ -25,23 +25,24 @@ import Compiler.Frontend.TypeChecker.TypeError
 -- Pass B: casts
 --------------------------------------------------------------------------------
 
-castIsPermitted : (sourcePrimitive : TypPrimName) -> (targetPrimitive : TypPrimName) -> Bool
-castIsPermitted sourcePrimitive targetPrimitive =
-  let sourceIsInteger = isJust (integerBitWidth sourcePrimitive)
-      sourceIsFloat = sourcePrimitive `elem` [TypPrimF32, TypPrimF64]
-      targetIsInteger = isJust (integerBitWidth targetPrimitive)
-      targetIsFloat = targetPrimitive `elem` [TypPrimF32, TypPrimF64]
-      targetIsAngle = targetPrimitive `elem` [TypPrimAngle32, TypPrimAngle64]
-  in (sourcePrimitive == targetPrimitive)
-       || ((sourceIsInteger || sourceIsFloat) && (targetIsInteger || targetIsFloat || targetIsAngle))
-       || ((sourcePrimitive `elem` [TypPrimBool, TypPrimBit]) && targetIsInteger)
-
-reportInvalidCast : (castSpan : SourceSpan) -> (sourceType : TcType) -> (targetType : LeafType) -> StateT TypeCheckerState (Either CheckFailure) a
-reportInvalidCast castSpan sourceType targetLeafType = do
-  shownSourceType <- liftInferenceOperationIntoTypeChecker (leafTypeToShowInError sourceType)
-  case shownSourceType of
-    Just sourceLeafType => liftTypeError (InvalidCast sourceLeafType targetLeafType castSpan)
-    Nothing => liftTypeError (CannotInferType castSpan)
+-- The rule of a cast on its final types; checkCast's comment describes it.
+castIsPermitted : (sourceType : LeafType) -> (targetType : LeafType) -> Bool
+castIsPermitted sourceType targetType =
+  case (sourceType, targetType) of
+    (LeafPrimitiveType sourcePrimitive, LeafPrimitiveType targetPrimitive) =>
+      let sourceIsInteger = isJust (integerBitWidth sourcePrimitive)
+          sourceIsFloat = sourcePrimitive `elem` [TypPrimF32, TypPrimF64]
+          targetIsInteger = isJust (integerBitWidth targetPrimitive)
+          targetIsFloat = targetPrimitive `elem` [TypPrimF32, TypPrimF64]
+          targetIsAngle = targetPrimitive `elem` [TypPrimAngle32, TypPrimAngle64]
+      in (sourcePrimitive == targetPrimitive)
+           || ((sourceIsInteger || sourceIsFloat) && (targetIsInteger || targetIsFloat || targetIsAngle))
+           || ((sourcePrimitive `elem` [TypPrimBool, TypPrimBit]) && targetIsInteger)
+    (LeafQuantumQualifiedType sourceQualifier (LeafPrimitiveType TypPrimQbit), LeafQuantumQualifiedType targetQualifier (LeafPrimitiveType TypPrimQbit)) =>
+      sourceQualifier == targetQualifier
+    (LeafNeverType, LeafPrimitiveType _) => True
+    (LeafNeverType, LeafQuantumQualifiedType _ (LeafPrimitiveType TypPrimQbit)) => True
+    _ => False
 
 -- Whether an expression is an unsuffixed integer literal, `-` or `!` applied to one, or a
 -- block whose tail is one.
@@ -92,51 +93,16 @@ giveUnsuffixedFloatLiteralItsCastTargetType castOperand sourceType targetLeafTyp
         unify castOperand.astInfo.span (leafTypeToTcType targetLeafType) sourceType
     _ => pure ()
 
-||| `e as T` has the type `T` when castIsPermitted allows the conversion, and is
-||| InvalidCast otherwise; no cast is implicit. An owned qubit casts only to a qubit of
-||| its own quantum usage. A source typed by an open literal variable is rejected when no
-||| type of its domain may be cast to `T`. A cast to an integer is accepted for every type
-||| of the {integer} domain. Every other accepted cast from an open literal variable is a
-||| deferred type rule check, since the variable may still become a type that does not
-||| cast to `T`: an {integer} source may become `bit`, and a {float} source an angle. As
-||| in Rust, a source of type `!` never produces a value, so it casts to every primitive
-||| type, as in `(return 1) as i32`, and to an owned qubit. A source typed by an open general
-||| variable, or by a reference to one, is a deferred check too: later code may still decide
-||| its type, and the cast itself does not.
+||| `e as T` has the type `T` whatever the type of `e` is, and decides no type but that of an
+||| unsuffixed literal, so, as in Rust, the conversion is checked at writeback, once the type
+||| of `e` is final. A cast converts between integers and floats, from either to an angle,
+||| from `bool` and `bit` to an integer, and from a primitive type to itself; any other is
+||| InvalidCast. An owned qubit casts only to a qubit of its own quantum usage. A source of
+||| type `!` never produces a value, so, as in Rust, it casts to every primitive type, as in
+||| `(return 1) as i32`, and to an owned qubit.
 export
-typeCast : (castSpan : SourceSpan) -> (sourceType : TcType) -> (targetType : LeafType) -> StateT TypeCheckerState (Either CheckFailure) TcType
-typeCast castSpan sourceType targetLeafType = do
-  resolvedSourceType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables sourceType)
-  case (resolvedSourceType, targetLeafType) of
-    (TcVariable AnyTypeDomain _, _) => do
-      recordDeferredTypeRuleCheck (DeferredCastCheck castSpan sourceType targetLeafType)
-      pure (leafTypeToTcType targetLeafType)
-    (TcReferenceType _ (TcVariable AnyTypeDomain _), _) => do
-      recordDeferredTypeRuleCheck (DeferredCastCheck castSpan sourceType targetLeafType)
-      pure (leafTypeToTcType targetLeafType)
-    (TcPrimitiveType sourcePrimitive, LeafPrimitiveType targetPrimitive) =>
-      if castIsPermitted sourcePrimitive targetPrimitive
-        then pure (leafTypeToTcType targetLeafType)
-        else reportInvalidCast castSpan sourceType targetLeafType
-    (TcQuantumQualifiedType sourceQuantumUsage (TcPrimitiveType TypPrimQbit), LeafQuantumQualifiedType targetQualifier (LeafPrimitiveType TypPrimQbit)) => do
-      quantumUsagesMatch <- unifyQuantumUsagesAndReturnWhetherTheyMatch (KnownQuantumUsage targetQualifier) sourceQuantumUsage
-      if quantumUsagesMatch
-        then pure (leafTypeToTcType targetLeafType)
-        else reportInvalidCast castSpan sourceType targetLeafType
-    (TcVariable IntegerLiteralDomain _, LeafPrimitiveType targetPrimitive) =>
-      if isJust (integerBitWidth targetPrimitive)
-        then pure (leafTypeToTcType targetLeafType)
-        else if castIsPermitted TypPrimI32 targetPrimitive || targetPrimitive == TypPrimBit
-          then do
-            recordDeferredTypeRuleCheck (DeferredCastCheck castSpan sourceType targetLeafType)
-            pure (leafTypeToTcType targetLeafType)
-          else reportInvalidCast castSpan sourceType targetLeafType
-    (TcVariable FloatLiteralDomain _, LeafPrimitiveType targetPrimitive) =>
-      if castIsPermitted TypPrimF64 targetPrimitive
-        then do
-          recordDeferredTypeRuleCheck (DeferredCastCheck castSpan sourceType targetLeafType)
-          pure (leafTypeToTcType targetLeafType)
-        else reportInvalidCast castSpan sourceType targetLeafType
-    (TcNeverType, LeafPrimitiveType _) => pure (leafTypeToTcType targetLeafType)
-    (TcNeverType, LeafQuantumQualifiedType _ (LeafPrimitiveType TypPrimQbit)) => pure (leafTypeToTcType targetLeafType)
-    _ => reportInvalidCast castSpan sourceType targetLeafType
+checkCast : (castSpan : SourceSpan) -> (sourceType : TcType) -> (targetType : LeafType) -> StateT TypeCheckerState (Either CheckFailure) ()
+checkCast castSpan sourceType targetLeafType = do
+  sourceLeafType <- tcTypeToLeafType sourceType
+  unless (castIsPermitted sourceLeafType targetLeafType) $
+    liftTypeError (InvalidCast sourceLeafType targetLeafType castSpan)

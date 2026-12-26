@@ -10,10 +10,10 @@ import Data.SortedSet
 import Control.Monad.State
 import Compiler.Frontend.Resolver.Data
 import Compiler.Frontend.TypeChecker.ConstEligibility
+import Compiler.Frontend.TypeChecker.ConstEval
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.InferenceVariables
 import Compiler.Frontend.TypeChecker.Numeric
-import Compiler.Frontend.TypeChecker.Phases.ConstEval
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.ASTData
@@ -50,28 +50,6 @@ import Compiler.Frontend.TypeChecker.TypeError
 import Compiler.Frontend.TypeChecker.WrittenTypes
 
 %default total
-
-isPreludeParamFunction : ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) Bool
-isPreludeParamFunction (MkAstNode calleeInfo calleeMetadata (ExprName (MkAstNode nameInfo nameMetadata calleeName))) = do
-  checkerState <- get
-  case lookup calleeName.nameNodeSymbolId checkerState.typeTables.symbols of
-    Just symbolInfo =>
-      case symbolInfo.origin of
-        PreludeSymbol PreludeParam => pure True
-        _ => pure False
-    Nothing => pure False
-isPreludeParamFunction _ = pure False
-
-isPreludeFunction : ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) Bool
-isPreludeFunction (MkAstNode calleeInfo calleeMetadata (ExprName (MkAstNode nameInfo nameMetadata calleeName))) = do
-  checkerState <- get
-  case lookup calleeName.nameNodeSymbolId checkerState.typeTables.symbols of
-    Just symbolInfo =>
-      case symbolInfo.origin of
-        PreludeSymbol _ => pure True
-        _ => pure False
-    Nothing => pure False
-isPreludeFunction _ = pure False
 
 --------------------------------------------------------------------------------
 -- Pass B: isolated const contexts
@@ -113,6 +91,31 @@ mutual
     completePendingOperations
     pure expressionType
 
+  ||| The type of a place, whether an expression names it or an assignment writes to it. Each
+  ||| of the place's components is typed once, so an indexed target is never duplicated. A
+  ||| dereference `*e` is DereferenceOfQbitReference for a qbit reference, as a target too. No
+  ||| supported type has named fields, so a field is always unknown; its object is checked
+  ||| first, so that the object's own errors come before it.
+  inferPlaceType : (placeSpan : SourceSpan) -> PlaceNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) TcType
+  inferPlaceType placeSpan placeNode =
+    case placeNode of
+      -- The name node keeps its token's span, which a parenthesized name's expression does not.
+      PlaceName (MkAstNode nameInfo _ resolvedName) => inferNameType nameInfo.span resolvedName.nameNodeSymbolId
+      PlaceIndex indexedObject index => do
+        indexedType <- inferExpression indexedObject
+        indexType <- inferExpression index
+        applyTypingRule (IndexingRule placeSpan indexedType index indexType)
+      PlaceTupleIndex indexedTuple indexText => do
+        componentIndex <- tupleComponentIndex indexedTuple.astInfo.span indexText
+        tupleType <- inferExpression indexedTuple
+        typeTupleIndexing placeSpan tupleType componentIndex
+      PlaceField fieldObject fieldName => do
+        _ <- inferExpression fieldObject
+        liftTypeError (UnknownMember fieldName.nodeValue.nameNodeText fieldName.astInfo.span)
+      PlaceDereference dereferencedReference => do
+        referenceType <- inferExpression dereferencedReference
+        applyTypingRule (DereferenceRule placeSpan referenceType)
+
   ||| The type of one expression node; inferExpression records it.
   inferExpressionNodeType : AstInfo -> ExpressionNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) TcType
   inferExpressionNodeType expressionInfo expressionNode =
@@ -121,7 +124,7 @@ mutual
         case literalNode of
           LiteralIntegerRaw rawLiteralText => typeIntegerLiteral False expressionInfo rawLiteralText Nothing
           LiteralFloatRaw rawLiteralText => typeFloatLiteral expressionInfo.span rawLiteralText Nothing
-          -- A direct Param("name") argument is typed in inferPreludeParamCall without
+          -- A direct Param("name") argument is typed by the ExprCall arm without
           -- reaching this point, so any string literal here is used in another context.
           LiteralStringRaw rawSpelling => liftTypeError (UnsupportedFeature "string literal" literalInfo.span)
           LiteralByteRaw rawSpelling => notImplemented __FILE__ {function = "inferExpression"} {feature = "byte literals"}
@@ -130,79 +133,67 @@ mutual
           LiteralBoolean value => pure (TcPrimitiveType TypPrimBool)
           LiteralUnit => pure TcUnitType
           LiteralQuantumState basisStateName => notImplemented __FILE__ {function = "inferExpression"} {feature = "quantum state literals"}
-      -- The name node keeps its token's span, which a parenthesized name's expression does not.
-      ExprName (MkAstNode nameInfo nameMetadata resolvedName) => inferNameType nameInfo.span resolvedName.nameNodeSymbolId
+      ExprPlace placeNode => inferPlaceType expressionInfo.span placeNode
       ExprPath path => notImplemented __FILE__ {function = "inferExpression"} {feature = "expression paths"}
       -- A builtin callee is handled by the call, so this is a builtin in any other position.
       ExprBuiltin builtin => reportBuiltinOutsideCalleePosition expressionInfo.span builtin
       ExprSelf selfReceiver => notImplemented __FILE__ {function = "inferExpression"} {feature = "self"}
-      ExprParenthesized inner => unreachable __FILE__ {function = "inferExpression"} {reason = "parenthesized expressions should have been removed during the desugaring phase"}
       ExprTuple elements => do
-        elementTypes <- traverse inferSizedNestedExpression elements
-        openedElementTypes <- liftInferenceOperationIntoTypeChecker $
-          traverse (\(element, elementType) => openTypeIfNever element.astInfo.span elementType) (zip elements elementTypes)
+        elementTypes <- traverse (\element => inferSizedExpression (assert_smaller elements element)) elements
+        openedElementTypes <- traverse (\(element, elementType) => openTypeIfNever element.astInfo.span elementType) (zip elements elementTypes)
         pure (TcTupleType openedElementTypes)
-      -- An empty array gets a general element variable, which an expected type or a
-      -- later use may solve. Otherwise the elements' types are joined, so a mismatch
-      -- is reported at the first element that does not fit the ones before it, or, as
-      -- inferLaterJoinedValue says, at a part of it that does not fit the first one.
-      ExprArray elements =>
-        case elements of
-          [] => do
-            elementType <- liftInferenceOperationIntoTypeChecker (freshTypeVariable expressionInfo.span AnyTypeDomain)
-            pure (TcArrayType elementType 0)
-          firstElement :: remainingElements => do
-            firstElementType <- inferSizedNestedExpression firstElement
-            referenceTypesToReachFirstElement <- referenceTypesToReachPlace firstElement
-            let firstElementValue = MkJoinedValue firstElement.astInfo.nodeId firstElement.astInfo.span referenceTypesToReachFirstElement {isReborrowed = False}
-            joinedElements <-
-              foldlM
-                (\elementsJoinedSoFar, laterElement => do
-                  laterElementType <- inferLaterJoinedValue elementsJoinedSoFar.typeOfFirstValue (assert_smaller expressionNode laterElement)
-                  checkUnaryOperationsWhereTypeIsExpected False laterElement
-                  checkValueTypeHoldsNoSliceByValue laterElement.astInfo.span laterElementType
-                  referenceTypesToReachLaterElement <- referenceTypesToReachPlace laterElement
-                  let laterElementValue = MkJoinedValue laterElement.astInfo.nodeId laterElement.astInfo.span referenceTypesToReachLaterElement {isReborrowed = False}
-                  joinValues laterElement.astInfo.span elementsJoinedSoFar (joinedValuesOfOneValue laterElementValue laterElementType))
-                (joinedValuesOfOneValue firstElementValue firstElementType)
-                remainingElements
-            checkReborrowsOfCompletedJoin joinedElements
-            recordReborrowsOfCompletedJoin joinedElements
-            elementType <- liftInferenceOperationIntoTypeChecker (openTypeIfNever expressionInfo.span joinedElements.commonType)
-            pure (TcArrayType elementType (length elements))
+      ExprArray elements => inferArrayType expressionInfo elements
       ExprRepeatedArray element count => do
-        inferredElementType <- inferSizedNestedExpression element
-        elementType <- liftInferenceOperationIntoTypeChecker (openTypeIfNever element.astInfo.span inferredElementType)
+        inferredElementType <- inferSizedExpression element
+        elementType <- openTypeIfNever element.astInfo.span inferredElementType
         repeatCount <- evalConstExprNat count
-        checkRepeatedElementTypeIsCopyable element.astInfo.span repeatCount elementType
+        recordDeferredTypeRuleCheck (DeferredRepeatedElementCheck element.astInfo.span repeatCount elementType)
         pure (TcArrayType elementType repeatCount)
       ExprStructLiteral path fields => notImplemented __FILE__ {function = "inferExpression"} {feature = "struct literals"}
-      ExprCall callee arguments => do
-        calleeIsPreludeParam <- isPreludeParamFunction callee
-        if calleeIsPreludeParam
-          then inferPreludeParamCall callee arguments
-          else inferCallType expressionInfo callee arguments
-      -- No supported type has named fields or methods, so a member is always unknown; the
-      -- receiver and the arguments are checked first, so their own errors come before it.
+      -- A direct call of a prelude function has rules of its own, decided by the function that
+      -- the callee's symbol stands for, so a local or an item that shadows a prelude name is
+      -- called as any other. Only the rule of Param is implemented so far. For any other prelude
+      -- function the callee is typed first, which reports `phase` as unsupported.
+      ExprCall callee arguments =>
+        case callee of
+          MkAstNode calleeInfo _ (ExprPlace (PlaceName (MkAstNode _ _ calleeName))) => do
+            checkerState <- get
+            case map (.origin) (lookup calleeName.nameNodeSymbolId checkerState.typeTables.symbols) of
+              -- Param("name") has the type param. The Param symbol has no value type, so its
+              -- callee node is given the function type directly. A param is a compile-time
+              -- symbolic parameter, so its name must be static: any argument other than a direct
+              -- string literal is ParamNameNotStringLiteral at the argument, even one whose type
+              -- would fit, such as an element of an empty array or `loop {}`. The argument is
+              -- inferred first, so the errors inside it come first, a nested string literal
+              -- among them, and no open type is fixed to the internal string literal type.
+              Just (PreludeSymbol PreludeParam) =>
+                case arguments of
+                  [MkAstNode argumentInfo _ (ExprLiteral (MkAstNode _ _ (LiteralStringRaw _)))] => do
+                    recordExpressionType argumentInfo.nodeId TcStringLiteralType
+                    recordExpressionType calleeInfo.nodeId (TcFunctionType EffectClassical [] [TcStringLiteralType] (TcPrimitiveType TypPrimParam))
+                    recordCallResolution expressionInfo.nodeId (MkCallResolution (FunctionCall calleeName.nameNodeSymbolId) [ByValue])
+                    pure (TcPrimitiveType TypPrimParam)
+                  [argument] => do
+                    ignore (inferExpression argument)
+                    liftTypeError (ParamNameNotStringLiteral argument.astInfo.span)
+                  _ => liftTypeError (WrongArgumentCount 1 (length arguments) expressionInfo.span)
+              Just (PreludeSymbol preludeFunction) => do
+                calleeType <- inferExpression callee
+                ?inferCallTypePreludeFunctionCalleeHole
+              Just _ => inferCallType expressionInfo callee arguments
+              Nothing => unreachable __FILE__ {function = "inferExpression"} {reason = "the callee name's symbol is not in the symbol table"}
+          _ => inferCallType expressionInfo callee arguments
+      -- No supported type has methods, so a method is always unknown; the receiver and the
+      -- arguments are checked first, so their own errors come before it.
       ExprMethodCall receiver methodName methodArguments => do
-        _ <- inferNestedExpression receiver
+        _ <- inferExpression receiver
         traverse_ (\argument => inferExpression (assert_smaller methodArguments argument)) methodArguments
         liftTypeError (UnknownMember methodName.nodeValue.nameNodeText methodName.astInfo.span)
-      ExprField fieldObject fieldName => do
-        _ <- inferNestedExpression fieldObject
-        liftTypeError (UnknownMember fieldName.nodeValue.nameNodeText fieldName.astInfo.span)
-      ExprTupleIndex tuple indexText => do
-        componentIndex <- tupleComponentIndex tuple.astInfo.span indexText
-        tupleType <- inferNestedExpression tuple
-        typeTupleIndexing expressionInfo.span tupleType componentIndex
-      ExprIndex indexedObject index => do
-        indexedType <- inferNestedExpression indexedObject
-        indexType <- inferNestedExpression index
-        typeIndexing expressionInfo.span indexedType index indexType
       ExprUnary operatorNode operand =>
         case (operatorNode.nodeValue, operand) of
           (UnaryNegate, MkAstNode operandInfo _ (ExprLiteral (MkAstNode _ _ (LiteralIntegerRaw rawLiteralText)))) => do
-            negatedLiteralType <- typeIntegerLiteral True expressionInfo rawLiteralText Nothing
+            literalType <- typeIntegerLiteral True expressionInfo rawLiteralText Nothing
+            negatedLiteralType <- applyTypingRule (NegationRule expressionInfo.span literalType)
             recordExpressionType operandInfo.nodeId negatedLiteralType
             pure negatedLiteralType
           (UnaryNegate, MkAstNode operandInfo _ (ExprLiteral (MkAstNode _ _ (LiteralFloatRaw rawLiteralText)))) => do
@@ -210,120 +201,38 @@ mutual
             recordExpressionType operandInfo.nodeId negatedLiteralType
             pure negatedLiteralType
           (UnaryNegate, _) => do
-            operandType <- inferNestedExpression operand
-            typeNegation expressionInfo.span operandType
+            operandType <- inferExpression operand
+            applyTypingRule (NegationRule expressionInfo.span operandType)
           (UnaryLogicalNot, _) => do
-            operandType <- inferNestedExpression operand
-            typeLogicalNot expressionInfo.span operandType
+            operandType <- inferExpression operand
+            applyTypingRule (LogicalNotRule expressionInfo.span operandType)
           (UnaryBorrow borrowKind, _) => do
-            borrowedType <- inferNestedExpression operand
-            referenceType <- typeBorrow expressionInfo.span borrowKind borrowedType
+            borrowedType <- inferExpression operand
+            referenceType <- applyTypingRule (BorrowRule expressionInfo.span borrowKind borrowedType)
             when (borrowKind == MutableBorrow) $ do
               referenceTypesBorrowedThrough <- referenceTypesToReachPlace operand
-              checkMutableBorrowThroughReferences expressionInfo.span referenceTypesBorrowedThrough
+              recordAccessThroughReferencesCheck (MutableBorrowThroughReferencesCheck expressionInfo.span referenceTypesBorrowedThrough)
             pure referenceType
-          (UnaryDereference, _) => do
-            operandType <- inferNestedExpression operand
-            typeDereference expressionInfo.span operandType
-      -- The right operand of `&&` and `||` may not run, so, as in Rust, the path after the
-      -- operator has diverged only when it had diverged after the left operand.
-      ExprBinary (MkAstNode _ _ binaryOperator) left right => do
-        let operandsAreExpectedToBeBool = binaryOperator `elem` [BinaryLogicalAnd, BinaryLogicalOr]
-        leftType : TcType <-
-          if operandsAreExpectedToBeBool
-            then inferExpressionGivingExpectedTypeToOpenType (TcPrimitiveType TypPrimBool) (assert_smaller expressionNode left)
-            else inferNestedExpression left
-        checkerStateAfterLeftOperand <- get
-        let pathDivergedAfterLeftOperand = checkerStateAfterLeftOperand.inferenceState.currentPathDiverges
-        let operandsAreCompared = binaryOperator `elem` [BinaryEqual, BinaryNotEqual, BinaryLess, BinaryLessEqual, BinaryGreater, BinaryGreaterEqual]
-        resolvedLeftType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables leftType)
-        let maybeTypeToCheckRightAgainst : Maybe TcType = if operandsAreCompared then typeRightOperandOfComparisonIsCheckedAgainst binaryOperator resolvedLeftType else Nothing
-        rightType : TcType <-
-          case maybeTypeToCheckRightAgainst of
-            Just expectedRightType => do
-              checkNestedExpression expectedRightType right
-              pure expectedRightType
-            Nothing =>
-              if operandsAreExpectedToBeBool
-                then inferExpressionGivingExpectedTypeToOpenType (TcPrimitiveType TypPrimBool) (assert_smaller expressionNode right)
-                else do
-                  inferredRightType <- inferNestedExpression right
-                  checkUnaryOperationsWhereTypeIsExpected False right
-                  -- A right operand of type `!` takes the type that the left one compares with,
-                  -- as in `c == return`, and defaults to `!` where that decides none.
-                  if operandsAreCompared
-                    then liftInferenceOperationIntoTypeChecker (openTypeIfNever right.astInfo.span inferredRightType)
-                    else pure inferredRightType
-        when operandsAreExpectedToBeBool $
-          setCurrentPathDiverges pathDivergedAfterLeftOperand
-        typeBinaryOperation (show binaryOperator) binaryOperator expressionInfo.span leftType rightType
-      -- As in Rust, both endpoints have one type, the range's element type: the end is
-      -- checked against the start's type. Endpoints may have any type; `for` and
-      -- indexing constrain it where the range is used. The parser rejects `a..=` and
-      -- `..=` without an end, so an inclusive operator always has one. A range holds
-      -- its endpoints by value, and when the start's type is still open, checking the
-      -- end may show it to be or to hold a slice, which is then reported at the end.
-      ExprRange maybeStart (MkAstNode _ _ rangeOperator) maybeEnd =>
-        case (maybeStart, maybeEnd) of
-          (Just start, Just end) => do
-            startType <- inferSizedNestedExpression start
-            -- A start of type `!` never produces a value, so, as in Rust, the end decides
-            -- the element type: `(return 1)..5` has the type of `5`.
-            elementType <- liftInferenceOperationIntoTypeChecker (openTypeIfNever end.astInfo.span startType)
-            checkNestedExpression elementType end
-            checkValueTypeHoldsNoSliceByValue end.astInfo.span elementType
-            pure (TcRangeType (BoundedRange rangeOperator) elementType)
-          (Just start, Nothing) => do
-            startType <- inferSizedNestedExpression start
-            elementType <- liftInferenceOperationIntoTypeChecker (openTypeIfNever start.astInfo.span startType)
-            pure (TcRangeType FromRange elementType)
-          (Nothing, Just end) => do
-            endType <- inferSizedNestedExpression end
-            elementType <- liftInferenceOperationIntoTypeChecker (openTypeIfNever end.astInfo.span endType)
-            pure (TcRangeType (ToRange rangeOperator) elementType)
-          -- `..` has no endpoint to give it an element type. Its only use is as a slice
-          -- index, so its element type is the index type `usize`.
-          (Nothing, Nothing) => pure (TcRangeType FullRange (TcPrimitiveType TypPrimUsize))
+      ExprBinary (MkAstNode _ _ binaryOperator) left right => inferBinaryOperationType expressionInfo binaryOperator left right
+      ExprRange maybeStart (MkAstNode _ _ rangeOperator) maybeEnd => inferRangeType maybeStart rangeOperator maybeEnd
       ExprCast operand target => do
-        sourceType <- inferNestedExpression operand
+        sourceType <- inferExpression operand
         checkWrittenTypeIsSizedAndSupported target
         targetLeafType <- writtenLeafTypeM (\lengthExpression => evalConstExprNat (assert_smaller target lengthExpression)) target
         giveUnsuffixedIntegerLiteralItsCastTargetType operand sourceType targetLeafType
         giveUnsuffixedFloatLiteralItsCastTargetType operand sourceType targetLeafType
-        typeCast expressionInfo.span sourceType targetLeafType
+        recordDeferredTypeRuleCheck (DeferredCastCheck expressionInfo.span sourceType targetLeafType)
+        pure (leafTypeToTcType targetLeafType)
       ExprBlock block => inferBlockType block
       ExprIf ifNode => do
         joinedBranches <- inferClassicalIfType ifNode
-        liftInferenceOperationIntoTypeChecker (openTypeIfNever expressionInfo.span joinedBranches.commonType)
+        openTypeIfNever expressionInfo.span joinedBranches.commonType
       ExprQIf ifNode => notImplemented __FILE__ {function = "inferExpression"} {feature = "qif"}
       ExprSIf ifNode => notImplemented __FILE__ {function = "inferExpression"} {feature = "sif"}
       ExprMatch matchNode => notImplemented __FILE__ {function = "inferExpression"} {feature = "match"}
       ExprQMatch matchNode => notImplemented __FILE__ {function = "inferExpression"} {feature = "qmatch"}
       ExprSMatch matchNode => notImplemented __FILE__ {function = "inferExpression"} {feature = "smatch"}
-      -- As in Rust, a `loop` has the join of the values of all its breaks, unreachable ones
-      -- included, with `()` for a bare `break`, and is `!` without a break. The path after a
-      -- loop that no break lets finish has diverged. A break lets it finish unless the break's
-      -- own value diverges, even when the path to the break has diverged, so
-      -- `fn f() -> i32 { loop { return 1; break; }; }` is rejected. The body must be `()` or `!`.
-      ExprLoop loopBody => do
-        checkerStateBeforeLoop <- get
-        let pathDivergedBeforeLoop = checkerStateBeforeLoop.inferenceState.currentPathDiverges
-        let enclosingLoopHadBreakThatLetsItFinish = checkerStateBeforeLoop.inferenceState.innermostLoopHasBreakThatLetsItFinish
-        setInnermostLoopHasBreakThatLetsItFinish False
-        pushEnclosingLoop (ValueLoop Nothing)
-        bodyType <- inferBlockType loopBody
-        checkAssignabilityAndRecordCoercions (blockTailSpanOrBlockSpan loopBody) (blockTailNodeIdOrBlockNodeId loopBody) TcUnitType bodyType
-        checkerStateAfterBody <- get
-        popEnclosingLoop
-        setInnermostLoopHasBreakThatLetsItFinish enclosingLoopHadBreakThatLetsItFinish
-        case checkerStateAfterBody.inferenceState.enclosingLoops of
-          ValueLoop (Just joinedBreakValueType) :: _ => do
-            setCurrentPathDiverges (pathDivergedBeforeLoop || not checkerStateAfterBody.inferenceState.innermostLoopHasBreakThatLetsItFinish)
-            liftInferenceOperationIntoTypeChecker (openTypeIfNever expressionInfo.span joinedBreakValueType)
-          ValueLoop Nothing :: _ => do
-            setCurrentPathDiverges True
-            pure TcNeverType
-          _ => unreachable __FILE__ {function = "inferExpression"} {reason = "the loop's own ValueLoop is not the innermost enclosing loop after its body"}
+      ExprLoop loopBody => inferLoopType expressionInfo.span loopBody
       -- As in Rust, a `while` never makes the path after it diverge, not even when its
       -- condition diverges: `fn f() -> i32 { while return 1 { }; }` is rejected. Its body must
       -- be `()` or `!`, and a `break` inside it takes no value.
@@ -341,10 +250,10 @@ mutual
       -- diverges only when its iterable does. Its body must be `()` or `!`, and a `break`
       -- inside it takes no value.
       ExprFor forPattern iterable forBody => do
-        iterableType <- inferSizedNestedExpression iterable
+        iterableType <- inferSizedExpression iterable
         checkerStateAfterIterable <- get
         let pathDivergedAfterIterable = checkerStateAfterIterable.inferenceState.currentPathDiverges
-        elementType <- forLoopElementType iterable.astInfo.span iterableType
+        elementType <- applyTypingRule (ForIterationRule iterable.astInfo.span iterableType)
         recordLetPatternType [] forPattern elementType
         pushEnclosingLoop UnitLoop
         bodyType <- inferBlockType forBody
@@ -352,92 +261,7 @@ mutual
         popEnclosingLoop
         setCurrentPathDiverges pathDivergedAfterIterable
         pure TcUnitType
-      -- A `break` never finishes, so it is `!`. As in Rust, its value, `()` when it has none,
-      -- joins the innermost loop's break values whether or not the break is reachable, and in
-      -- a `loop` checked against an expected type it is checked against that type instead, a
-      -- bare break's `()` at the `break`. In a `loop` with a suggested type, a later break may
-      -- also coerce the values of the earlier ones. In a `loop` without a suggested type, a
-      -- break value is inferred by itself, as the first one is, while every earlier break value
-      -- has type `!`. In a `loop` with a suggested type, only the first break's value is, and
-      -- only when that type is `!`. The break lets the loop finish unless its own value
-      -- diverges, whatever comes before the break, so the path is taken as not diverged where
-      -- the value starts. A `while` or `for` takes no break value.
-      -- Post-parse validation lets a qalloc count jump to a loop or function around it. The
-      -- count is a constant expression, checked outside both, so no jump may leave it.
-      ExprBreak breakValue => do
-        checkerStateBeforeBreak <- get
-        let breakValueSpan = maybe expressionInfo.span (\value => value.astInfo.span) breakValue
-        setCurrentPathDiverges False
-        case checkerStateBeforeBreak.inferenceState.enclosingLoops of
-          [] =>
-            case checkerStateBeforeBreak.inferenceState.enclosingFunctionReturnType of
-              Nothing => liftTypeError (InvalidConstantControlFlow "break" expressionInfo.span)
-              Just _ => unreachable __FILE__ {function = "inferExpression"} {reason = "post-parse validation rejects a break outside a loop"}
-          UnitLoop :: _ =>
-            case breakValue of
-              Nothing => pure TcNeverType
-              Just _ => liftTypeError (BreakValueInUnitLoop expressionInfo.span)
-          ValueLoopWithExpectedType expectedBreakValueType _ :: _ => do
-            case breakValue of
-              Just value => checkNestedExpression expectedBreakValueType value
-              Nothing => checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedBreakValueType TcUnitType
-            checkerStateAfterBreakValue <- get
-            unless checkerStateAfterBreakValue.inferenceState.currentPathDiverges $
-              setInnermostLoopHasBreakThatLetsItFinish True
-            popEnclosingLoop
-            pushEnclosingLoop (ValueLoopWithExpectedType expectedBreakValueType True)
-            pure TcNeverType
-          ValueLoopWithSuggestedType breakValuesBeforeThisBreak aBreakHasBeenSeenBeforeThisBreak :: _ => do
-            breakValueType <-
-              case (breakValue, breakValuesBeforeThisBreak.typeOfFirstValue, aBreakHasBeenSeenBeforeThisBreak) of
-                (Nothing, _, _) => pure TcUnitType
-                (Just value, TcNeverType, False) => inferNestedExpression value
-                (Just value, typeOfFirstValue, _) => inferLaterJoinedValue typeOfFirstValue (assert_smaller expressionNode value)
-            traverse_ (checkUnaryOperationsWhereTypeIsExpected False) breakValue
-            checkValueTypeHoldsNoSliceByValue breakValueSpan breakValueType
-            checkerStateAfterBreakValue <- get
-            unless checkerStateAfterBreakValue.inferenceState.currentPathDiverges $
-              setInnermostLoopHasBreakThatLetsItFinish True
-            let breakValueNodeId = maybe expressionInfo.nodeId (\value => value.astInfo.nodeId) breakValue
-            referenceTypesToReachBreakValue <- maybe (pure []) referenceTypesToReachPlace breakValue
-            let joinedBreakValue = MkJoinedValue breakValueNodeId breakValueSpan referenceTypesToReachBreakValue {isReborrowed = False}
-            -- A break inside this one's value belongs to the same loop and comes before it.
-            case checkerStateAfterBreakValue.inferenceState.enclosingLoops of
-              ValueLoopWithSuggestedType suggestedValues False :: _ => do
-                breakValuesSoFar <- joinFirstBreakValueToSuggestedType breakValueSpan suggestedValues (joinedValuesOfOneValue joinedBreakValue breakValueType)
-                popEnclosingLoop
-                pushEnclosingLoop (ValueLoopWithSuggestedType breakValuesSoFar True)
-              ValueLoopWithSuggestedType earlierBreakValues True :: _ => do
-                breakValuesSoFar <- joinValues breakValueSpan earlierBreakValues (joinedValuesOfOneValue joinedBreakValue breakValueType)
-                popEnclosingLoop
-                pushEnclosingLoop (ValueLoopWithSuggestedType breakValuesSoFar True)
-              _ => unreachable __FILE__ {function = "inferExpression"} {reason = "checking a break value changed the innermost enclosing loop"}
-            pure TcNeverType
-          ValueLoop maybeTypeOfEarlierBreaks :: _ => do
-            breakValueType <-
-              case (breakValue, maybeTypeOfEarlierBreaks) of
-                (Nothing, _) => pure TcUnitType
-                (Just value, Nothing) => inferNestedExpression value
-                (Just value, Just TcNeverType) => inferNestedExpression value
-                (Just value, Just typeOfEarlierBreaks) => inferLaterJoinedValue typeOfEarlierBreaks (assert_smaller expressionNode value)
-            traverse_ (checkUnaryOperationsWhereTypeIsExpected False) breakValue
-            checkValueTypeHoldsNoSliceByValue breakValueSpan breakValueType
-            checkerStateAfterBreakValue <- get
-            unless checkerStateAfterBreakValue.inferenceState.currentPathDiverges $
-              setInnermostLoopHasBreakThatLetsItFinish True
-            case checkerStateAfterBreakValue.inferenceState.enclosingLoops of
-              ValueLoop Nothing :: _ => do
-                popEnclosingLoop
-                pushEnclosingLoop (ValueLoop (Just breakValueType))
-              ValueLoop (Just typeOfEarlierBreaks) :: _ => do
-                let breakValueNodeId = maybe expressionInfo.nodeId (\value => value.astInfo.nodeId) breakValue
-                referenceTypesToReachBreakValue <- maybe (pure []) referenceTypesToReachPlace breakValue
-                let laterBreakValue = MkJoinedValue breakValueNodeId breakValueSpan referenceTypesToReachBreakValue {isReborrowed = False}
-                typeOfBreaksSoFar <- joinBreakValueType laterBreakValue typeOfEarlierBreaks breakValueType
-                popEnclosingLoop
-                pushEnclosingLoop (ValueLoop (Just typeOfBreaksSoFar))
-              _ => unreachable __FILE__ {function = "inferExpression"} {reason = "checking a break value changed the innermost enclosing loop"}
-            pure TcNeverType
+      ExprBreak breakValue => inferBreakType expressionInfo breakValue
       ExprContinue => do
         checkerState <- get
         case (checkerState.inferenceState.enclosingLoops, checkerState.inferenceState.enclosingFunctionReturnType) of
@@ -458,8 +282,8 @@ mutual
             case returnValue of
               Just value =>
                 if isUnitValueOfDesugaredReturn value && checkerState.inferenceState.currentPathDiverges
-                  then ignore (inferNestedExpression value)
-                  else checkNestedExpression returnType value
+                  then ignore (inferExpression value)
+                  else checkExpression returnType value
               Nothing => checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId returnType TcUnitType
             pure TcNeverType
       ExprCtrl control =>
@@ -467,44 +291,222 @@ mutual
           ControlledBlock controlQbits onBasisRaw controlledBlock => liftTypeError (UnsupportedFeature "ctrl block" expressionInfo.span)
           ControlledCallable controlQbits onBasisRaw controlledCallable => ?inferExpressionControlledCallableHole
       ExprAdjoint adjoint => liftTypeError (UnsupportedFeature "adjoint" expressionInfo.span)
-    where
-      inferNestedExpression : ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) TcType
-      inferNestedExpression nestedExpression = inferExpression (assert_smaller expressionNode nestedExpression)
 
-      checkNestedExpression : TcType -> ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) ()
-      checkNestedExpression expectedType nestedExpression = checkExpression expectedType (assert_smaller expressionNode nestedExpression)
+  ||| Infers an expression whose value is held by value: a tuple or array element, a repeated
+  ||| element, a range endpoint and the value that a `for` iterates.
+  inferSizedExpression : ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) TcType
+  inferSizedExpression expression = do
+    expressionType <- inferExpression expression
+    checkUnaryOperationsWhereTypeIsExpected False expression
+    ignore (applyTypingRule (ValueHeldByValueRule expression.astInfo.span expressionType))
+    pure expressionType
 
-      -- A tuple or array element, a repeated element, a range endpoint and the value that a
-      -- `for` iterates are held by value.
-      inferSizedNestedExpression : ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) TcType
-      inferSizedNestedExpression nestedExpression = do
-        nestedExpressionType <- inferNestedExpression nestedExpression
-        checkUnaryOperationsWhereTypeIsExpected False nestedExpression
-        checkValueTypeHoldsNoSliceByValue nestedExpression.astInfo.span nestedExpressionType
-        pure nestedExpressionType
+  ||| An empty array gets a general element variable, which an expected type or a
+  ||| later use may solve. Otherwise the elements' types are joined, so a mismatch
+  ||| is reported at the first element that does not fit the ones before it, or, as
+  ||| inferLaterJoinedValue says, at a part of it that does not fit the first one.
+  inferArrayType : (arrayInfo : AstInfo) -> (elements : List ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
+  inferArrayType arrayInfo elements =
+    case elements of
+      [] => do
+        elementType <- freshTypeVariable arrayInfo.span AnyTypeDomain
+        pure (TcArrayType elementType 0)
+      firstElement :: remainingElements => do
+        firstElementType <- inferSizedExpression firstElement
+        referenceTypesToReachFirstElement <- referenceTypesToReachPlace firstElement
+        let firstElementValue = MkJoinedValue firstElement.astInfo.nodeId firstElement.astInfo.span referenceTypesToReachFirstElement {isReborrowed = False}
+        joinedElements <-
+          foldlM
+            (\elementsJoinedSoFar, laterElement => do
+              laterElementType <- inferLaterJoinedValue elementsJoinedSoFar.typeOfFirstValue (assert_smaller elements laterElement)
+              checkUnaryOperationsWhereTypeIsExpected False laterElement
+              ignore (applyTypingRule (ValueHeldByValueRule laterElement.astInfo.span laterElementType))
+              referenceTypesToReachLaterElement <- referenceTypesToReachPlace laterElement
+              let laterElementValue = MkJoinedValue laterElement.astInfo.nodeId laterElement.astInfo.span referenceTypesToReachLaterElement {isReborrowed = False}
+              joinValues laterElement.astInfo.span elementsJoinedSoFar (joinedValuesOfOneValue laterElementValue laterElementType))
+            (joinedValuesOfOneValue firstElementValue firstElementType)
+            remainingElements
+        checkReborrowsOfCompletedJoin joinedElements
+        recordReborrowsOfCompletedJoin joinedElements
+        elementType <- openTypeIfNever arrayInfo.span joinedElements.commonType
+        pure (TcArrayType elementType (length elements))
 
-      -- Param("name") has the type param. The Param symbol has no value type, so its
-      -- callee node is given the function type directly. A param is a compile-time
-      -- symbolic parameter, so its name must be static: any argument other than a direct
-      -- string literal is ParamNameNotStringLiteral at the argument, even one whose type
-      -- would fit, such as an element of an empty array or `loop {}`. The argument is
-      -- inferred first, so the errors inside it come first, a nested string literal
-      -- among them, and no open type is fixed to the internal string literal type.
-      inferPreludeParamCall : (callee : ResolvedExpr) -> (callArguments : List ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
-      inferPreludeParamCall callee callArguments =
-        case (callee, callArguments) of
-          (MkAstNode calleeInfo _ (ExprName (MkAstNode _ _ paramName)), [argument]) => do
-            case argument of
-              MkAstNode argumentInfo _ (ExprLiteral (MkAstNode _ _ (LiteralStringRaw _))) =>
-                recordExpressionType argumentInfo.nodeId TcStringLiteralType
-              _ => do
-                ignore (inferNestedExpression argument)
-                liftTypeError (ParamNameNotStringLiteral argument.astInfo.span)
-            recordExpressionType calleeInfo.nodeId (TcFunctionType EffectClassical [] [TcStringLiteralType] (TcPrimitiveType TypPrimParam))
-            recordCallResolution expressionInfo.nodeId (MkCallResolution (FunctionCall paramName.nameNodeSymbolId) [ByValue])
-            pure (TcPrimitiveType TypPrimParam)
-          (MkAstNode _ _ (ExprName _), _) => liftTypeError (WrongArgumentCount 1 (length callArguments) expressionInfo.span)
-          _ => unreachable __FILE__ {function = "inferExpression"} {reason = "isPreludeParamFunction recognizes only a name as the Param callee"}
+  ||| The right operand of `&&` and `||` may not run, so, as in Rust, the path after the
+  ||| operator has diverged only when it had diverged after the left operand.
+  inferBinaryOperationType : (operationInfo : AstInfo) -> BinaryOperator -> (left : ResolvedExpr) -> (right : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
+  inferBinaryOperationType operationInfo binaryOperator left right = do
+    let operandsAreExpectedToBeBool = binaryOperator `elem` [BinaryLogicalAnd, BinaryLogicalOr]
+    leftType : TcType <-
+      if operandsAreExpectedToBeBool
+        then inferExpressionGivingExpectedTypeToOpenType (TcPrimitiveType TypPrimBool) left
+        else inferExpression left
+    checkerStateAfterLeftOperand <- get
+    let pathDivergedAfterLeftOperand = checkerStateAfterLeftOperand.inferenceState.currentPathDiverges
+    let operandsAreCompared = binaryOperator `elem` [BinaryEqual, BinaryNotEqual, BinaryLess, BinaryLessEqual, BinaryGreater, BinaryGreaterEqual]
+    resolvedLeftType <- resolveTcTypeThroughFixedVariables leftType
+    maybeTypeToCheckRightAgainst : Maybe TcType <- if operandsAreCompared then typeRightOperandOfComparisonIsCheckedAgainst binaryOperator right.astInfo.span resolvedLeftType else pure Nothing
+    rightType : TcType <-
+      case maybeTypeToCheckRightAgainst of
+        Just expectedRightType => do
+          checkExpression expectedRightType right
+          pure expectedRightType
+        Nothing =>
+          if operandsAreExpectedToBeBool
+            then inferExpressionGivingExpectedTypeToOpenType (TcPrimitiveType TypPrimBool) right
+            else do
+              inferredRightType <- inferExpression right
+              checkUnaryOperationsWhereTypeIsExpected False right
+              -- A right operand of type `!` takes the type that the left one compares with,
+              -- as in `c == return`, and defaults to `!` where that decides none.
+              if operandsAreCompared
+                then openTypeIfNever right.astInfo.span inferredRightType
+                else pure inferredRightType
+    when operandsAreExpectedToBeBool $
+      setCurrentPathDiverges pathDivergedAfterLeftOperand
+    applyTypingRule (BinaryOperationRule operationInfo.span (show binaryOperator) binaryOperator leftType rightType)
+
+  ||| As in Rust, both endpoints have one type, the range's element type: the end is
+  ||| checked against the start's type. Endpoints may have any type; `for` and
+  ||| indexing constrain it where the range is used. The parser rejects `a..=` and
+  ||| `..=` without an end, so an inclusive operator always has one. A range holds
+  ||| its endpoints by value, and when the start's type is still open, checking the
+  ||| end may show it to be or to hold a slice, which is then reported at the end.
+  inferRangeType : (maybeStart : Maybe ResolvedExpr) -> RangeOperator -> (maybeEnd : Maybe ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
+  inferRangeType maybeStart rangeOperator maybeEnd =
+    case (maybeStart, maybeEnd) of
+      (Just start, Just end) => do
+        startType <- inferSizedExpression (assert_smaller maybeStart start)
+        -- A start of type `!` never produces a value, so, as in Rust, the end decides
+        -- the element type: `(return 1)..5` has the type of `5`.
+        elementType <- openTypeIfNever end.astInfo.span startType
+        checkExpression elementType (assert_smaller maybeEnd end)
+        ignore (applyTypingRule (ValueHeldByValueRule end.astInfo.span elementType))
+        pure (TcRangeType (BoundedRange rangeOperator) elementType)
+      (Just start, Nothing) => do
+        startType <- inferSizedExpression (assert_smaller maybeStart start)
+        elementType <- openTypeIfNever start.astInfo.span startType
+        pure (TcRangeType FromRange elementType)
+      (Nothing, Just end) => do
+        endType <- inferSizedExpression (assert_smaller maybeEnd end)
+        elementType <- openTypeIfNever end.astInfo.span endType
+        pure (TcRangeType (ToRange rangeOperator) elementType)
+      -- `..` has no endpoint to give it an element type. Its only use is as a slice
+      -- index, so its element type is the index type `usize`.
+      (Nothing, Nothing) => pure (TcRangeType FullRange (TcPrimitiveType TypPrimUsize))
+
+  ||| As in Rust, a `loop` has the join of the values of all its breaks, unreachable ones
+  ||| included, with `()` for a bare `break`, and is `!` without a break. The path after a
+  ||| loop that no break lets finish has diverged. A break lets it finish unless the break's
+  ||| own value diverges, even when the path to the break has diverged, so
+  ||| `fn f() -> i32 { loop { return 1; break; }; }` is rejected. The body must be `()` or `!`.
+  inferLoopType : (loopSpan : SourceSpan) -> (loopBody : Block ResolvedAstPhase) -> StateT TypeCheckerState (Either CheckFailure) TcType
+  inferLoopType loopSpan loopBody = do
+    checkerStateBeforeLoop <- get
+    let pathDivergedBeforeLoop = checkerStateBeforeLoop.inferenceState.currentPathDiverges
+    let enclosingLoopHadBreakThatLetsItFinish = checkerStateBeforeLoop.inferenceState.innermostLoopHasBreakThatLetsItFinish
+    setInnermostLoopHasBreakThatLetsItFinish False
+    pushEnclosingLoop (ValueLoop Nothing)
+    bodyType <- inferBlockType loopBody
+    checkAssignabilityAndRecordCoercions (blockTailSpanOrBlockSpan loopBody) (blockTailNodeIdOrBlockNodeId loopBody) TcUnitType bodyType
+    checkerStateAfterBody <- get
+    popEnclosingLoop
+    setInnermostLoopHasBreakThatLetsItFinish enclosingLoopHadBreakThatLetsItFinish
+    case checkerStateAfterBody.inferenceState.enclosingLoops of
+      ValueLoop (Just joinedBreakValueType) :: _ => do
+        setCurrentPathDiverges (pathDivergedBeforeLoop || not checkerStateAfterBody.inferenceState.innermostLoopHasBreakThatLetsItFinish)
+        openTypeIfNever loopSpan joinedBreakValueType
+      ValueLoop Nothing :: _ => do
+        setCurrentPathDiverges True
+        pure TcNeverType
+      _ => unreachable __FILE__ {function = "inferLoopType"} {reason = "the loop's own ValueLoop is not the innermost enclosing loop after its body"}
+
+  ||| A `break` never finishes, so it is `!`. As in Rust, its value, `()` when it has none,
+  ||| joins the innermost loop's break values whether or not the break is reachable, and in
+  ||| a `loop` checked against an expected type it is checked against that type instead, a
+  ||| bare break's `()` at the `break`. In a `loop` with a suggested type, a later break may
+  ||| also coerce the values of the earlier ones. In a `loop` without a suggested type, a
+  ||| break value is inferred by itself, as the first one is, while every earlier break value
+  ||| has type `!`. In a `loop` with a suggested type, only the first break's value is, and
+  ||| only when that type is `!`. The break lets the loop finish unless its own value
+  ||| diverges, whatever comes before the break, so the path is taken as not diverged where
+  ||| the value starts. A `while` or `for` takes no break value.
+  ||| Post-parse validation lets a qalloc count jump to a loop or function around it. The
+  ||| count is a constant expression, checked outside both, so no jump may leave it.
+  inferBreakType : (breakInfo : AstInfo) -> (breakValue : Maybe ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
+  inferBreakType breakInfo breakValue = do
+    checkerStateBeforeBreak <- get
+    let breakValueSpan = maybe breakInfo.span (\value => value.astInfo.span) breakValue
+    setCurrentPathDiverges False
+    case checkerStateBeforeBreak.inferenceState.enclosingLoops of
+      [] =>
+        case checkerStateBeforeBreak.inferenceState.enclosingFunctionReturnType of
+          Nothing => liftTypeError (InvalidConstantControlFlow "break" breakInfo.span)
+          Just _ => unreachable __FILE__ {function = "inferBreakType"} {reason = "post-parse validation rejects a break outside a loop"}
+      UnitLoop :: _ =>
+        case breakValue of
+          Nothing => pure TcNeverType
+          Just _ => liftTypeError (BreakValueInUnitLoop breakInfo.span)
+      ValueLoopWithExpectedType expectedBreakValueType _ :: _ => do
+        case breakValue of
+          Just value => checkExpression expectedBreakValueType value
+          Nothing => checkAssignabilityAndRecordCoercions breakInfo.span breakInfo.nodeId expectedBreakValueType TcUnitType
+        checkerStateAfterBreakValue <- get
+        unless checkerStateAfterBreakValue.inferenceState.currentPathDiverges $
+          setInnermostLoopHasBreakThatLetsItFinish True
+        popEnclosingLoop
+        pushEnclosingLoop (ValueLoopWithExpectedType expectedBreakValueType True)
+        pure TcNeverType
+      ValueLoopWithSuggestedType breakValuesBeforeThisBreak aBreakHasBeenSeenBeforeThisBreak :: _ => do
+        breakValueType <-
+          case (breakValue, breakValuesBeforeThisBreak.typeOfFirstValue, aBreakHasBeenSeenBeforeThisBreak) of
+            (Nothing, _, _) => pure TcUnitType
+            (Just value, TcNeverType, False) => inferExpression (assert_smaller breakValue value)
+            (Just value, typeOfFirstValue, _) => inferLaterJoinedValue typeOfFirstValue (assert_smaller breakValue value)
+        traverse_ (checkUnaryOperationsWhereTypeIsExpected False) breakValue
+        ignore (applyTypingRule (ValueHeldByValueRule breakValueSpan breakValueType))
+        checkerStateAfterBreakValue <- get
+        unless checkerStateAfterBreakValue.inferenceState.currentPathDiverges $
+          setInnermostLoopHasBreakThatLetsItFinish True
+        let breakValueNodeId = maybe breakInfo.nodeId (\value => value.astInfo.nodeId) breakValue
+        referenceTypesToReachBreakValue <- maybe (pure []) referenceTypesToReachPlace breakValue
+        let joinedBreakValue = MkJoinedValue breakValueNodeId breakValueSpan referenceTypesToReachBreakValue {isReborrowed = False}
+        -- A break inside this one's value belongs to the same loop and comes before it.
+        case checkerStateAfterBreakValue.inferenceState.enclosingLoops of
+          ValueLoopWithSuggestedType suggestedValues False :: _ => do
+            breakValuesSoFar <- joinFirstBreakValueToSuggestedType breakValueSpan suggestedValues (joinedValuesOfOneValue joinedBreakValue breakValueType)
+            popEnclosingLoop
+            pushEnclosingLoop (ValueLoopWithSuggestedType breakValuesSoFar True)
+          ValueLoopWithSuggestedType earlierBreakValues True :: _ => do
+            breakValuesSoFar <- joinValues breakValueSpan earlierBreakValues (joinedValuesOfOneValue joinedBreakValue breakValueType)
+            popEnclosingLoop
+            pushEnclosingLoop (ValueLoopWithSuggestedType breakValuesSoFar True)
+          _ => unreachable __FILE__ {function = "inferBreakType"} {reason = "checking a break value changed the innermost enclosing loop"}
+        pure TcNeverType
+      ValueLoop maybeTypeOfEarlierBreaks :: _ => do
+        breakValueType <-
+          case (breakValue, maybeTypeOfEarlierBreaks) of
+            (Nothing, _) => pure TcUnitType
+            (Just value, Nothing) => inferExpression (assert_smaller breakValue value)
+            (Just value, Just TcNeverType) => inferExpression (assert_smaller breakValue value)
+            (Just value, Just typeOfEarlierBreaks) => inferLaterJoinedValue typeOfEarlierBreaks (assert_smaller breakValue value)
+        traverse_ (checkUnaryOperationsWhereTypeIsExpected False) breakValue
+        ignore (applyTypingRule (ValueHeldByValueRule breakValueSpan breakValueType))
+        checkerStateAfterBreakValue <- get
+        unless checkerStateAfterBreakValue.inferenceState.currentPathDiverges $
+          setInnermostLoopHasBreakThatLetsItFinish True
+        case checkerStateAfterBreakValue.inferenceState.enclosingLoops of
+          ValueLoop Nothing :: _ => do
+            popEnclosingLoop
+            pushEnclosingLoop (ValueLoop (Just breakValueType))
+          ValueLoop (Just typeOfEarlierBreaks) :: _ => do
+            let breakValueNodeId = maybe breakInfo.nodeId (\value => value.astInfo.nodeId) breakValue
+            referenceTypesToReachBreakValue <- maybe (pure []) referenceTypesToReachPlace breakValue
+            let laterBreakValue = MkJoinedValue breakValueNodeId breakValueSpan referenceTypesToReachBreakValue {isReborrowed = False}
+            typeOfBreaksSoFar <- joinBreakValueType laterBreakValue typeOfEarlierBreaks breakValueType
+            popEnclosingLoop
+            pushEnclosingLoop (ValueLoop (Just typeOfBreaksSoFar))
+          _ => unreachable __FILE__ {function = "inferBreakType"} {reason = "checking a break value changed the innermost enclosing loop"}
+        pure TcNeverType
 
   ||| Infers an expression where `expectedType` is expected. When its type is open, it becomes
   ||| the expected type. As in Rust, the type expected of `-e` or `!e` is also expected of a
@@ -521,7 +523,7 @@ mutual
           if typeExpectedOfUnaryOperationReachesOperand expectedTypeIsKnown operand
             then do
               operandType <- inferExpressionGivingExpectedTypeToOpenType expectedType (assert_smaller expression operand)
-              negationType <- typeNegation expressionInfo.span operandType
+              negationType <- applyTypingRule (NegationRule expressionInfo.span operandType)
               recordExpressionType expressionInfo.nodeId negationType
               pure negationType
             else inferExpression expression
@@ -529,7 +531,7 @@ mutual
           if typeExpectedOfUnaryOperationReachesOperand expectedTypeIsKnown operand
             then do
               operandType <- inferExpressionGivingExpectedTypeToOpenType expectedType (assert_smaller expression operand)
-              logicalNotType <- typeLogicalNot expressionInfo.span operandType
+              logicalNotType <- applyTypingRule (LogicalNotRule expressionInfo.span operandType)
               recordExpressionType expressionInfo.nodeId logicalNotType
               pure logicalNotType
             else inferExpression expression
@@ -546,8 +548,8 @@ mutual
   ||| parameter's type, which may coerce it. A user function follows its declared owned and
   ||| reference parameters: it has no implicit borrowed form. The call has the function's
   ||| result type, and its CallResolution records the callee and how each argument is passed.
-  ||| The call rules of a builtin callee and of a prelude function other than Param are not
-  ||| implemented yet.
+  ||| The call rules of a builtin callee are not implemented yet. A direct call of a prelude
+  ||| function does not reach this function: inferExpressionNodeType applies its rules.
   inferCallType : (callInfo : AstInfo) -> (callee : ResolvedExpr) -> (callArguments : List ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
   inferCallType callInfo callee callArguments =
     case callee of
@@ -556,18 +558,14 @@ mutual
         ?inferCallTypeBuiltinCalleeHole
       _ => do
         calleeType <- inferExpression callee
-        calleeIsPreludeFunction <- isPreludeFunction callee
-        if calleeIsPreludeFunction
-          then ?inferCallTypePreludeFunctionCalleeHole
-          else do
-            (parameterTypes, resultType) <- calledFunctionParameterAndResultTypes callInfo.span calleeType
-            checkArgumentCount callInfo.span (length parameterTypes) (length callArguments)
-            traverse_
-              (\(parameterType, argument) => checkExpression parameterType (assert_smaller callArguments argument))
-              (zip parameterTypes callArguments)
-            callResolution <- callResolutionOfUserFunctionOrValueCall callee parameterTypes
-            recordCallResolution callInfo.nodeId callResolution
-            pure resultType
+        (parameterTypes, resultType) <- calledFunctionParameterAndResultTypes callInfo.span calleeType
+        checkArgumentCount callInfo.span (length parameterTypes) (length callArguments)
+        traverse_
+          (\(parameterType, argument) => checkExpression parameterType (assert_smaller callArguments argument))
+          (zip parameterTypes callArguments)
+        callResolution <- callResolutionOfUserFunctionOrValueCall callee parameterTypes
+        recordCallResolution callInfo.nodeId callResolution
+        pure resultType
 
   ||| As in Rust, a block with a tail has the tail's type, even when the tail is unreachable,
   ||| but the type of a tail that never finishes is left open, as openTypeIfNever says.
@@ -584,8 +582,8 @@ mutual
       case finalExpression of
         Just tailExpression => do
           tailType <- inferExpression (assert_smaller block tailExpression)
-          checkValueTypeHoldsNoSliceByValue tailExpression.astInfo.span tailType
-          liftInferenceOperationIntoTypeChecker (openTypeIfNever tailExpression.astInfo.span tailType)
+          ignore (applyTypingRule (ValueHeldByValueRule tailExpression.astInfo.span tailType))
+          openTypeIfNever tailExpression.astInfo.span tailType
         Nothing => do
           checkerStateAfterStatements <- get
           pure (if checkerStateAfterStatements.inferenceState.currentPathDiverges then TcNeverType else TcUnitType)
@@ -597,7 +595,7 @@ mutual
   checkCondition : (constructName : String) -> (condition : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) ()
   checkCondition constructName condition@(MkAstNode conditionInfo _ _) = do
     conditionType <- inferExpressionGivingExpectedTypeToOpenType (TcPrimitiveType TypPrimBool) condition
-    checkConditionType constructName conditionInfo.span conditionInfo.nodeId conditionType
+    ignore (applyTypingRule (ConditionRule constructName conditionInfo.span conditionInfo.nodeId conditionType))
 
   ||| An `if` with an `else` joins the types of its branches, reporting a mismatch at the
   ||| else branch's value. Desugaring gives an `if` without `else` an `else { () }` block
@@ -616,22 +614,21 @@ mutual
     checkerStateAfterThenBlock <- get
     let pathDivergedAfterThenBlock = checkerStateAfterThenBlock.inferenceState.currentPathDiverges
     case ifElseBranch of
-      Nothing => unreachable __FILE__ {function = "inferClassicalIfType"} {reason = "desugaring gives every if without else an else { () } block"}
-      Just (ElseBlock desugaredElseBlock@(MkAstNode _ (MkProvenanceMetadata DesugaredElseBlock) _)) => do
+      ElseBlock desugaredElseBlock@(MkAstNode _ (MkProvenanceMetadata DesugaredElseBlock) _) => do
         ignore (inferBlockType desugaredElseBlock)
         checkAssignabilityAndRecordCoercions (blockTailSpanOrBlockSpan ifThenBlock) (blockTailNodeIdOrBlockNodeId ifThenBlock) TcUnitType thenType
         setCurrentPathDiverges pathDivergedAfterCondition
         pure (joinedValuesOfOneValue (blockValue desugaredElseBlock) TcUnitType)
-      Just elseBranch => do
+      _ => do
         setCurrentPathDiverges pathDivergedAfterCondition
         elseValues <-
-          case elseBranch of
+          case ifElseBranch of
             ElseBlock elseBlock => joinedValuesOfOneValue (blockValue elseBlock) <$> inferBlockType elseBlock
             ElseChainedIf (MkAstNode _ _ chainedIfNode) => inferClassicalIfType chainedIfNode
         checkerStateAfterElseBranch <- get
         let pathDivergedAfterElseBranch = checkerStateAfterElseBranch.inferenceState.currentPathDiverges
         setCurrentPathDiverges (pathDivergedAfterCondition || (pathDivergedAfterThenBlock && pathDivergedAfterElseBranch))
-        joinedBranches <- joinValues (elseBranchValueSpan elseBranch) (joinedValuesOfOneValue (blockValue ifThenBlock) thenType) elseValues
+        joinedBranches <- joinValues (elseBranchValueSpan ifElseBranch) (joinedValuesOfOneValue (blockValue ifThenBlock) thenType) elseValues
         checkReborrowsOfCompletedJoin joinedBranches
         pure joinedBranches
     where
@@ -673,12 +670,11 @@ mutual
   checkClassicalIfAgainstExpectedType : (expected : TcType) -> (ifInfo : AstInfo) -> ClassicalIfNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) TcType
   checkClassicalIfAgainstExpectedType expectedType ifInfo ifNode@(MkClassicalIfNode ifCondition ifThenBlock ifElseBranch) =
     case ifElseBranch of
-      Nothing => unreachable __FILE__ {function = "checkClassicalIfAgainstExpectedType"} {reason = "desugaring gives every if without else an else { () } block"}
-      Just (ElseBlock (MkAstNode _ (MkProvenanceMetadata DesugaredElseBlock) _)) => do
+      ElseBlock (MkAstNode _ (MkProvenanceMetadata DesugaredElseBlock) _) => do
         ifType <- (.commonType) <$> inferClassicalIfType ifNode
         checkAssignabilityAndRecordCoercions ifInfo.span ifInfo.nodeId expectedType ifType
         pure ifType
-      Just elseBranch => do
+      _ => do
         checkCondition "if" ifCondition
         checkerStateAfterCondition <- get
         let pathDivergedAfterCondition = checkerStateAfterCondition.inferenceState.currentPathDiverges
@@ -686,7 +682,7 @@ mutual
         checkerStateAfterThenBlock <- get
         let pathDivergedAfterThenBlock = checkerStateAfterThenBlock.inferenceState.currentPathDiverges
         setCurrentPathDiverges pathDivergedAfterCondition
-        case elseBranch of
+        case ifElseBranch of
           ElseBlock elseBlock => ignore (checkBlockAgainstExpectedType expectedType elseBlock)
           ElseChainedIf (MkAstNode chainedIfInfo _ chainedIfNode) => ignore (checkClassicalIfAgainstExpectedType expectedType chainedIfInfo chainedIfNode)
         checkerStateAfterElseBranch <- get
@@ -707,19 +703,25 @@ mutual
   ||| checks that value against the type that expectedTypeOfBorrowedOperand takes from the
   ||| first value's, or suggests it to a borrowed `loop`, but keeps its own type, so it
   ||| still joins in either direction. Any other value is inferred by itself. So is every
-  ||| value but a `loop` when the first one holds no reference, since nothing then
-  ||| coerces, or holds a function, since a join finds the least effect that allows all
-  ||| the functions.
+  ||| value but a `loop` when the first one holds neither a reference nor an open part,
+  ||| since nothing then coerces, or holds a function, since a join finds the least effect
+  ||| that allows all the functions. An open part may be a reference by the time a later
+  ||| value's own part is checked: with `a: [&[i32]; 1]` and a `k` whose type is open, the
+  ||| `u` in `[(k, a[k]), (u, &[1])]` decides the type of `a[k]`. The join of the value
+  ||| before may have decided the operand types of earlier operations, so, as in
+  ||| checkExpression, these are completed before the first value's type is read.
   inferLaterJoinedValue : (firstValueType : TcType) -> (laterValue : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
   inferLaterJoinedValue firstValueType laterValue@(MkAstNode valueInfo _ valueNode) = do
-    resolvedFirstValueType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables firstValueType)
+    completePendingOperations
+    resolvedFirstValueType <- resolveTcTypeThroughFixedVariables firstValueType
     case valueNode of
       ExprLoop loopBody => do
         loopType <- inferLoopWithSuggestedType resolvedFirstValueType valueInfo.span loopBody
         recordExpressionType valueInfo.nodeId loopType
         pure loopType
       _ =>
-        if resolvedTypeHoldsReference resolvedFirstValueType && not (resolvedTypeHoldsFunctionValue resolvedFirstValueType)
+        if (resolvedTypeHoldsReference resolvedFirstValueType || resolvedTypeHoldsOpenGeneralVariable resolvedFirstValueType)
+             && not (resolvedTypeHoldsFunctionValue resolvedFirstValueType)
           then
             case valueNode of
               ExprBlock _ => checkAgainstFirstValueType resolvedFirstValueType
@@ -733,7 +735,7 @@ mutual
                 case maybeExpectedOperandType of
                   Just expectedOperandType => do
                     operandType <- inferBorrowedOperand expectedOperandType (assert_smaller laterValue operand)
-                    referenceType <- typeBorrow valueInfo.span borrowKind operandType
+                    referenceType <- applyTypingRule (BorrowRule valueInfo.span borrowKind operandType)
                     recordExpressionType valueInfo.nodeId referenceType
                     pure referenceType
                   Nothing => inferExpression laterValue
@@ -782,7 +784,7 @@ mutual
         checkReborrowsOfCompletedJoin breakValues
         recordReborrowsOfCompletedJoin breakValues
         if aBreakHasBeenSeen
-          then liftInferenceOperationIntoTypeChecker (openTypeIfNever loopSpan breakValues.commonType)
+          then openTypeIfNever loopSpan breakValues.commonType
           else pure TcNeverType
       _ => unreachable __FILE__ {function = "inferLoopWithSuggestedType"} {reason = "the loop's own ValueLoopWithSuggestedType is not the innermost enclosing loop after its body"}
 
@@ -811,9 +813,14 @@ mutual
   ||| checkAssignabilityAndRecordCoercions checks any reference inside it, so only the
   ||| references the place is reached through are checked here. When the expected type or
   ||| the place's own type is still open, the place is moved instead, as in Rust; a move
-  ||| out of a place behind a reference is pass C's check.
+  ||| out of a place behind a reference is pass C's check. A coercion or a join just before
+  ||| may have decided the operand types of earlier operations, so these are completed before
+  ||| the expected type is read: with `a: [&[i32]; 1]`, a `k` whose type is open and `let mut
+  ||| t = (k, a[k]);`, the `u` in `t = (u, if c { &[1] } else { &[1, 2] });` decides the type
+  ||| of `k`, and so the one expected of the `if`.
   checkExpression : (expected : TcType) -> ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) ()
-  checkExpression expectedType resolvedExpression@(MkAstNode expressionInfo expressionMetadata expressionNode) =
+  checkExpression expectedType resolvedExpression@(MkAstNode expressionInfo expressionMetadata expressionNode) = do
+    completePendingOperations
     case expressionNode of
       ExprLiteral (MkAstNode _ _ (LiteralIntegerRaw rawLiteralText)) => do
         expectedPrimitive <- resolvedExpectedPrimitive expectedType
@@ -827,7 +834,8 @@ mutual
         checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType literalType
       ExprUnary (MkAstNode _ _ UnaryNegate) (MkAstNode operandInfo _ (ExprLiteral (MkAstNode _ _ (LiteralIntegerRaw rawLiteralText)))) => do
         expectedPrimitive <- resolvedExpectedPrimitive expectedType
-        negatedLiteralType <- typeIntegerLiteral True expressionInfo rawLiteralText expectedPrimitive
+        literalType <- typeIntegerLiteral True expressionInfo rawLiteralText expectedPrimitive
+        negatedLiteralType <- applyTypingRule (NegationRule expressionInfo.span literalType)
         recordExpressionType expressionInfo.nodeId negatedLiteralType
         recordExpressionType operandInfo.nodeId negatedLiteralType
         checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType negatedLiteralType
@@ -838,7 +846,7 @@ mutual
         recordExpressionType operandInfo.nodeId negatedLiteralType
         checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType negatedLiteralType
       ExprTuple elements => do
-        resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables expectedType)
+        resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
         case resolvedExpectedType of
           TcTupleType expectedComponentTypes =>
             if length expectedComponentTypes == length elements
@@ -854,7 +862,7 @@ mutual
             inferredType <- inferExpression resolvedExpression
             checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType inferredType
       ExprArray elements => do
-        resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables expectedType)
+        resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
         case resolvedExpectedType of
           TcArrayType expectedElementType expectedLength =>
             if expectedLength == length elements
@@ -868,12 +876,12 @@ mutual
             inferredType <- inferExpression resolvedExpression
             checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType inferredType
       ExprRepeatedArray element count => do
-        resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables expectedType)
+        resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
         case resolvedExpectedType of
           TcArrayType expectedElementType _ => do
             checkExpression expectedElementType (assert_smaller resolvedExpression element)
             repeatCount <- evalConstExprNat count
-            checkRepeatedElementTypeIsCopyable element.astInfo.span repeatCount expectedElementType
+            recordDeferredTypeRuleCheck (DeferredRepeatedElementCheck element.astInfo.span repeatCount expectedElementType)
             let repeatedArrayType = TcArrayType expectedElementType repeatCount
             recordExpressionType expressionInfo.nodeId repeatedArrayType
             checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType repeatedArrayType
@@ -927,7 +935,7 @@ mutual
         case maybeExpectedOperandType of
           Just expectedOperandType => do
             checkExpression expectedOperandType (assert_smaller resolvedExpression operand)
-            referenceType <- typeBorrow expressionInfo.span borrowKind expectedOperandType
+            referenceType <- applyTypingRule (BorrowRule expressionInfo.span borrowKind expectedOperandType)
             recordExpressionType expressionInfo.nodeId referenceType
             checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType referenceType
           Nothing => do
@@ -945,15 +953,15 @@ mutual
       -- resolved before the assignability check, which may fix an open one.
       _ => do
         inferredType <- inferExpression resolvedExpression
-        resolvedInferredType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables inferredType)
-        resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables expectedType)
+        resolvedInferredType <- resolveTcTypeThroughFixedVariables inferredType
+        resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
         checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType inferredType
         case (resolvedInferredType, resolvedExpectedType) of
           (TcReferenceType _ _, TcReferenceType expectedBorrowKind _) => do
             recordReborrowOfExclusiveReference expressionInfo.nodeId
             when (expectedBorrowKind == MutableBorrow) $ do
               referenceTypesReborrowedThrough <- referenceTypesToReachPlace resolvedExpression
-              checkMutableBorrowThroughReferences expressionInfo.span referenceTypesReborrowedThrough
+              recordAccessThroughReferencesCheck (MutableBorrowThroughReferencesCheck expressionInfo.span referenceTypesReborrowedThrough)
           _ => pure ()
 
   ||| Checks an array length, a repeat count or a qubit count against `usize`. A length of
@@ -998,7 +1006,8 @@ mutual
   ||| Checks a written type, such as that of a parameter, a result, a constant, a `let`
   ||| annotation or a cast's target, with every type inside it. A slice type `[T]` has no
   ||| length known at compile time, so it is UnsizedValue anywhere but behind a reference:
-  ||| `&[T]` carries both a pointer to its first element and its length. `affine` is
+  ||| `&[T]` carries both a pointer to its first element and its length. Only the annotation
+  ||| of a `let _` may be one, which checkLetStatement allows. `affine` is
   ||| UnsupportedFeature, and a function type whose result holds a reference is
   ||| AmbiguousReturnedReference when its parameter types hold two or more references.
   export
@@ -1011,7 +1020,6 @@ mutual
           TyPrimitive primitiveName => pure ()
           TyPath typePath => notImplemented __FILE__ {function = "checkWrittenTypeIsSizedAndSupported"} {feature = "structs, enums or qenums"}
           TyUnit => pure ()
-          TyParenthesized innerType => unreachable __FILE__ {function = "checkWrittenTypeIsSizedAndSupported"} {reason = "parenthesized types should have been removed during the desugaring phase."}
           TyTuple elementTypes => traverse_ (\element => walk False (assert_smaller typeNode element)) elementTypes
           TyArray elementType sizeExpression => walk False (assert_smaller typeNode elementType)
           TySlice elementType =>
@@ -1019,7 +1027,7 @@ mutual
               then walk False (assert_smaller typeNode elementType)
               else do
                 leafType <- writtenLeafTypeM (\lengthExpression => evalConstExprNat (assert_smaller typeNode lengthExpression)) typeAstNode
-                liftTypeError (UnsizedValue leafType astInfo.span)
+                liftTypeError (UnsizedValue (leafTypeToTcType leafType) astInfo.span)
           TyReference borrowKind referencedType => walk True (assert_smaller typeNode referencedType)
           TyQualified (MkAstNode qualifierInfo _ quantumUsageQualifier) qualifiedType =>
             case quantumUsageQualifier of
@@ -1043,57 +1051,49 @@ mutual
   ||| annotation, the initializer is checked against it; without one, the initializer's type
   ||| is inferred, and left open by openTypeIfNever when the initializer never finishes. A
   ||| binding without an initializer takes its annotation, or else a fresh general variable
-  ||| that later uses may constrain.
+  ||| that later uses may constrain. As in Rust, `_` holds no value, so its annotation may be
+  ||| a slice type, and its initializer a slice: `let _: [i32] = a[1..3];` is accepted.
   checkLetStatement : LetBindingNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) ()
   checkLetStatement (MkLetBindingNode letQualifiers letPattern letTypeAnnotation letInitializer) = do
     traverse_ (checkStageOneLetQualifier letPattern.astInfo.nodeId) letQualifiers
     traverse_ checkStageOneInitializerMarker letInitializer
     annotatedType <- for letTypeAnnotation $ \typeAnnotation => do
-      checkWrittenTypeIsSizedAndSupported (assert_smaller letTypeAnnotation typeAnnotation)
+      case (letPattern.nodeValue, typeAnnotation.nodeValue) of
+        (PatternWildcard, TySlice elementType) => checkWrittenTypeIsSizedAndSupported (assert_smaller letTypeAnnotation elementType)
+        _ => checkWrittenTypeIsSizedAndSupported (assert_smaller letTypeAnnotation typeAnnotation)
       leafTypeToTcType <$> writtenLeafTypeM (\lengthExpression => evalConstExprNat (assert_smaller letTypeAnnotation lengthExpression)) typeAnnotation
     bindingType <-
       case (annotatedType, letInitializer) of
+        -- The annotation of a `let _`. No other construct expects a slice type of a value, so
+        -- it is not passed into the initializer: a block, an `if` or a `loop` would let its
+        -- value be a slice, which it holds by value. Inferred by themselves, they reject one,
+        -- as in Rust, and so does a value that never finishes, whose type openTypeIfNever has
+        -- opened: `let _: [i32] = return;` is UnsizedValue at the `return`.
+        (Just sliceType@(TcSliceType _), Just initializer) => do
+          initializerType <- inferExpression (assert_smaller letInitializer initializer.initializerValue)
+          openedInitializerType <- openTypeIfNever initializer.initializerValue.astInfo.span initializerType
+          unify initializer.initializerValue.astInfo.span sliceType openedInitializerType
+          pure sliceType
         (Just expectedType, Just initializer) => do
           checkExpression expectedType (assert_smaller letInitializer initializer.initializerValue)
           pure expectedType
         -- A range index yields an unsized slice, which a local cannot hold: it must be
-        -- used through a reference.
+        -- used through a reference. `_` holds no value, so `let _ = a[1..3];` is accepted.
         (Nothing, Just initializer) => do
           initializerType <- inferExpression (assert_smaller letInitializer initializer.initializerValue)
           checkUnaryOperationsWhereTypeIsExpected False initializer.initializerValue
-          checkValueTypeHoldsNoSliceByValue initializer.initializerValue.astInfo.span initializerType
-          liftInferenceOperationIntoTypeChecker (openTypeIfNever letPattern.astInfo.span initializerType)
+          case letPattern.nodeValue of
+            PatternWildcard => pure ()
+            _ => ignore (applyTypingRule (ValueHeldByValueRule initializer.initializerValue.astInfo.span initializerType))
+          openTypeIfNever letPattern.astInfo.span initializerType
         (Just expectedType, Nothing) => pure expectedType
-        (Nothing, Nothing) => liftInferenceOperationIntoTypeChecker (freshTypeVariable letPattern.astInfo.span AnyTypeDomain)
+        (Nothing, Nothing) => freshTypeVariable letPattern.astInfo.span AnyTypeDomain
     referenceTypesToReachInitializer <-
       case letInitializer of
         Just initializer => referenceTypesToReachPlace initializer.initializerValue
         Nothing => pure []
     recordLetPatternType referenceTypesToReachInitializer letPattern bindingType
-    liftInferenceOperationIntoTypeChecker (moveOpenAnyTypeDomainVariableSpansToLetPattern letPattern.astInfo.span bindingType)
-
-  ||| The type of the place an assignment target names. Each of the target's components is
-  ||| typed once, so an indexed target is never duplicated. A dereference target `*e` names
-  ||| the place the dereference rule gives `*e`, so a qbit reference is
-  ||| DereferenceOfQbitReference there too.
-  typeAssignmentTargetPlace : (targetSpan : SourceSpan) -> AssignmentTargetNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) TcType
-  typeAssignmentTargetPlace targetSpan targetNode =
-    case targetNode of
-      AssignTargetName (MkAstNode _ _ resolvedName) => inferNameType targetSpan resolvedName.nameNodeSymbolId
-      AssignTargetIndex indexedObject index => do
-        indexedType <- inferExpression indexedObject
-        indexType <- inferExpression index
-        typeIndexing targetSpan indexedType index indexType
-      AssignTargetTupleIndex tupleObject indexText => do
-        componentIndex <- tupleComponentIndex tupleObject.astInfo.span indexText
-        tupleType <- inferExpression tupleObject
-        typeTupleIndexing targetSpan tupleType componentIndex
-      AssignTargetField targetObject fieldName => do
-        _ <- inferExpression targetObject
-        liftTypeError (UnknownMember fieldName.nodeValue.nameNodeText fieldName.astInfo.span)
-      AssignTargetDereference targetReference => do
-        referenceType <- inferExpression targetReference
-        typeDereference targetSpan referenceType
+    recordLetBindingType letPattern.astInfo.span bindingType
 
   ||| `target = value` checks the value against the place's type, so the value may be
   ||| coerced; as in Rust, the place may not be an unsized slice, since the value is stored
@@ -1103,24 +1103,24 @@ mutual
   ||| primitive cannot take it: `r += 1` with `r: &i32` is InvalidBinaryOperands on `&i32`.
   ||| As in Rust, the value runs before the target, unless it is the value of a compound
   ||| assignment and is a reference: the target then runs first. The target is always typed
-  ||| first, so that the value can be checked against the place's type. Once the target is typed,
+  ||| first, so that the value can be checked against the place's type, which is recorded for
+  ||| the target's node, as an expression's type is for its own. Once the target is typed,
   ||| checkAssignmentTargetIsPartOfLocalOrParameter reports a target that is, or is part of,
   ||| a constant or a function, and checkWriteThroughReferencesBeforeValue reports a write
   ||| through a known qbit reference, one whose referent holds a qubit, directly or behind
-  ||| other references, as AssignmentThroughQbitReference, and records the write check for
-  ||| writeback while a referent's type is still open. Otherwise checkWriteThroughReferences
-  ||| runs after the value, and also reports a write through any other shared reference as
-  ||| AssignmentThroughSharedReference. Whether the place is initialized, mutable or holds an
-  ||| unconsumed qubit is pass C's check.
+  ||| other references, as AssignmentThroughQbitReference, and records any other write for
+  ||| checkWriteThroughReferences to check at writeback. Whether the place is initialized,
+  ||| mutable or holds an unconsumed qubit is pass C's check.
   checkAssignmentStatement : (statementSpan : SourceSpan) -> AssignmentNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) ()
   checkAssignmentStatement statementSpan (MkAssignmentNode (MkAstNode targetInfo _ targetNode) (MkAstNode _ _ assignmentOperator) assignmentValue) = do
-    placeType <- typeAssignmentTargetPlace targetInfo.span targetNode
-    referenceTypesWrittenThrough <- referenceTypesWrittenThroughToReachAssignmentTarget targetNode
+    placeType <- inferPlaceType targetInfo.span targetNode
+    recordExpressionType targetInfo.nodeId placeType
+    referenceTypesWrittenThrough <- referenceTypesToReachPlaceNode targetNode
     checkAssignmentTargetIsPartOfLocalOrParameter targetInfo.span targetNode referenceTypesWrittenThrough
-    writeCheckRecordedForWriteback <- checkWriteThroughReferencesBeforeValue targetInfo.span referenceTypesWrittenThrough
+    checkWriteThroughReferencesBeforeValue targetInfo.span referenceTypesWrittenThrough
     case assignmentOperator of
       AssignValue => do
-        checkValueTypeHoldsNoSliceByValue targetInfo.span placeType
+        ignore (applyTypingRule (ValueHeldByValueRule targetInfo.span placeType))
         checkExpression placeType assignmentValue
       AssignAdd => checkCompoundAssignment BinaryAdd placeType
       AssignSubtract => checkCompoundAssignment BinarySubtract placeType
@@ -1132,14 +1132,12 @@ mutual
       AssignBitXor => checkCompoundAssignment BinaryBitXor placeType
       AssignShiftLeft => checkCompoundAssignment BinaryShiftLeft placeType
       AssignShiftRight => checkCompoundAssignment BinaryShiftRight placeType
-    unless writeCheckRecordedForWriteback $
-      checkWriteThroughReferences targetInfo.span referenceTypesWrittenThrough
     where
       checkCompoundAssignment : BinaryOperator -> (placeType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
       checkCompoundAssignment binaryOperator placeType = do
         valueType <- inferExpression assignmentValue
         checkUnaryOperationsWhereTypeIsExpected False assignmentValue
-        checkCompoundAssignmentOperands (show assignmentOperator) binaryOperator statementSpan placeType valueType
+        ignore (applyTypingRule (CompoundAssignmentRule statementSpan (show assignmentOperator) binaryOperator placeType valueType))
 
   ||| A statement may decide the operand types of operations before it, as `let d: [i32; 0] =
   ||| v;` does for an earlier `v[i] + 1`, so they are completed after it.
@@ -1152,7 +1150,7 @@ mutual
       -- an unsized slice: `a[1..3];` is rejected.
       StatementSemiExpression statementExpression => do
         statementType <- inferExpression statementExpression
-        checkValueTypeHoldsNoSliceByValue statementExpression.astInfo.span statementType
+        ignore (applyTypingRule (ValueHeldByValueRule statementExpression.astInfo.span statementType))
       -- A block-like expression without `;` before the end of its block must be `()` or `!`, as in Rust.
       StatementExpression statementExpression => checkExpression TcUnitType statementExpression
     completePendingOperations

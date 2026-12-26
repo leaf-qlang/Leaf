@@ -33,15 +33,13 @@ import Compiler.Frontend.TypeChecker.TypeError
 export
 calledFunctionParameterAndResultTypes : (callSpan : SourceSpan) -> (calleeType : TcType) -> StateT TypeCheckerState (Either CheckFailure) (List TcType, TcType)
 calledFunctionParameterAndResultTypes callSpan calleeType = do
-  resolvedCalleeType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables calleeType)
+  resolvedCalleeType <- resolveTcTypeThroughFixedVariables calleeType
   case typeBehindAllReferences resolvedCalleeType of
     TcFunctionType _ _ parameterTypes resultType => pure (parameterTypes, resultType)
     TcVariable AnyTypeDomain variableId => reportCouldNotInferOperandType variableId
     _ => do
-      shownCalleeType <- liftInferenceOperationIntoTypeChecker (leafTypeToShowInError resolvedCalleeType)
-      case shownCalleeType of
-        Just calleeLeafType => liftTypeError (NotCallable calleeLeafType callSpan)
-        Nothing => liftTypeError (CannotInferType callSpan)
+      shownCalleeType <- typeToShowInError resolvedCalleeType
+      liftTypeError (NotCallable shownCalleeType callSpan)
 
 ||| A call supplies exactly one argument per parameter.
 export
@@ -74,7 +72,7 @@ callResolutionOfUserFunctionOrValueCall : (callee : ResolvedExpr) -> (resolvedPa
 callResolutionOfUserFunctionOrValueCall callee resolvedParameterTypes = do
   let argumentPassing = map argumentPassingForParameterType resolvedParameterTypes
   case callee of
-    MkAstNode _ _ (ExprName (MkAstNode _ _ calleeName)) => do
+    MkAstNode _ _ (ExprPlace (PlaceName (MkAstNode _ _ calleeName))) => do
       checkerState <- get
       case map (.symbolKind) (lookup calleeName.nameNodeSymbolId checkerState.typeTables.symbols) of
         Just SymbolFunction => pure (MkCallResolution (FunctionCall calleeName.nameNodeSymbolId) argumentPassing)

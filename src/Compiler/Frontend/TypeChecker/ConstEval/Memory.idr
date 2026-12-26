@@ -1,4 +1,4 @@
-module Compiler.Frontend.TypeChecker.Phases.ConstEval.Memory
+module Compiler.Frontend.TypeChecker.ConstEval.Memory
 
 import Compiler.Helper
 import Data.List
@@ -14,7 +14,7 @@ import Compiler.Frontend.Syntax.Literal
 import Compiler.Frontend.Syntax.Name
 import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Syntax.Pattern
-import Compiler.Frontend.TypeChecker.Phases.ConstEval.Values
+import Compiler.Frontend.TypeChecker.ConstEval.Values
 import Compiler.Frontend.TypeChecker.TypeError
 
 %default total
@@ -94,9 +94,10 @@ localPlace nameSpan localName memory =
     Nothing => unreachable __FILE__ {function = "localPlace"} {reason = "every local or parameter has a location in the running frame"}
 
 ||| The value at a place; at a slice place, an array of the slice's elements alone,
-||| which only publishing a slice reference reads. A local that holds no value yet
-||| is UninitializedPlace at the name that reaches it, and storage released before
-||| it is read through a reference is EscapingReference at the borrow of it.
+||| which only publishing a slice reference and `let _ = a[1..3];` read. A local
+||| that holds no value yet is UninitializedPlace at the name that reaches it, and
+||| storage released before it is read through a reference is EscapingReference at
+||| the borrow of it.
 export
 readPlace : MachineResolvedPlace -> MachineMemory -> Either TypeError MachineValue
 readPlace (MkMachineResolvedPlace placeRoot placeProjections placeSliceExtent) memory = do
@@ -297,7 +298,6 @@ bindPatternNames (MkAstNode _ _ patternNode) matchedValue memory =
     PatternPath _ => Right memory
     PatternLiteral (MkAstNode _ _ LiteralUnit) => Right memory
     PatternLiteral _ => unreachable __FILE__ {function = "bindPatternNames"} {reason = "pass B rejects a literal let pattern other than () as RefutableBindingPattern"}
-    PatternParenthesized _ => unreachable __FILE__ {function = "bindPatternNames"} {reason = "parenthesized patterns should have been removed during the desugaring phase"}
     PatternTuple elementPatterns =>
       case matchedValue of
         Just (MachineTuple elementValues) => bindElementPatterns (forget elementPatterns) (map Just (forget elementValues)) memory

@@ -1,5 +1,6 @@
 module Compiler.Frontend.TypeChecker.Phases.BodyCheck.JoinRules
 
+import Compiler.Helper
 import Data.List1
 
 import Control.Monad.State
@@ -20,47 +21,59 @@ import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ReferenceRules
 -- Pass B: joins
 --------------------------------------------------------------------------------
 
-joinTypesAndReturnNothingIfIncompatible : SourceSpan -> (firstAlternative : TcType) -> (secondAlternative : TcType) -> StateT TypeCheckerState (Either CheckFailure) (Maybe TcType)
-joinTypesAndReturnNothingIfIncompatible sourceSpan firstAlternativeType secondAlternativeType = do
-  resolvedFirstAlternativeType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables firstAlternativeType)
-  resolvedSecondAlternativeType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables secondAlternativeType)
-  case (resolvedFirstAlternativeType, resolvedSecondAlternativeType) of
-    -- As in Rust, an open general type that joins a `!` defaults to `!`.
-    (TcNeverType, TcVariable AnyTypeDomain secondVariableId) => do
-      liftInferenceOperationIntoTypeChecker (recordVariableDefaultsToNever secondVariableId)
-      pure (Just resolvedSecondAlternativeType)
-    (TcVariable AnyTypeDomain firstVariableId, TcNeverType) => do
-      liftInferenceOperationIntoTypeChecker (recordVariableDefaultsToNever firstVariableId)
-      pure (Just resolvedFirstAlternativeType)
-    (TcNeverType, _) => pure (Just resolvedSecondAlternativeType)
-    (_, TcNeverType) => pure (Just resolvedFirstAlternativeType)
-    (TcTupleType (firstHeadType ::: firstTailTypes), TcTupleType (secondHeadType ::: secondTailTypes)) => do
-      joinedHeadType <- joinComponents firstHeadType secondHeadType
-      joinedTailTypes <- joinComponentLists firstTailTypes secondTailTypes
-      pure (TcTupleType <$> ((:::) <$> joinedHeadType <*> joinedTailTypes))
-    (TcArrayType firstElementType firstLength, TcArrayType secondElementType secondLength) =>
-      if firstLength == secondLength
-        then map (\joinedElementType => TcArrayType joinedElementType firstLength) <$> joinComponents firstElementType secondElementType
-        else pure Nothing
-    (TcFunctionType firstEffect firstSupportKinds firstParameterTypes firstResultType,
-     TcFunctionType secondEffect secondSupportKinds secondParameterTypes secondResultType) => do
-      -- Parameter and result types stay invariant: unify them by giving the second
-      -- function the first one's effect and support kinds, which are joined separately.
-      parameterAndResultTypesMatch <-
-        unifyAndReturnWhetherTypesMatch sourceSpan False
-          resolvedFirstAlternativeType
-          (TcFunctionType firstEffect firstSupportKinds secondParameterTypes secondResultType)
-      let supportKindsOfBothFunctions = filter (`elem` secondSupportKinds) firstSupportKinds
-      pure $ if parameterAndResultTypesMatch
-        then Just (TcFunctionType (joinEffects firstEffect secondEffect) supportKindsOfBothFunctions firstParameterTypes firstResultType)
-        else Nothing
-    _ => do
-      alternativesMatch <- unifyAndReturnWhetherTypesMatch sourceSpan False resolvedFirstAlternativeType resolvedSecondAlternativeType
-      pure $ if alternativesMatch then Just resolvedFirstAlternativeType else Nothing
+-- Joining a component may fix a variable that a later component holds, so going on with the
+-- type of a fixed variable takes one unit of fuel, and as many units as there are variables
+-- suffice, as in unifyWithFuel.
+joinTypesWithFuel : (fuel : Nat) -> SourceSpan -> (firstAlternative : TcType) -> (secondAlternative : TcType) -> StateT TypeCheckerState (Either CheckFailure) (Maybe TcType)
+joinTypesWithFuel fuel sourceSpan firstAlternativeType secondAlternativeType = do
+  firstTypeIsFixedVariable <- typeIsFixedVariable firstAlternativeType
+  secondTypeIsFixedVariable <- typeIsFixedVariable secondAlternativeType
+  if firstTypeIsFixedVariable || secondTypeIsFixedVariable
+    then
+      case fuel of
+        Z => unreachable __FILE__ {function = "joinTypesWithFuel"} {reason = "more fixed variables were followed than there are variables"}
+        S remainingFuel => do
+          resolvedFirstAlternativeType <- resolveTcTypeThroughFixedVariables firstAlternativeType
+          resolvedSecondAlternativeType <- resolveTcTypeThroughFixedVariables secondAlternativeType
+          joinTypesWithFuel remainingFuel sourceSpan resolvedFirstAlternativeType resolvedSecondAlternativeType
+    else
+      case (firstAlternativeType, secondAlternativeType) of
+        -- As in Rust, an open general type that joins a `!` defaults to `!`.
+        (TcNeverType, TcVariable AnyTypeDomain secondVariableId) => do
+          recordVariableDefaultsToNever secondVariableId
+          pure (Just secondAlternativeType)
+        (TcVariable AnyTypeDomain firstVariableId, TcNeverType) => do
+          recordVariableDefaultsToNever firstVariableId
+          pure (Just firstAlternativeType)
+        (TcNeverType, _) => pure (Just secondAlternativeType)
+        (_, TcNeverType) => pure (Just firstAlternativeType)
+        (TcTupleType (firstHeadType ::: firstTailTypes), TcTupleType (secondHeadType ::: secondTailTypes)) => do
+          joinedHeadType <- joinComponents firstHeadType secondHeadType
+          joinedTailTypes <- joinComponentLists firstTailTypes secondTailTypes
+          pure (TcTupleType <$> ((:::) <$> joinedHeadType <*> joinedTailTypes))
+        (TcArrayType firstElementType firstLength, TcArrayType secondElementType secondLength) =>
+          if firstLength == secondLength
+            then map (\joinedElementType => TcArrayType joinedElementType firstLength) <$> joinComponents firstElementType secondElementType
+            else pure Nothing
+        (TcFunctionType firstEffect firstSupportKinds firstParameterTypes firstResultType,
+         TcFunctionType secondEffect secondSupportKinds secondParameterTypes secondResultType) => do
+          -- Parameter and result types stay invariant: unify them by giving the second
+          -- function the first one's effect and support kinds, which are joined separately.
+          parameterAndResultTypesMatch <-
+            unifyAndReturnWhetherTypesMatch sourceSpan False
+              firstAlternativeType
+              (TcFunctionType firstEffect firstSupportKinds secondParameterTypes secondResultType)
+          let supportKindsOfBothFunctions = filter (`elem` secondSupportKinds) firstSupportKinds
+          pure $ if parameterAndResultTypesMatch
+            then Just (TcFunctionType (joinEffects firstEffect secondEffect) supportKindsOfBothFunctions firstParameterTypes firstResultType)
+            else Nothing
+        _ => do
+          alternativesMatch <- unifyAndReturnWhetherTypesMatch sourceSpan False firstAlternativeType secondAlternativeType
+          pure $ if alternativesMatch then Just firstAlternativeType else Nothing
   where
     joinComponents : (firstComponent : TcType) -> (secondComponent : TcType) -> StateT TypeCheckerState (Either CheckFailure) (Maybe TcType)
     joinComponents firstComponent secondComponent =
-      joinTypesAndReturnNothingIfIncompatible sourceSpan
+      joinTypesWithFuel fuel sourceSpan
         (assert_smaller firstAlternativeType firstComponent)
         (assert_smaller secondAlternativeType secondComponent)
 
@@ -74,6 +87,11 @@ joinTypesAndReturnNothingIfIncompatible sourceSpan firstAlternativeType secondAl
         Just joinedComponentType => map (joinedComponentType ::) <$> joinComponentLists remainingFirstComponents remainingSecondComponents
     joinComponentLists _ _ = pure Nothing
 
+joinTypesAndReturnNothingIfIncompatible : SourceSpan -> (firstAlternative : TcType) -> (secondAlternative : TcType) -> StateT TypeCheckerState (Either CheckFailure) (Maybe TcType)
+joinTypesAndReturnNothingIfIncompatible sourceSpan firstAlternativeType secondAlternativeType = do
+  checkerState <- get
+  joinTypesWithFuel checkerState.inferenceState.nextInferenceVariableId sourceSpan firstAlternativeType secondAlternativeType
+
 ||| One value, not joined with any other yet.
 export
 joinedValuesOfOneValue : JoinedValue -> (valueType : TcType) -> ValuesJoinedSoFar
@@ -84,16 +102,17 @@ joinedValuesOfOneValue value valueType =
 
 -- Coerces joined references to a common type of the given borrow kind. Each coerced value is
 -- a reborrow of the reference in its place. No coercion that passes a shared reference makes
--- a `&mut`, so with `m: &mut i32` and `x: &mut &i32`, `[m, x]` is rejected at `x` as soon as
--- the two are joined, even when a later value would make the common type a shared reference.
--- `values` holds the latest value first, and the earliest one is reported.
+-- a `&mut`, so the borrow is recorded as soon as the two values are joined: with `m: &mut
+-- i32` and `x: &mut &i32`, `[m, x]` is rejected at `x`, even when a later value makes the
+-- common type a shared reference. `values` holds the latest value first, and the earliest one
+-- is reported.
 recordCoercionsAndMarkAsReborrowed : (commonBorrowKind : BorrowKind) -> (coercionsOfValues : ReferenceCoercions) -> (values : List JoinedValue) -> StateT TypeCheckerState (Either CheckFailure) (List JoinedValue)
 recordCoercionsAndMarkAsReborrowed commonBorrowKind coercionsOfValues values = do
   let reborrowedValues : List JoinedValue
       reborrowedValues = map { referenceTypesToReachValue $= (coercionsOfValues.innerReferenceTypesPassed ++), isReborrowed := True } values
   when (commonBorrowKind == MutableBorrow && any isSharedReference coercionsOfValues.innerReferenceTypesPassed) $
     for_ (reverse reborrowedValues) $ \value =>
-      checkMutableBorrowThroughReferences value.span value.referenceTypesToReachValue
+      recordAccessThroughReferencesCheck (MutableBorrowThroughReferencesCheck value.span value.referenceTypesToReachValue)
   for_ values $ \value =>
     traverse_ (recordCoercion value.nodeId) coercionsOfValues.coercions
   pure reborrowedValues
@@ -111,8 +130,8 @@ recordCoercionsAndMarkAsReborrowed commonBorrowKind coercionsOfValues values = d
 export
 joinValues : SourceSpan -> (earlierValues : ValuesJoinedSoFar) -> (laterValues : ValuesJoinedSoFar) -> StateT TypeCheckerState (Either CheckFailure) ValuesJoinedSoFar
 joinValues sourceSpan earlierValues laterValues = do
-  resolvedEarlierType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables earlierValues.commonType)
-  resolvedLaterType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables laterValues.commonType)
+  resolvedEarlierType <- resolveTcTypeThroughFixedVariables earlierValues.commonType
+  resolvedLaterType <- resolveTcTypeThroughFixedVariables laterValues.commonType
   let typeOfFirstValue : TcType
       typeOfFirstValue =
         case earlierValues.typeOfFirstValue of
@@ -147,8 +166,8 @@ joinValues sourceSpan earlierValues laterValues = do
 export
 joinFirstBreakValueToSuggestedType : SourceSpan -> (suggestedValues : ValuesJoinedSoFar) -> (firstBreakValues : ValuesJoinedSoFar) -> StateT TypeCheckerState (Either CheckFailure) ValuesJoinedSoFar
 joinFirstBreakValueToSuggestedType sourceSpan suggestedValues firstBreakValues = do
-  resolvedSuggestedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables suggestedValues.commonType)
-  resolvedBreakValueType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables firstBreakValues.commonType)
+  resolvedSuggestedType <- resolveTcTypeThroughFixedVariables suggestedValues.commonType
+  resolvedBreakValueType <- resolveTcTypeThroughFixedVariables firstBreakValues.commonType
   case (resolvedSuggestedType, resolvedBreakValueType) of
     (TcReferenceType suggestedBorrowKind suggestedReferencedType, TcReferenceType breakBorrowKind breakReferencedType) => do
       maybeCoercionsOfBreakValue <- coercionsBetweenReferences sourceSpan suggestedBorrowKind suggestedReferencedType breakBorrowKind breakReferencedType
@@ -159,13 +178,14 @@ joinFirstBreakValueToSuggestedType sourceSpan suggestedValues firstBreakValues =
         Nothing => reportTypeMismatch sourceSpan resolvedSuggestedType resolvedBreakValueType
     _ => joinValues sourceSpan suggestedValues firstBreakValues
 
-||| Checks the reborrows of a join by joinValues once all its values are joined. As in Rust,
+||| Records the borrow check of each reborrow that joinValues made, once all the values are
+||| joined; writeback runs it (see checkMutableBorrowThroughReferences). As in Rust,
 ||| only the final common type tells how a value is reborrowed. A `&mut` one reborrows it
 ||| mutably, even when it needed no coercion, so it must not be reached through a shared or
 ||| a qbit reference: with `rs: &[&mut i32]`, `[m, rs[0]]` is
 ||| MutableBorrowThroughSharedReference at `rs[0]`, as `[m, &mut *rs[0]]` is. A shared one
 ||| reborrows it as shared, so `[m, rs[0], s]` with `s: &i32` is accepted. A value whose own
-||| coercion to a `&mut` passes a shared reference was already rejected when it was joined. A
+||| coercion to a `&mut` passes a shared reference had its check recorded when it was joined. A
 ||| value that no join coerced and that has none before it, such as the first element of an
 ||| array, is moved, and a move out of a place behind a reference is pass C's check.
 export
@@ -175,7 +195,7 @@ checkReborrowsOfCompletedJoin joinedValues =
     TcReferenceType MutableBorrow _ =>
       for_ (reverse joinedValues.values) $ \value =>
         when value.isReborrowed $
-          checkMutableBorrowThroughReferences value.span value.referenceTypesToReachValue
+          recordAccessThroughReferencesCheck (MutableBorrowThroughReferencesCheck value.span value.referenceTypesToReachValue)
     _ => pure ()
 
 ||| Records the reborrow of each array element or `break` value that a join coerced or that
@@ -195,14 +215,14 @@ recordReborrowsOfCompletedJoin joinedValues =
 ||| seen. As in Rust, a reference is reborrowed and coerced to the type of the breaks before
 ||| it, recorded at the break's value, but they are never coerced to its type: `break xs`
 ||| before `break &[1, 2]` joins to `&[i32]` with `xs: &[i32]`, and is a TypeMismatch the
-||| other way around. Their type is thus final, so a reborrow into a `&mut` is checked at
-||| once, as checkReborrowsOfCompletedJoin does for other joins. Any other types join by
-||| joinTypesAndReturnNothingIfIncompatible.
+||| other way around. Their type is thus final, so the check of a reborrow into a `&mut` is
+||| recorded at once, where checkReborrowsOfCompletedJoin waits for the last value of other
+||| joins. Any other types join by joinTypesAndReturnNothingIfIncompatible.
 export
 joinBreakValueType : (breakValue : JoinedValue) -> (typeOfEarlierBreaks : TcType) -> (breakValueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
 joinBreakValueType breakValue typeOfEarlierBreaks breakValueType = do
-  resolvedTypeOfEarlierBreaks <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables typeOfEarlierBreaks)
-  resolvedBreakValueType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables breakValueType)
+  resolvedTypeOfEarlierBreaks <- resolveTcTypeThroughFixedVariables typeOfEarlierBreaks
+  resolvedBreakValueType <- resolveTcTypeThroughFixedVariables breakValueType
   case (resolvedTypeOfEarlierBreaks, resolvedBreakValueType) of
     (TcReferenceType earlierBorrowKind earlierReferencedType, TcReferenceType breakBorrowKind breakReferencedType) => do
       maybeCoercionsOfBreakValue <- coercionsBetweenReferences breakValue.span earlierBorrowKind earlierReferencedType breakBorrowKind breakReferencedType
@@ -211,7 +231,7 @@ joinBreakValueType breakValue typeOfEarlierBreaks breakValueType = do
           traverse_ (recordCoercion breakValue.nodeId) coercionsOfBreakValue.coercions
           recordReborrowOfExclusiveReference breakValue.nodeId
           when (earlierBorrowKind == MutableBorrow) $
-            checkMutableBorrowThroughReferences breakValue.span (coercionsOfBreakValue.innerReferenceTypesPassed ++ breakValue.referenceTypesToReachValue)
+            recordAccessThroughReferencesCheck (MutableBorrowThroughReferencesCheck breakValue.span (coercionsOfBreakValue.innerReferenceTypesPassed ++ breakValue.referenceTypesToReachValue))
           pure resolvedTypeOfEarlierBreaks
         Nothing => reportTypeMismatch breakValue.span resolvedTypeOfEarlierBreaks resolvedBreakValueType
     _ => do

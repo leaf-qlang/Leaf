@@ -1,4 +1,4 @@
-module TypeChecker.Phases.ConstEvalMachineTest
+module TypeChecker.ConstEvalMachineTest
 
 import Data.List
 import Data.List1
@@ -13,9 +13,9 @@ import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.Syntax.Literal
 import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.TypeChecker.ArrayValue
+import Compiler.Frontend.TypeChecker.ConstEval
+import Compiler.Frontend.TypeChecker.ConstEval.Values
 import Compiler.Frontend.TypeChecker.Data
-import Compiler.Frontend.TypeChecker.Phases.ConstEval
-import Compiler.Frontend.TypeChecker.Phases.ConstEval.Values
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.TypeChecker.TypeError
@@ -379,6 +379,16 @@ mutableLocalTests = Test.do
   test "a wildcard let evaluates its initializer and binds nothing" $
     constantValuesOutcome "const N: i32 = { let mut a = 1; let _ = { a = 2; 3 }; a };"
       `shouldBe` Right (expectedConstantValues [("N", ConstInteger 2)])
+
+  test "a wildcard let evaluates a slice, whose range is checked" $
+    ( constantValuesOutcome "const N: usize = { let a = [1, 2, 3]; let s = &a[..]; let mut n = 0; let _ = a[{ n = 1; n }..3]; let _ = *s; n };"
+    , constantValuesOutcome "const N: usize = { let a = [1, 2, 3]; let mut n = 0; let _: [u8]; let _: [i32] = a[{ n = 1; n }..3]; n };"
+    , constantValuesOutcome "const N: i32 = { let a = [1, 2, 3]; let n = 5; let _ = a[1..n]; 1 };"
+    ) `shouldBe`
+      ( Right (expectedConstantValues [("N", ConstInteger 1)])
+      , Right (expectedConstantValues [("N", ConstInteger 1)])
+      , Left (show (IndexOutOfBounds 5 3 (spanAt 1 56)))
+      )
 
   test "a unit pattern binds nothing, with or without an initializer" $
     constantValuesOutcome "const A: i32 = { let (); 1 }; const B: i32 = { let () = (); 1 };"

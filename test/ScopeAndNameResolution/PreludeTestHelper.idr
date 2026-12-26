@@ -127,7 +127,7 @@ constantShadowingPreludeProblems resolvedModule = do
     | _ => Left "expected a function followed by the shadowing constant"
   MkAstNode _ _ (StatementSemiExpression sinExpression) :: _ <- pure functionDeclaration.functionBody.nodeValue.blockStatements
     | _ => Left "expected the function body to start with a use of sin"
-  ExprName sinName <- pure sinExpression.nodeValue
+  ExprPlace (PlaceName sinName) <- pure sinExpression.nodeValue
     | _ => Left "expected the first expression to be a name"
   Just rootScope <- pure (lookup resolvedModule.rootScopeId resolvedModule.scopeTables.scopes)
     | Nothing => Left "the source module has no root scope"

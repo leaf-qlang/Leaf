@@ -4,65 +4,115 @@ import Compiler.Helper
 import Data.List
 
 import Control.Monad.State
+import Compiler.Frontend.TypeChecker.InferenceVariables
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.TcType
 import Compiler.Frontend.TypeChecker.TypeError
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.ASTPhases
+import Compiler.Frontend.Source
 import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.Syntax.Operator
+import Compiler.Frontend.Token
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.AggregateRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ControlFlowRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.OperatorRules
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ReferenceRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Unification
 
 %default total
 
 --------------------------------------------------------------------------------
--- Pass B: operations that wait for an operand type
+-- Pass B: applying typing rules whose operand types may still be open
 --------------------------------------------------------------------------------
 
-||| Applies the rule of a pending operation when its operand types are known by now, and
-||| otherwise records the operation again. The type that the rule gives must be the one that
-||| the operation's expression has had so far, so other code that gave the expression another
-||| type first is a TypeMismatch at the operation: after `let b = v[i] + 1; if b { }`, an
-||| `i32` addition does not fit.
+||| The answer of a typing rule on what is known about its operand types by now. It records
+||| nothing about the rule: applyTypingRule, completePendingOperations and writeback do that.
+export
+answerOfTypingRule : TypingRule -> StateT TypeCheckerState (Either CheckFailure) TypingRuleAnswer
+answerOfTypingRule typingRule =
+  case typingRule of
+    NegationRule negationSpan operandType => typeNegation negationSpan operandType
+    LogicalNotRule logicalNotSpan operandType => typeLogicalNot logicalNotSpan operandType
+    BinaryOperationRule operationSpan writtenOperator binaryOperator leftType rightType =>
+      typeBinaryOperation writtenOperator binaryOperator operationSpan leftType rightType
+    CompoundAssignmentRule assignmentSpan writtenOperator binaryOperator placeType valueType =>
+      typeCompoundAssignment writtenOperator binaryOperator assignmentSpan placeType valueType
+    IndexingRule indexingSpan indexedType index indexType => typeIndexing indexingSpan indexedType index indexType
+    DereferenceRule dereferenceSpan operandType => typeDereference dereferenceSpan operandType
+    BorrowRule borrowSpan borrowKind borrowedType => typeBorrow borrowSpan borrowKind borrowedType
+    ConditionRule constructName conditionSpan conditionNodeId conditionType =>
+      typeCondition constructName conditionSpan conditionNodeId conditionType
+    ForIterationRule iterableSpan iterableType => typeForIteration iterableSpan iterableType
+    ValueHeldByValueRule valueSpan valueType => typeValueHeldByValue valueSpan valueType
+
+spanOfTypingRule : TypingRule -> SourceSpan
+spanOfTypingRule typingRule =
+  case typingRule of
+    NegationRule negationSpan _ => negationSpan
+    LogicalNotRule logicalNotSpan _ => logicalNotSpan
+    BinaryOperationRule operationSpan _ _ _ _ => operationSpan
+    CompoundAssignmentRule assignmentSpan _ _ _ _ => assignmentSpan
+    IndexingRule indexingSpan _ _ _ => indexingSpan
+    DereferenceRule dereferenceSpan _ => dereferenceSpan
+    BorrowRule borrowSpan _ _ => borrowSpan
+    ConditionRule _ conditionSpan _ _ => conditionSpan
+    ForIterationRule iterableSpan _ => iterableSpan
+    ValueHeldByValueRule valueSpan _ => valueSpan
+
+||| The type of an operation's result while its rule waits for a type. A comparison is `bool`
+||| whatever its operands are, and the result of a compound assignment goes into the assigned
+||| place. Any other result has an open type, which may become a slice when an index turns out
+||| to be a range.
+resultTypeOfWaitingOperation : TypingRule -> StateT TypeCheckerState (Either CheckFailure) TcType
+resultTypeOfWaitingOperation typingRule =
+  case typingRule of
+    BinaryOperationRule operationSpan _ binaryOperator _ _ =>
+      if binaryOperator `elem` [BinaryEqual, BinaryNotEqual, BinaryLess, BinaryLessEqual, BinaryGreater, BinaryGreaterEqual]
+        then pure (TcPrimitiveType TypPrimBool)
+        else freshTypeVariable operationSpan AnyTypeDomain
+    CompoundAssignmentRule _ _ _ placeType _ => pure placeType
+    IndexingRule indexingSpan _ _ _ => freshTypeVariableThatMayBecomeSlice indexingSpan
+    _ => freshTypeVariable (spanOfTypingRule typingRule) AnyTypeDomain
+
+||| Applies a typing rule to an operation where pass B meets it, and returns the type of the
+||| operation's result. A rule that waits for a type is recorded as a pending operation, which
+||| completePendingOperations completes, and a rule that must be confirmed as a deferred check,
+||| which writeback runs.
+export
+applyTypingRule : TypingRule -> StateT TypeCheckerState (Either CheckFailure) TcType
+applyTypingRule typingRule = do
+  answer <- answerOfTypingRule typingRule
+  case answer of
+    WaitsForAType => do
+      resultType <- resultTypeOfWaitingOperation typingRule
+      recordPendingOperation (MkPendingOperation typingRule resultType)
+      pure resultType
+    GivesType resultType => pure resultType
+    GivesTypeToConfirm resultType => do
+      recordDeferredTypeRuleCheck (DeferredTypingRule typingRule)
+      pure resultType
+
+||| Applies the rule of a pending operation again, and records the operation again while the
+||| rule still waits. The type that the rule gives must be the one that the operation's result
+||| has had so far, so other code that gave the result another type first is a TypeMismatch at
+||| the operation: after `let b = v[i] + 1; if b { }`, an `i32` addition does not fit.
 completeOperationOrKeepItPending : PendingOperation -> StateT TypeCheckerState (Either CheckFailure) ()
-completeOperationOrKeepItPending pendingOperation =
-  case pendingOperation of
-    PendingUnaryOperation operationSpan unaryOperator operandType resultType => do
-      operandIsKnown <- unaryOperandTypeIsKnown operandType
-      if operandIsKnown
-        then
-          case unaryOperator of
-            UnaryNegate => typeNegation operationSpan operandType >>= unify operationSpan resultType
-            UnaryLogicalNot => typeLogicalNot operationSpan operandType >>= unify operationSpan resultType
-            UnaryBorrow _ => unreachable __FILE__ {function = "completeOperationOrKeepItPending"} {reason = "a borrow never waits for its operand's type"}
-            UnaryDereference => unreachable __FILE__ {function = "completeOperationOrKeepItPending"} {reason = "a dereference never waits for its operand's type"}
-        else recordPendingOperation pendingOperation
-    PendingBinaryOperation operationSpan writtenOperator binaryOperator leftType rightType resultType => do
-      bothOperandTypesAreKnown <- decideOpenOperandTypesAndReturnWhetherBothAreKnown binaryOperator operationSpan leftType rightType
-      if bothOperandTypesAreKnown
-        then typeBinaryOperation writtenOperator binaryOperator operationSpan leftType rightType >>= unify operationSpan resultType
-        else recordPendingOperation pendingOperation
-    PendingCompoundAssignment assignmentSpan writtenOperator binaryOperator placeType valueType =>
-      -- The rule itself records the assignment again while a type is open.
-      checkCompoundAssignmentOperands writtenOperator binaryOperator assignmentSpan placeType valueType
-    PendingIndexing indexingSpan indexedType index indexType resultType => do
-      indexIsKnown <- operandTypeIsKnown indexType
-      if indexIsKnown
-        then typeIndexing indexingSpan indexedType index indexType >>= unify indexingSpan resultType
-        else recordPendingOperation pendingOperation
-    PendingForIteration iterableSpan iterableType elementType => do
-      iterableIsKnown <- operandTypeIsKnown iterableType
-      if iterableIsKnown
-        then forLoopElementType iterableSpan iterableType >>= unify iterableSpan elementType
-        else recordPendingOperation pendingOperation
+completeOperationOrKeepItPending pendingOperation = do
+  let operationSpan = spanOfTypingRule pendingOperation.typingRule
+  answer <- answerOfTypingRule pendingOperation.typingRule
+  case answer of
+    WaitsForAType => recordPendingOperation pendingOperation
+    GivesType resultType => unify operationSpan pendingOperation.resultType resultType
+    GivesTypeToConfirm resultType => do
+      recordDeferredTypeRuleCheck (DeferredTypingRule pendingOperation.typingRule)
+      unify operationSpan pendingOperation.resultType resultType
 
 ||| Applies the rule of every pending operation whose operand types are known by now. One
 ||| completed operation may decide the operand types of another, so the operations are gone
-||| through until none is completed. It runs after every expression and statement, so a rule
-||| that needs a type sees it as soon as other code has decided it, as in Rust.
+||| through until none is completed. It runs after every expression and statement, and before
+||| an expression is checked against a type or joined with the values before it, so a rule or
+||| an expression that needs a type sees it as soon as other code has decided it, as in Rust.
 export
 completePendingOperations : StateT TypeCheckerState (Either CheckFailure) ()
 completePendingOperations = do

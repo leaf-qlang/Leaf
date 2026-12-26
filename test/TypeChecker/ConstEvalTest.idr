@@ -1,4 +1,4 @@
-module TypeChecker.Phases.ConstEvalTest
+module TypeChecker.ConstEvalTest
 
 import TestFramework
 

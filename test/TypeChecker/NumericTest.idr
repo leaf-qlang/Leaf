@@ -9,10 +9,10 @@ import TestFramework
 import Compiler.Frontend.Lexer.Error
 import Compiler.Frontend.Lexer.Lexer
 import Compiler.Frontend.Prelude
+import Compiler.Frontend.TypeChecker.ConstEval.Operations
+import Compiler.Frontend.TypeChecker.ConstEval.Values
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Numeric
-import Compiler.Frontend.TypeChecker.Phases.ConstEval.Operations
-import Compiler.Frontend.TypeChecker.Phases.ConstEval.Values
 import Compiler.Frontend.TypeChecker.PreludeSignatures
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.TypeChecker.TypeError
@@ -34,10 +34,6 @@ lexesAsOneFloatLiteral spelling =
     Right boundedTokens => map val boundedTokens == [TokFloatLitRaw spelling, TokEOF]
     Left _ => False
 
-showingError : Either TypeError a -> Either String a
-showingError (Left typeError) = Left (show typeError)
-showingError (Right resultValue) = Right resultValue
-
 integerResult : Either TypeError MachineValue -> Either String Integer
 integerResult (Left typeError) = Left (show typeError)
 integerResult (Right (MachineInteger _ resultValue)) = Right resultValue
@@ -55,36 +51,20 @@ usizeBinary binaryOperator leftValue rightValue =
 usizeOverflowError : Either String Integer
 usizeOverflowError = Left (show (ArithmeticOverflow (LeafPrimitiveType TypPrimUsize) numericTestSpan))
 
-mathClasses : PreludeFunction -> Maybe (List TypPrimName)
-mathClasses mathFunction =
+valuesOutsideTheirRange : List (TypPrimName, Integer)
+valuesOutsideTheirRange =
+  [ (TypPrimI8, -129), (TypPrimI8, 128), (TypPrimU8, -1), (TypPrimU8, 256)
+  , (TypPrimI32, -2147483649), (TypPrimI32, 2147483648)
+  , (TypPrimU128, 340282366920938463463374607431768211456)
+  , (TypPrimUsize, -1), (TypPrimUsize, 18446744073709551616)
+  , (TypPrimBit, -1), (TypPrimBit, 2) ]
+
+-- The types that the arguments of a math function may have.
+mathArgumentTypes : PreludeFunction -> Maybe (List TypPrimName)
+mathArgumentTypes mathFunction =
   case preludeSignature mathFunction of
-    Just (MathSignature _ numericClasses _) => Just (map numericClassPrimitive numericClasses)
+    Just (MathSignature _ argumentTypes) => Just argumentTypes
     _ => Nothing
-
--- the numeric classes c whose overload f(c) of a one-argument prelude function is const
-constSingleArgumentClasses : PreludeFunction -> List TypPrimName
-constSingleArgumentClasses preludeFunction =
-  map numericClassPrimitive
-    (filter (\argumentClass => isJust (constOperationOfPreludeFunCall preludeFunction [argumentClass]))
-            everyNumericClass)
-
--- the numeric classes c whose overload f(c, c) of a two-argument prelude function is const
-constSameClassPairClasses : PreludeFunction -> List TypPrimName
-constSameClassPairClasses preludeFunction =
-  map numericClassPrimitive
-    (filter (\argumentClass => isJust (constOperationOfPreludeFunCall preludeFunction [argumentClass, argumentClass]))
-            everyNumericClass)
-
--- every list of one or two numeric argument classes, in order
-everyOneOrTwoArgumentClasses : List (List NumericClass)
-everyOneOrTwoArgumentClasses =
-  map (\argumentClass => [argumentClass]) everyNumericClass
-    ++ concatMap (\leftClass => map (\rightClass => [leftClass, rightClass]) everyNumericClass) everyNumericClass
-
-layoutResult : Either ArrayLayoutError Nat -> Either String Nat
-layoutResult (Left (LayoutCountTooLarge _)) = Left "count"
-layoutResult (Left (LayoutSizeTooLarge _)) = Left "size"
-layoutResult (Right byteSize) = Right byteSize
 
 export
 runNumericTests : IO Bool
@@ -100,88 +80,36 @@ runNumericTests = runTests $ Test.do
   test "usize and u64 remain distinct types despite equal widths" $
     (LeafPrimitiveType TypPrimUsize == LeafPrimitiveType TypPrimU64) `shouldBe` False
 
-  test "unconstrained integer literals keep the i32 default" $
-    showingError (inferIntegerLiteral Nothing "42" numericTestSpan) `shouldBe` Right (TypPrimI32, 42)
+  test "an integer literal is in range from its type's minimum to its maximum" $
+    map (\(literalType, literalValue) => mapFst show (checkIntegerLiteralRange literalType literalValue numericTestSpan))
+      [ (TypPrimI8, -128), (TypPrimI8, 127), (TypPrimU8, 0), (TypPrimU8, 255)
+      , (TypPrimI32, -2147483648), (TypPrimI32, 2147483647)
+      , (TypPrimU128, 340282366920938463463374607431768211455)
+      , (TypPrimUsize, 0), (TypPrimUsize, 18446744073709551615)
+      , (TypPrimBit, 0), (TypPrimBit, 1) ]
+      `shouldBe` replicate 11 (Right ())
 
-  test "an expected usize type accepts literals beyond i32 and u32" $
-    showingError (inferIntegerLiteral (Just TypPrimUsize) "4294967296" numericTestSpan) `shouldBe`
-      Right (TypPrimUsize, 4294967296)
-
-  test "a usize suffix accepts its maximum independently of context" $
-    showingError (inferIntegerLiteral Nothing "18446744073709551615usize" numericTestSpan) `shouldBe`
-      Right (TypPrimUsize, 18446744073709551615)
-
-  test "the same large unsuffixed literal overflows the default i32" $
-    showingError (inferIntegerLiteral Nothing "4294967296" numericTestSpan) `shouldBe`
-      Left (show (IntegerLiteralOutOfRange 4294967296 (LeafPrimitiveType TypPrimI32) numericTestSpan))
-
-  test "usize literal overflow identifies usize rather than object size" $
-    showingError (inferIntegerLiteral Nothing "18446744073709551616usize" numericTestSpan) `shouldBe`
-      Left (show (IntegerLiteralOutOfRange 18446744073709551616 (LeafPrimitiveType TypPrimUsize) numericTestSpan))
-
-  test "a u64 suffix cannot be implicitly changed by usize context" $
-    showingError (inferIntegerLiteral (Just TypPrimUsize) "3u64" numericTestSpan) `shouldBe`
-      Left (show (TypeMismatch (LeafPrimitiveType TypPrimUsize) (LeafPrimitiveType TypPrimU64) numericTestSpan))
-
-  test "a noninteger context does not become the integer literal type" $
-    showingError (inferIntegerLiteral (Just TypPrimBool) "1" numericTestSpan) `shouldBe`
-      Left (show (TypeMismatch (LeafPrimitiveType TypPrimBool) (LeafPrimitiveType TypPrimI32) numericTestSpan))
-
-  test "an unsuffixed literal takes the bit type from its context" $
-    (showingError (inferIntegerLiteral (Just TypPrimBit) "0" numericTestSpan),
-     showingError (inferIntegerLiteral (Just TypPrimBit) "1" numericTestSpan)) `shouldBe`
-      (Right (TypPrimBit, 0), Right (TypPrimBit, 1))
-
-  test "a bit literal other than 0 and 1 is out of range" $
-    showingError (inferIntegerLiteral (Just TypPrimBit) "2" numericTestSpan) `shouldBe`
-      Left (show (IntegerLiteralOutOfRange 2 (LeafPrimitiveType TypPrimBit) numericTestSpan))
-
-  test "an integer suffix does not become a bit" $
-    showingError (inferIntegerLiteral (Just TypPrimBit) "1u8" numericTestSpan) `shouldBe`
-      Left (show (TypeMismatch (LeafPrimitiveType TypPrimBit) (LeafPrimitiveType TypPrimU8) numericTestSpan))
-
-  test "a negated literal is one signed number, so -128i8 is in range" $
-    showingError (inferNegatedIntegerLiteral Nothing "128i8" numericTestSpan) `shouldBe` Right (TypPrimI8, -128)
-
-  test "a negated literal in a signed context takes that type" $
-    showingError (inferNegatedIntegerLiteral (Just TypPrimI8) "128" numericTestSpan) `shouldBe` Right (TypPrimI8, -128)
-
-  test "128i8 without negation is out of range" $
-    showingError (inferIntegerLiteral Nothing "128i8" numericTestSpan) `shouldBe`
-      Left (show (IntegerLiteralOutOfRange 128 (LeafPrimitiveType TypPrimI8) numericTestSpan))
-
-  test "a negated literal below the signed minimum is out of range" $
-    showingError (inferNegatedIntegerLiteral Nothing "129i8" numericTestSpan) `shouldBe`
-      Left (show (IntegerLiteralOutOfRange (-129) (LeafPrimitiveType TypPrimI8) numericTestSpan))
-
-  test "an unconstrained negated literal is an i32" $
-    showingError (inferNegatedIntegerLiteral Nothing "7" numericTestSpan) `shouldBe` Right (TypPrimI32, -7)
-
-  test "negating an unsigned or bit literal is invalid even for zero" $
-    (showingError (inferNegatedIntegerLiteral (Just TypPrimUsize) "0" numericTestSpan),
-     showingError (inferNegatedIntegerLiteral Nothing "1u8" numericTestSpan),
-     showingError (inferNegatedIntegerLiteral (Just TypPrimBit) "1" numericTestSpan)) `shouldBe`
-      (Left (show (InvalidUnaryOperand "-" (LeafPrimitiveType TypPrimUsize) numericTestSpan)),
-       Left (show (InvalidUnaryOperand "-" (LeafPrimitiveType TypPrimU8) numericTestSpan)),
-       Left (show (InvalidUnaryOperand "-" (LeafPrimitiveType TypPrimBit) numericTestSpan)))
+  test "an integer literal one outside its type's range is out of range for that type" $
+    map (\(literalType, literalValue) => mapFst show (checkIntegerLiteralRange literalType literalValue numericTestSpan)) valuesOutsideTheirRange
+      `shouldBe` map (\(literalType, literalValue) => Left (show (IntegerLiteralOutOfRange literalValue (LeafPrimitiveType literalType) numericTestSpan))) valuesOutsideTheirRange
 
   test "abs exists only for signed integers and floats" $
-    mathClasses PreludeAbs `shouldBe`
+    mathArgumentTypes PreludeAbs `shouldBe`
       Just [TypPrimI8, TypPrimI16, TypPrimI32, TypPrimI64, TypPrimI128, TypPrimF32, TypPrimF64]
 
   test "min and max include usize" $
-    (map (elem TypPrimUsize) (mathClasses PreludeMin), map (elem TypPrimUsize) (mathClasses PreludeMax)) `shouldBe`
+    (map (elem TypPrimUsize) (mathArgumentTypes PreludeMin), map (elem TypPrimUsize) (mathArgumentTypes PreludeMax)) `shouldBe`
       (Just True, Just True)
 
   test "the other math functions are overloaded over f32 and f64 only" $
-    all (\mathFunction => mathClasses mathFunction == Just [TypPrimF32, TypPrimF64])
+    all (\mathFunction => mathArgumentTypes mathFunction == Just [TypPrimF32, TypPrimF64])
       [ PreludeSin, PreludeCos, PreludeTan, PreludeAsin, PreludeAcos, PreludeAtan, PreludeExp, PreludeLn
       , PreludeLog2, PreludeLog10, PreludeSqrt, PreludeFloor, PreludeCeil, PreludeRound ]
       `shouldBe` True
 
   test "turns accepts a numerator and a denominator of any integer type" $
     (case preludeSignature PreludeTurns of
-       Just (TurnsSignature numericClasses) => Just (map numericClassPrimitive numericClasses)
+       Just (TurnsSignature argumentTypes) => Just argumentTypes
        _ => Nothing)
       `shouldBe` Just [ TypPrimI8, TypPrimI16, TypPrimI32, TypPrimI64, TypPrimI128
                       , TypPrimU8, TypPrimU16, TypPrimU32, TypPrimU64, TypPrimU128, TypPrimUsize ]
@@ -199,73 +127,24 @@ runNumericTests = runTests $ Test.do
 
   test "min and max are the only math functions with two arguments, the others have one" $
     mapMaybe (\preludeFunction => case preludeSignature preludeFunction of
-                                    Just (MathSignature argumentCount _ _) => Just (preludeFunctionName preludeFunction, argumentCount)
+                                    Just (MathSignature argumentCount _) => Just (preludeFunctionName preludeFunction, argumentCount)
                                     _ => Nothing)
              everyPreludeFunction `shouldBe`
       [ ("abs", 1), ("acos", 1), ("asin", 1), ("atan", 1), ("ceil", 1), ("cos", 1), ("exp", 1), ("floor", 1), ("ln", 1)
       , ("log2", 1), ("log10", 1), ("max", 2), ("min", 2), ("round", 1), ("sin", 1), ("sqrt", 1), ("tan", 1) ]
 
-  test "abs, floor, ceil and round are const for exactly the overloads they have" $
-    map (\mathFunction => Just (constSingleArgumentClasses mathFunction)) [PreludeAbs, PreludeFloor, PreludeCeil, PreludeRound]
-      `shouldBe` map mathClasses [PreludeAbs, PreludeFloor, PreludeCeil, PreludeRound]
-
-  test "min and max are const for exactly the overloads they have, both arguments of one class" $
-    map (\mathFunction => Just (constSameClassPairClasses mathFunction)) [PreludeMin, PreludeMax]
-      `shouldBe` map mathClasses [PreludeMin, PreludeMax]
-
-  test "min and max of two different classes have no const overload" $
-    (constOperationOfPreludeFunCall PreludeMin [NumericI32, NumericI64],
-     constOperationOfPreludeFunCall PreludeMax [NumericU8, NumericF32]) `shouldBe`
-      (Nothing, Nothing)
-
-  test "turns is const for a numerator and a denominator of any two integer classes" $
-    all (\argumentClasses => isJust (constOperationOfPreludeFunCall PreludeTurns argumentClasses))
-      (concatMap (\numeratorClass => map (\denominatorClass => [numeratorClass, denominatorClass]) integerNumericClasses)
-                 integerNumericClasses)
-      `shouldBe` True
-
-  test "turns with a float numerator or denominator has no const overload" $
-    (constOperationOfPreludeFunCall PreludeTurns [NumericF64, NumericI32],
-     constOperationOfPreludeFunCall PreludeTurns [NumericI32, NumericF32]) `shouldBe`
-      (Nothing, Nothing)
-
-  test "a wrong argument count has no const overload" $
-    [ constOperationOfPreludeFunCall PreludeAbs []
-    , constOperationOfPreludeFunCall PreludeAbs [NumericI32, NumericI32]
-    , constOperationOfPreludeFunCall PreludeMin [NumericI32]
-    , constOperationOfPreludeFunCall PreludeTurns [NumericI32]
-    , constOperationOfPreludeFunCall PreludeTurns [NumericF64]
-    , constOperationOfPreludeFunCall PreludeTurns [NumericI32, NumericI32, NumericI32] ] `shouldBe`
-      [Nothing, Nothing, Nothing, Nothing, Nothing, Nothing]
-
-  test "each const prelude function names its own operation" $
-    [ constOperationOfPreludeFunCall PreludeAbs [NumericI32]
-    , constOperationOfPreludeFunCall PreludeMin [NumericUsize, NumericUsize]
-    , constOperationOfPreludeFunCall PreludeMax [NumericF32, NumericF32]
-    , constOperationOfPreludeFunCall PreludeFloor [NumericF64]
-    , constOperationOfPreludeFunCall PreludeCeil [NumericF32]
-    , constOperationOfPreludeFunCall PreludeRound [NumericF64]
-    , constOperationOfPreludeFunCall PreludeTurns [NumericU8, NumericI64] ] `shouldBe`
-      [ Just ConstOperationAbs, Just ConstOperationMin, Just ConstOperationMax, Just ConstOperationFloor
-      , Just ConstOperationCeil, Just ConstOperationRound, Just ConstOperationTurns ]
-
-  test "the transcendental functions, Param and the gates are never const" $
-    map preludeFunctionName
-      (filter (\preludeFunction => any (\argumentClasses => isJust (constOperationOfPreludeFunCall preludeFunction argumentClasses))
-                                       everyOneOrTwoArgumentClasses)
-              everyPreludeFunction) `shouldBe`
-      ["abs", "ceil", "floor", "max", "min", "round", "turns"]
-
-  test "len is const in its only form" $
-    constOperationOfBuiltinCall BuiltinLen NoOverload `shouldBe` Just ConstOperationLen
+  test "each const prelude function names its own operation, and the others, Param and the gates are not const" $
+    mapMaybe (\preludeFunction => (preludeFunctionName preludeFunction,) <$> constOperationOfPreludeFunCall preludeFunction)
+             everyPreludeFunction `shouldBe`
+      [ ("abs", ConstOperationAbs), ("ceil", ConstOperationCeil), ("floor", ConstOperationFloor), ("max", ConstOperationMax)
+      , ("min", ConstOperationMin), ("round", ConstOperationRound), ("turns", ConstOperationTurns) ]
 
   test "len is the only const builtin" $
-    filter (\builtin => any (\builtinForm => isJust (constOperationOfBuiltinCall builtin builtinForm))
-                            [SingleQbit, SelectedQbits 2, QbitArray 2, NoOverload])
+    mapMaybe (\builtin => (builtin,) <$> constOperationOfBuiltinCall builtin)
       [ BuiltinBarrier, BuiltinCtrl, BuiltinOn, BuiltinApply, BuiltinBasis, BuiltinClean, BuiltinDiscard
       , BuiltinIsolated, BuiltinLen, BuiltinMeasr, BuiltinProduct, BuiltinQAlloc, BuiltinReset, BuiltinRev
       , BuiltinTensor, BuiltinSeparable, BuiltinStabilized, BuiltinUncompute, BuiltinWeaken ]
-      `shouldBe` [BuiltinLen]
+      `shouldBe` [(BuiltinLen, ConstOperationLen)]
 
   test "usize arithmetic keeps all 64 bits" $
     usizeBinary BinaryAdd 4294967296 1 `shouldBe` Right 4294967297
@@ -372,21 +251,6 @@ runNumericTests = runTests $ Test.do
 
   test "signed float casts truncate negative values toward zero" $
     castFloatToInteger TypPrimI32 (-3.9) `shouldBe` (-3)
-
-  test "nonzero array layout is bounded in bytes by signed pointer maximum" $
-    layoutResult (arrayLayoutSize 1 9223372036854775807) `shouldBe` Right 9223372036854775807
-
-  test "a representable count may still exceed the object size bound" $
-    layoutResult (arrayLayoutSize 1 9223372036854775808) `shouldBe` Left "size"
-
-  test "element byte size contributes to array layout overflow" $
-    layoutResult (arrayLayoutSize 8 1152921504606846976) `shouldBe` Left "size"
-
-  test "zero-sized element arrays may have usize maximum elements" $
-    layoutResult (arrayLayoutSize 0 18446744073709551615) `shouldBe` Right 0
-
-  test "zero-sized arrays still require a representable count" $
-    layoutResult (arrayLayoutSize 0 18446744073709551616) `shouldBe` Left "count"
 
   test "a float literal's value ignores digit separators and its type suffix" $
     map floatLiteralValue ["1_000.5", "1.5_f32", "5f32", "12E+99_f64"] `shouldBe`

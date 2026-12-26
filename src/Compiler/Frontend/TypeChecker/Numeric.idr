@@ -1,14 +1,12 @@
 module Compiler.Frontend.TypeChecker.Numeric
 
 import Data.Bits
-import Data.Maybe
 
 import Compiler.Helper
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.TypeChecker.TypeError
 import Compiler.Frontend.Source
 import Compiler.Frontend.Syntax.Literal
-import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Token
 
 %default total
@@ -59,37 +57,6 @@ checkIntegerLiteralRange literalType literalValue sourceSpan =
       if literalValue >= lowerBound && literalValue <= upperBound
         then Right ()
         else Left (IntegerLiteralOutOfRange literalValue (LeafPrimitiveType literalType) sourceSpan)
-
-inferLiteral : (isNegated : Bool) -> Maybe TypPrimName -> String -> SourceSpan -> Either TypeError (TypPrimName, Integer)
-inferLiteral isNegated expectedPrimitive rawLiteralText sourceSpan = do
-  let expectedLiteralType = do
-        primitiveName <- expectedPrimitive
-        _ <- literalBounds primitiveName
-        pure primitiveName
-  let literalType = fromMaybe (fromMaybe TypPrimI32 expectedLiteralType) (integerLiteralSuffixType rawLiteralText)
-  case expectedPrimitive of
-    Just expectedType =>
-      if expectedType /= literalType
-        then Left (TypeMismatch (LeafPrimitiveType expectedType) (LeafPrimitiveType literalType) sourceSpan)
-        else Right ()
-    Nothing => Right ()
-  literalMagnitude <- case integerLiteralValue rawLiteralText of
-    Nothing => Left (CannotInferType sourceSpan)
-    Just digitsValue => Right (the Integer (cast digitsValue))
-  if isNegated && not (isSignedInteger literalType)
-    then Left (InvalidUnaryOperand (show UnaryNegate) (LeafPrimitiveType literalType) sourceSpan)
-    else do
-      let literalValue = if isNegated then negate literalMagnitude else literalMagnitude
-      checkIntegerLiteralRange literalType literalValue sourceSpan
-      Right (literalType, literalValue)
-
-export
-inferIntegerLiteral : Maybe TypPrimName -> String -> SourceSpan -> Either TypeError (TypPrimName, Integer)
-inferIntegerLiteral = inferLiteral False
-
-export
-inferNegatedIntegerLiteral : Maybe TypPrimName -> String -> SourceSpan -> Either TypeError (TypPrimName, Integer)
-inferNegatedIntegerLiteral = inferLiteral True
 
 ||| The value of an integer type that has the low bits of the given integer, in
 ||| two's complement: an integer cast, or a result that keeps only the bits that
@@ -514,23 +481,3 @@ roundDecimalToAngle angleType significand decimalExponent =
      else if significandDigitCount + decimalExponent >= 310 then Nothing
      else if decimalExponent >= 0 then Just (roundRadiansToAngle angleType (significand * powerOfTen decimalExponent) 1)
      else Just (roundRadiansToAngle angleType significand (powerOfTen (negate decimalExponent)))
-
-public export
-maxObjectSize : Nat
-maxObjectSize = 9223372036854775807
-
-public export
-data ArrayLayoutError
-  = LayoutCountTooLarge Nat
-  | LayoutSizeTooLarge Nat
-
-||| For layout once an element's byte size (including padding) is known.
-||| A zero-sized element still permits usizeMaximum elements. This does not
-||| impose a byte-size limit on mere lengths or on an unlaid-out quantum type.
-export
-arrayLayoutSize : Nat -> Nat -> Either ArrayLayoutError Nat
-arrayLayoutSize elementSize elementCount =
-  if elementCount > usizeMaximum then Left (LayoutCountTooLarge elementCount)
-  else let byteSize = elementSize * elementCount in
-    if byteSize > maxObjectSize then Left (LayoutSizeTooLarge byteSize)
-    else Right byteSize

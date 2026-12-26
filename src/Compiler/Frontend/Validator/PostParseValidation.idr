@@ -716,21 +716,11 @@ mutual
               Nothing => []
               Just (MkLetInitializerNode _ initializerValue) =>
                 validateExpression context initializerValue)
-      StatementAssignment (MkAssignmentNode assignmentTarget _ assignmentValue) =>
-           validateAssignmentTarget context assignmentTarget
+      StatementAssignment (MkAssignmentNode (MkAstNode _ _ targetNode) _ assignmentValue) =>
+           validatePlaceNode context targetNode
         ++ validateExpression context assignmentValue
       StatementSemiExpression statementExpression => validateExpression context statementExpression
       StatementExpression statementExpression     => validateExpression context statementExpression
-
-  validateAssignmentTarget : ValidationContext -> SurfaceAssignmentTarget -> List ValidationError
-  validateAssignmentTarget context (MkAstNode _ _ targetNode) =
-    case targetNode of
-      AssignTargetName _                          => []
-      AssignTargetIndex targetObject index        =>
-        validateExpression context targetObject ++ validateExpression context index
-      AssignTargetField targetObject _            => validateExpression context targetObject
-      AssignTargetTupleIndex targetObject _       => validateExpression context targetObject
-      AssignTargetDereference targetReference     => validateExpression context targetReference
 
   ------------------------------------------------------------------
   -- Expressions
@@ -752,12 +742,21 @@ mutual
   validateOptionalExpression context Nothing           = []
   validateOptionalExpression context (Just expression) = validateExpression context expression
 
+  validatePlaceNode : ValidationContext -> PlaceNode SurfaceAstPhase -> List ValidationError
+  validatePlaceNode context placeNode =
+    case placeNode of
+      PlaceName _                            => []
+      PlaceIndex indexedObject index         => validateExpression context indexedObject ++ validateExpression context index
+      PlaceField fieldObject _               => validateExpression context fieldObject
+      PlaceTupleIndex indexedTuple _         => validateExpression context indexedTuple
+      PlaceDereference dereferencedReference => validateExpression context dereferencedReference
+
   validateExpression : ValidationContext -> SurfaceExpr -> List ValidationError
   validateExpression context (MkAstNode expressionInfo _ expressionNode) =
     case expressionNode of
-      ExprLiteral _  => []
-      ExprName _     => []
-      ExprBuiltin _  => []
+      ExprLiteral _         => []
+      ExprPlace placeNode   => validatePlaceNode context placeNode
+      ExprBuiltin _         => []
 
       ExprParenthesized innerExpression => validateExpression context innerExpression
       ExprTuple elementExpressions      => validateExpressionList1 context elementExpressions
@@ -771,9 +770,6 @@ mutual
         validateExpression context callee ++ validateExpressionList context arguments
       ExprMethodCall receiver _ arguments =>
         validateExpression context receiver ++ validateExpressionList context arguments
-      ExprField accessedObject _          => validateExpression context accessedObject
-      ExprTupleIndex indexedTuple _       => validateExpression context indexedTuple
-      ExprIndex indexedObject index       => validateExpression context indexedObject ++ validateExpression context index
 
       ExprUnary _ operand                 => validateExpression context operand
       ExprBinary _ leftOperand rightOperand =>

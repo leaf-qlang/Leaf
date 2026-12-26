@@ -115,7 +115,7 @@ mutual
   desugarExpressionNode expressionInfo expressionNode =
     case expressionNode of
       ExprLiteral literal => ExprLiteral (desugarAstNode literal)
-      ExprName valueName => ExprName (desugarAstNode valueName)
+      ExprPlace placeNode => ExprPlace (desugarPlaceNode placeNode)
       ExprPath valuePath => ExprPath (desugarPath valuePath)
       ExprBuiltin builtin => ExprBuiltin builtin
       ExprSelf selfReceiver => ExprSelf selfReceiver
@@ -135,12 +135,6 @@ mutual
           (desugarNestedExpression receiver)
           (desugarAstNode methodName)
           (map desugarNestedExpression arguments)
-      ExprField accessedObject fieldName =>
-        ExprField (desugarNestedExpression accessedObject) (desugarAstNode fieldName)
-      ExprTupleIndex indexedTuple indexText =>
-        ExprTupleIndex (desugarNestedExpression indexedTuple) indexText
-      ExprIndex indexedObject index =>
-        ExprIndex (desugarNestedExpression indexedObject) (desugarNestedExpression index)
       ExprUnary unaryOperator operand =>
         ExprUnary (desugarAstNode unaryOperator) (desugarNestedExpression operand)
       ExprBinary binaryOperator leftOperand rightOperand =>
@@ -200,7 +194,7 @@ mutual
               FieldInitExplicit
                 (canonicalAstNode nameInfo WrittenCode fieldNameNode)
                 (canonicalAstNode (astInfoWithDesugarIdOffset nameInfo 2) DesugaredFieldShorthand $
-                  ExprName $
+                  ExprPlace $ PlaceName $
                     canonicalAstNode (astInfoWithDesugarIdOffset nameInfo 1) DesugaredFieldShorthand fieldNameNode)
             FieldInitExplicit fieldName fieldValue => FieldInitExplicit (desugarAstNode fieldName) (desugarNestedExpression fieldValue)
 
@@ -219,7 +213,7 @@ mutual
           MkClassicalIfNode
             (desugarNestedExpression ifCondition)
             (desugarBlockExpression ifThenBlock)
-            (Just $ ElseBlock (canonicalAstNode desugaredElseBlockAstInfo DesugaredElseBlock unitBlockNode))
+            (ElseBlock (canonicalAstNode desugaredElseBlockAstInfo DesugaredElseBlock unitBlockNode))
           where
             desugaredElseBlockAstInfo = astInfoWithDesugarIdOffset ifExpressionInfo 1
             desugaredUnitExpressionAstInfo = astInfoWithDesugarIdOffset ifExpressionInfo 2
@@ -232,11 +226,11 @@ mutual
                   DesugaredExpression
                   (ExprLiteral $ canonicalAstNode desugaredDefaultUnitValueAstInfo DesugaredUnitValue LiteralUnit)
                 )
-        desugarIfNode _ ifNode@(MkClassicalIfNode ifCondition ifThenBlock ifElseBranch) =
+        desugarIfNode _ ifNode@(MkClassicalIfNode ifCondition ifThenBlock (Just writtenElseBranch)) =
           MkClassicalIfNode
             (desugarNestedExpression ifCondition)
             (desugarBlockExpression ifThenBlock)
-            (map (desugarElseNode ifNode) ifElseBranch)
+            (desugarElseNode ifNode writtenElseBranch)
         desugarElseNode : ClassicalIfNode SurfaceAstPhase -> ClassicalElseNode SurfaceAstPhase -> ClassicalElseNode CanonicalAstPhase
         desugarElseNode _ (ElseBlock elseBlock) =
           ElseBlock (desugarBlockExpression elseBlock)
@@ -401,26 +395,14 @@ mutual
   desugarLetInitializer (MkLetInitializerNode initializerMarker initializerValue) =
     MkLetInitializerNode (desugarAstNode initializerMarker) (desugarExpression initializerValue)
 
-  desugarAssignmentTarget : SurfaceAssignmentTarget -> CanonicalAssignmentTarget
-  desugarAssignmentTarget (MkAstNode assignmentTargetAstInfo _ assignmentTargetNode) =
-    canonicalAstNode assignmentTargetAstInfo WrittenCode $
-      case assignmentTargetNode of
-        AssignTargetName targetName =>
-          AssignTargetName (desugarAstNode targetName)
-        AssignTargetIndex targetObject indexExpression =>
-          AssignTargetIndex
-            (desugarExpression targetObject)
-            (desugarExpression indexExpression)
-        AssignTargetField targetObject fieldName =>
-          AssignTargetField
-            (desugarExpression targetObject)
-            (desugarAstNode fieldName)
-        AssignTargetTupleIndex targetObject tupleIndexRawText =>
-          AssignTargetTupleIndex
-            (desugarExpression targetObject)
-            tupleIndexRawText
-        AssignTargetDereference targetReference =>
-          AssignTargetDereference (desugarExpression targetReference)
+  desugarPlaceNode : PlaceNode SurfaceAstPhase -> PlaceNode CanonicalAstPhase
+  desugarPlaceNode placeNode =
+    case placeNode of
+      PlaceName name => PlaceName (desugarAstNode name)
+      PlaceIndex indexedObject index => PlaceIndex (desugarExpression indexedObject) (desugarExpression index)
+      PlaceField fieldObject fieldName => PlaceField (desugarExpression fieldObject) (desugarAstNode fieldName)
+      PlaceTupleIndex indexedTuple tupleIndexRawText => PlaceTupleIndex (desugarExpression indexedTuple) tupleIndexRawText
+      PlaceDereference dereferencedReference => PlaceDereference (desugarExpression dereferencedReference)
 
   ||| A `let`'s `linear`/`affine` is moved into the owned positions of its
   ||| annotation, keeping the keyword's span, and the default `linear` is
@@ -444,10 +426,10 @@ mutual
                  (desugarPattern letPattern)
                  qualifiedTypeAnnotation
                  (map (\initializer => desugarLetInitializer (assert_smaller statementNode initializer)) letInitializer)
-        StatementAssignment (MkAssignmentNode assignmentTarget assignmentOperator assignmentValue) =>
+        StatementAssignment (MkAssignmentNode (MkAstNode targetInfo _ targetNode) assignmentOperator assignmentValue) =>
           StatementAssignment $
             MkAssignmentNode
-              (desugarAssignmentTarget assignmentTarget)
+              (canonicalAstNode targetInfo WrittenCode (desugarPlaceNode targetNode))
               (desugarAstNode assignmentOperator)
               (desugarExpression assignmentValue)
         StatementSemiExpression statementExpression =>
@@ -568,10 +550,10 @@ desugarItem (MkAstNode itemInfo _ itemNode) =
              desugaredAttributes
              (map desugarAstNode functionVisibility)
              (map desugarAstNode functionConstness)
-             (Just desugaredFunctionEffect)
+             desugaredFunctionEffect
              (desugarAstNode functionName)
              (map desugarFunctionParameter functionParameters)
-             (Just desugaredReturnType)
+             desugaredReturnType
              (map desugarAstNode supportClause)
              (map desugarContractClause contractClauses)
              (desugarFunctionBody functionBody)

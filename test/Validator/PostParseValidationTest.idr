@@ -322,6 +322,16 @@ runPostParseValidationTests = runTests $ Test.do
     validationMessages "fn f() { *{ break; r } = 1; }" `shouldBe`
       Right [messageAt (1, 13) "`break` found outside of a loop"]
 
+  test "a break in each part of an indexed, tuple index or field expression is rejected" $
+    ( validationMessages "fn f() { let x = { break; a }[{ break; 0 }]; }"
+    , validationMessages "fn f() { let x = { break; t }.0; }"
+    , validationMessages "fn f() { let x = { break; s }.field; }"
+    ) `shouldBe`
+      ( Right [messageAt (1, 20) "`break` found outside of a loop", messageAt (1, 33) "`break` found outside of a loop"]
+      , Right [messageAt (1, 20) "`break` found outside of a loop"]
+      , Right [messageAt (1, 20) "`break` found outside of a loop"]
+      )
+
   test "return in a constant initializer is rejected after parsing" $
     validationMessages "const N: i64 = return 4;" `shouldBe`
       Right [messageAt (1, 16) "`return` found outside of a function body"]

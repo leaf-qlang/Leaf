@@ -30,12 +30,11 @@ import Compiler.Frontend.Syntax.Type
 %default total
 
 checkedFunctionEffect  : Maybe (ResolvedAstNode FunctionConstness)
-                      -> Maybe (ResolvedAstNode FunctionEffect)
+                      -> ResolvedAstNode FunctionEffect
                       -> StateT TypeCheckerState (Either CheckFailure) FunctionEffect
-checkedFunctionEffect  _ Nothing = unreachable __FILE__ {function = "checkedFunctionEffect"} {reason = "desugaring did not supply a function effect"}
-checkedFunctionEffect  Nothing (Just (MkAstNode _ _ writtenEffect)) = pure writtenEffect
-checkedFunctionEffect  (Just _) (Just (MkAstNode _ _ EffectClassical)) = pure EffectClassical
-checkedFunctionEffect  (Just _) (Just (MkAstNode info _ writtenEffect)) = liftTypeError (EffectViolation EffectClassical writtenEffect info.span)
+checkedFunctionEffect  Nothing (MkAstNode _ _ writtenEffect) = pure writtenEffect
+checkedFunctionEffect  (Just _) (MkAstNode _ _ EffectClassical) = pure EffectClassical
+checkedFunctionEffect  (Just _) (MkAstNode info _ writtenEffect) = liftTypeError (EffectViolation EffectClassical writtenEffect info.span)
 
 checkFunctionDeclaration : FunctionDeclarationNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) ()
 checkFunctionDeclaration
@@ -63,24 +62,21 @@ checkFunctionDeclaration
             NormalParameter _ _ _ parameterType => checkWrittenTypeIsSizedAndSupported parameterType
             ReceiverParameter _ _ => notImplemented __FILE__ {function = "checkFunctionDeclaration"} {feature = "receiver parameters"}
         ) functionParameters
-      traverse_ checkWrittenTypeIsSizedAndSupported returnType
+      checkWrittenTypeIsSizedAndSupported returnType
       -- A result holding a reference borrows from a parameter, chosen by elision as in
       -- Rust; with two or more references in the parameter types, none can be chosen.
       -- With none in them, where Rust rejects the result, it must reach something that
       -- outlives the call, such as a constant: that is pass C's check.
       -- Only the written shapes matter, so this runs before any array length is evaluated.
-      case returnType of
-        Just resolvedTy => do
-          let referenceCountInParameters =
-                sum (map
-                  (\parameter =>
-                    case parameter.nodeValue of
-                      NormalParameter _ _ _ parameterType => countReferencesInWrittenType parameterType
-                      ReceiverParameter _ _ => notImplemented __FILE__ {function = "checkFunctionDeclaration"} {feature = "receiver parameters"}
-                  ) functionParameters)
-          when (countReferencesInWrittenType resolvedTy > 0 && referenceCountInParameters >= 2) $
-            liftTypeError (AmbiguousReturnedReference resolvedTy.astInfo.span)
-        Nothing => pure ()
+      let referenceCountInParameters =
+            sum (map
+              (\parameter =>
+                case parameter.nodeValue of
+                  NormalParameter _ _ _ parameterType => countReferencesInWrittenType parameterType
+                  ReceiverParameter _ _ => notImplemented __FILE__ {function = "checkFunctionDeclaration"} {feature = "receiver parameters"}
+              ) functionParameters)
+      when (countReferencesInWrittenType returnType > 0 && referenceCountInParameters >= 2) $
+        liftTypeError (AmbiguousReturnedReference returnType.astInfo.span)
       -- Then the array lengths are evaluated and the types recorded.
       paramLeafTypes <- traverse
         (\parameter =>
@@ -99,9 +95,7 @@ checkFunctionDeclaration
               pure paramLeafType
             ReceiverParameter _ _ => notImplemented __FILE__ {function = "checkFunctionDeclaration"} {feature = "receiver parameters"}
         ) functionParameters
-      returnLeafType <- case returnType of
-        Just resolvedTy => writtenLeafTypeM evalConstExprNat resolvedTy
-        Nothing => unreachable __FILE__ {function = "checkFunctionDeclaration"} {reason = "desugaring did not supply a return type"}
+      returnLeafType <- writtenLeafTypeM evalConstExprNat returnType
       let functionNameSymbolId = functionName.nodeValue.nameNodeSymbolId
       recordSymbolType functionNameSymbolId (LeafFunctionType functionEffect (map (.nodeValue) supportClause) paramLeafTypes returnLeafType)
 

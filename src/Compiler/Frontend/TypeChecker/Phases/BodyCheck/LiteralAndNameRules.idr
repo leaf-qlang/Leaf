@@ -6,7 +6,6 @@ import Data.SortedMap
 import Control.Monad.State
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.InferenceVariables
-import Compiler.Frontend.TypeChecker.Numeric
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.ASTData
@@ -14,7 +13,6 @@ import Compiler.Frontend.Prelude
 import Compiler.Frontend.Source
 import Compiler.Frontend.TypeChecker.TcType
 import Compiler.Frontend.Syntax.Literal
-import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Token
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Unification
 import Compiler.Frontend.TypeChecker.TypeError
@@ -29,33 +27,33 @@ import Compiler.Frontend.TypeChecker.TypeError
 export
 resolvedExpectedPrimitive : (expected : TcType) -> StateT TypeCheckerState (Either CheckFailure) (Maybe TypPrimName)
 resolvedExpectedPrimitive expectedType = do
-  resolvedExpectedType <- liftInferenceOperationIntoTypeChecker (resolveTcTypeThroughFixedVariables expectedType)
+  resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
   pure $ case resolvedExpectedType of
     TcPrimitiveType primitiveName => Just primitiveName
     _ => Nothing
 
+||| Types an integer literal: its suffix type, else the type that checking mode expects when
+||| that is an integer type or `bit`, else a fresh {integer} variable. Its range is checked at
+||| writeback, even when its type is already known, so that a type mismatch is reported
+||| first, as in Rust. A literal under a minus is one signed number, so `-128i8` is in range;
+||| `literalInfo` is then the negation's, and the caller applies the negation's own rule.
 export
 typeIntegerLiteral : (isNegated : Bool) -> AstInfo -> (rawLiteralText : String) -> (expectedPrimitive : Maybe TypPrimName) -> StateT TypeCheckerState (Either CheckFailure) TcType
-typeIntegerLiteral isNegated literalInfo rawLiteralText expectedPrimitive =
-  case (expectedPrimitive, integerLiteralSuffixType rawLiteralText) of
-    (Nothing, Nothing) =>
-      case integerLiteralValue rawLiteralText of
-        Nothing => unreachable __FILE__ {function = "typeIntegerLiteral"} {reason = "the lexer accepted a malformed integer literal: " ++ rawLiteralText}
-        Just literalMagnitude => do
-          let literalValue = if isNegated then negate (cast literalMagnitude) else cast literalMagnitude
-          literalVariable <- liftInferenceOperationIntoTypeChecker (freshTypeVariable literalInfo.span IntegerLiteralDomain)
-          recordIntegerLiteral literalInfo.span literalInfo.nodeId literalValue
-          when isNegated $ recordDeferredTypeRuleCheck (DeferredUnaryOperatorCheck literalInfo.span UnaryNegate literalVariable)
-          pure literalVariable
-    _ => do
-      let literalTypeResult : Either TypeError (TypPrimName, Integer)
-          literalTypeResult =
-            if isNegated
-              then inferNegatedIntegerLiteral expectedPrimitive rawLiteralText literalInfo.span
-              else inferIntegerLiteral expectedPrimitive rawLiteralText literalInfo.span
-      case literalTypeResult of
-        Left typeError => liftTypeError typeError
-        Right (literalType, _) => pure (TcPrimitiveType literalType)
+typeIntegerLiteral isNegated literalInfo rawLiteralText expectedPrimitive = do
+  literalType <-
+    case (integerLiteralSuffixType rawLiteralText, expectedPrimitive) of
+      (Just suffixType, _) => pure (TcPrimitiveType suffixType)
+      (Nothing, Just primitiveName) =>
+        if typeIsInVariableDomain (TcPrimitiveType primitiveName) IntegerLiteralDomain
+          then pure (TcPrimitiveType primitiveName)
+          else freshTypeVariable literalInfo.span IntegerLiteralDomain
+      (Nothing, Nothing) => freshTypeVariable literalInfo.span IntegerLiteralDomain
+  case integerLiteralValue rawLiteralText of
+    Nothing => unreachable __FILE__ {function = "typeIntegerLiteral"} {reason = "the lexer accepted a malformed integer literal: " ++ rawLiteralText}
+    Just literalMagnitude => do
+      let literalValue = if isNegated then negate (cast literalMagnitude) else cast literalMagnitude
+      recordLiteralRangeCheck (IntegerLiteralRangeCheck literalInfo.span literalValue literalType)
+  pure literalType
 
 ||| Types a float literal: its suffix type, else the type that checking mode expects when
 ||| that is `f32`, `f64` or an angle, else a fresh {float} variable. Its range is checked at
@@ -70,9 +68,9 @@ typeFloatLiteral literalSpan rawLiteralText expectedPrimitive = do
       (Nothing, Just primitiveName) =>
         if typeIsInVariableDomain (TcPrimitiveType primitiveName) FloatLiteralDomain
           then pure (TcPrimitiveType primitiveName)
-          else liftInferenceOperationIntoTypeChecker (freshTypeVariable literalSpan FloatLiteralDomain)
-      (Nothing, Nothing) => liftInferenceOperationIntoTypeChecker (freshTypeVariable literalSpan FloatLiteralDomain)
-  recordDeferredTypeRuleCheck (DeferredFloatLiteralRangeCheck literalSpan rawLiteralText literalType)
+          else freshTypeVariable literalSpan FloatLiteralDomain
+      (Nothing, Nothing) => freshTypeVariable literalSpan FloatLiteralDomain
+  recordLiteralRangeCheck (FloatLiteralRangeCheck literalSpan rawLiteralText literalType)
   pure literalType
 
 ||| A local of this body has the type its binding recorded; any other symbol has the

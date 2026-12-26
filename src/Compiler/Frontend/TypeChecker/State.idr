@@ -8,8 +8,8 @@ import Data.SortedMap
 import Data.SortedSet
 
 import Compiler.Frontend.Resolver.Data
+import Compiler.Frontend.TypeChecker.ConstEval.Values
 import Compiler.Frontend.TypeChecker.Data
-import Compiler.Frontend.TypeChecker.Phases.ConstEval.Values
 import Compiler.Frontend.TypeChecker.TcType
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.TypeChecker.TypeError
@@ -68,72 +68,103 @@ data LoopContext
                                                         -- its break values joined so far, True once a break has been seen
   | UnitLoop                                            -- while / for: break takes no value
 
+||| The range check of an integer or float literal, left to writeback, which knows the
+||| literal's final type. As in Rust, whose lint `overflowing_literals` runs after type
+||| checking, writeback runs these checks after every type rule, so a type mismatch is
+||| reported first.
+public export
+data LiteralRangeCheck
+  = IntegerLiteralRangeCheck SourceSpan Integer TcType  -- literal span, literal value, literal type; `-128` is one literal, with the span of the negation
+  | FloatLiteralRangeCheck SourceSpan String TcType     -- literal span, literal as written, literal type
+
+||| A typing rule of pass B with the operation it is applied to, whose operand types may still
+||| be open. answerOfTypingRule applies it. applyTypingRule also records what is left to do, so
+||| no rule records itself.
+public export
+data TypingRule
+  = NegationRule SourceSpan TcType                                         -- negation span, operand type
+  | LogicalNotRule SourceSpan TcType                                       -- span of the logical not, operand type
+  | BinaryOperationRule SourceSpan String BinaryOperator TcType TcType     -- operation span, operator as written (`+`), operator, left and right operand types
+  | CompoundAssignmentRule SourceSpan String BinaryOperator TcType TcType  -- assignment span, operator as written (`+=`), operator, type of the assigned place, value type
+  | IndexingRule SourceSpan TcType ResolvedExpr TcType                     -- indexing span, type of the indexed value, index, index type
+  | DereferenceRule SourceSpan TcType                                      -- dereference span, operand type
+  | BorrowRule SourceSpan BorrowKind TcType                                -- borrow span, borrow kind, type of the borrowed place
+  | ConditionRule String SourceSpan NodeId TcType                          -- construct name (if, while), condition span, condition node, condition type
+  | ForIterationRule SourceSpan TcType                                     -- iterable span, iterable type
+  | ValueHeldByValueRule SourceSpan TcType                                 -- value span, the value's type
+
+||| What a typing rule answers. A rule that rejects its operation reports an error instead. The
+||| type is that of the operation's result: the type of the elements that a `for` loop takes,
+||| `bool` for a condition, and a value's own type for the rule of values held by value.
+public export
+data TypingRuleAnswer
+  = WaitsForAType              -- the type of an operand is still open, and the result's type depends on it
+  | GivesType TcType           -- the rule accepts the operation, whatever other code decides
+  | GivesTypeToConfirm TcType  -- the result's type is known, but the rule must accept the operation again once every type is final
+
+||| A check left to writeback, which knows every final type.
 public export
 data DeferredTypeRuleCheck
-  = DeferredUnaryOperatorCheck SourceSpan UnaryOperator TcType                  -- operation span, operator, operand type
-  | DeferredBinaryOperatorCheck SourceSpan String BinaryOperator TcType TcType  -- operation span, operator as written (`+` or `+=`), operator, left and right operand types
-  | DeferredCastCheck SourceSpan TcType LeafType                                -- cast span, source type, target type
-  | DeferredFloatLiteralRangeCheck SourceSpan String TcType                     -- literal span, literal as written, literal type
-  | DeferredConditionCheck String SourceSpan NodeId TcType                      -- construct name (if, while), condition span, condition node, condition type
-  | DeferredRepeatedElementCheck SourceSpan Nat TcType                          -- element span, repeat count, element type
-  | DeferredForRangeCheck SourceSpan TcType TcType                              -- iterable span, range type, range element type
-  | DeferredUnsizedValueCheck SourceSpan TcType                                 -- value span, the value's type, which holds an open general variable
-  | DeferredWriteThroughReferencesCheck SourceSpan (List TcType)                -- assignment target span, the reference types the write goes through
-  | DeferredMutableBorrowThroughReferencesCheck SourceSpan (List TcType)        -- borrow span, the reference types the mutably borrowed place is reached through
+  = DeferredTypingRule TypingRule                       -- a rule that answered GivesTypeToConfirm
+  | DeferredCastCheck SourceSpan TcType LeafType        -- cast span, source type, target type
+  | DeferredRepeatedElementCheck SourceSpan Nat TcType  -- element span, repeat count, element type
+  | DeferredLinearQualifierCheck SourceSpan NodeId      -- span of the `linear` in a `let linear`, node of the `let`'s pattern
 
-||| An operation that waits for the type of an operand, an index or an iterable: that type,
-||| or the type that an operand or an iterable refers to when it is a reference, is a
-||| general variable that is still open. A comparison also waits while any part of an
-||| operand type is one. A `-` or a `!` waits only while its operand is a reference to one,
-||| or a shared reference to an unsuffixed literal whose type is open: an operand whose own
-||| type is open is CannotInferType at once. As in Rust, later code may still decide the
-||| type: after `let v = [];`, the sum in `let b = v[i] + 1;` waits until
-||| `let d: [i32; 0] = v;` makes its left operand an `i32`. Until then an operation that is
-||| an expression has the result type given here, which is `bool` for a comparison, `&&` and
-||| `||`, and otherwise open. completePendingOperations applies the operation's rule once
-||| the types it waits for are known.
+||| The check of a write to, or a mutable borrow of, a place that is reached through
+||| references, left to writeback, which knows every referent's final type. As in Rust, whose
+||| borrow checker runs after type checking, writeback runs these checks after every type rule,
+||| so an invalid cast in the value that `r.0 = b as f64;` writes is reported before the write.
 public export
-data PendingOperation
-  = PendingUnaryOperation SourceSpan UnaryOperator TcType TcType                  -- operation span, operator, operand type, result type
-  | PendingBinaryOperation SourceSpan String BinaryOperator TcType TcType TcType  -- operation span, operator as written (`+` or `+=`), operator, left and right operand types, result type
-  | PendingCompoundAssignment SourceSpan String BinaryOperator TcType TcType      -- assignment span, operator as written, operator, type of the assigned place, value type
-  | PendingIndexing SourceSpan TcType ResolvedExpr TcType TcType                  -- indexing span, type of the indexed value, index, index type, result type
-  | PendingForIteration SourceSpan TcType TcType                                  -- iterable span, iterable type, type of the elements that the loop takes
+data AccessThroughReferencesCheck
+  = WriteThroughReferencesCheck SourceSpan (List TcType)          -- assignment target span, the reference types the write goes through
+  | MutableBorrowThroughReferencesCheck SourceSpan (List TcType)  -- borrow span, the reference types the mutably borrowed place is reached through
+
+||| An operation whose rule answered WaitsForAType: the type of an operand, an index or an
+||| iterable, or the type that an operand or an iterable refers to when it is a reference, is a
+||| general variable that is still open. A comparison also waits while any part of an operand
+||| type is one. A `-` or a `!` waits only while its operand is a reference to one, or a shared
+||| reference to an unsuffixed literal whose type is open: an operand whose own type is open is
+||| CannotInferType at once. As in Rust, later code may still decide the type: after `let v =
+||| [];`, the sum in `let b = v[i] + 1;` waits until `let d: [i32; 0] = v;` makes its left
+||| operand an `i32`. Until then the operation has the result type given here, as
+||| resultTypeOfWaitingOperation says. completePendingOperations applies the rule again once the
+||| types it waits for may be known.
+public export
+record PendingOperation where
+  constructor MkPendingOperation
+  typingRule : TypingRule
+  resultType : TcType
 
 public export
 record InferenceState where                                          -- per function, const initializer or isolated const context, emptied by writeback
   constructor MkInferenceState
+  -- Position in the control flow of the code that pass B is checking.
   enclosingFunctionReturnType : Maybe LeafType                       -- declared return type of the function whose body is being checked; Nothing for a const
                                                                      -- initializer and in an isolated const context
-  nextInferenceVariableId     : Nat                                  -- identifier of the next fresh inference variable
-  currentPathDiverges         : Bool                                 -- whether the path to the code that pass B is checking right now has diverged since the start
-                                                                     -- of the innermost block or `break` value around it
+  enclosingLoops              : List LoopContext                     -- stack of loops surrounding the code that pass B is checking right now, innermost first
   innermostLoopHasBreakThatLetsItFinish : Bool                       -- whether the innermost `loop` around the code being checked has had a break so far that lets
                                                                      -- it finish: as in Rust, any break whose own value finishes, even one after a `return`;
                                                                      -- a `while` or `for` leaves it as it is
+  currentPathDiverges         : Bool                                 -- whether the path to the code that pass B is checking right now has diverged since the start
+                                                                     -- of the innermost block or `break` value around it
+  -- Inference variables, and the `let` types that locate an error about an open one.
+  nextInferenceVariableId     : Nat                                  -- identifier of the next fresh inference variable
   inferenceVariables          : SortedMap Nat InferenceVariableState -- inference variables by their Nat identifier: placeholders for something the type checker doesn't know yet.
-  expressionTypes             : SortedMap NodeId TcType              -- type of every expression in the body being checked
+  letBindingTypes             : List (SourceSpan, TcType)            -- the span of each `let`'s pattern and the type it binds, the latest first: an error
+                                                                     -- about an open general variable is reported at a `let` whose type holds it
+  -- Recorded for writeback, or for completing an operation once its types are known.
+  expressionTypes             : SortedMap NodeId TcType              -- type of every expression and assignment target in the body being checked
   patternTypes                : SortedMap NodeId TcType              -- type of each pattern node in the body being checked
   binderTypes                 : SortedMap SymbolId TcType            -- type of each local bound so far in the body or const initializer being checked
-  integerLiterals             : List (SourceSpan, NodeId, Integer)   -- list of the integer literals in the current body whose range can't be checked yet
-  deferredTypeRuleChecks      : List DeferredTypeRuleCheck           -- the checks left to writeback: type rules (operators, casts, conditions, repeat
-                                                                     -- expressions, `for` ranges, unsized values, writes and mutable borrows through
-                                                                     -- references) whose types were still open, and the range check of every float literal
+  deferredTypeRuleChecks      : List DeferredTypeRuleCheck           -- the checks left to writeback, the latest first: the typing rules whose operand types were
+                                                                     -- still open, and the checks of every cast, repeat expression and `let linear`
+  accessThroughReferencesChecks : List AccessThroughReferencesCheck  -- the writes and mutable borrows through references, checked at writeback, the latest first
+  literalRangeChecks          : List LiteralRangeCheck               -- the literals whose range is checked at writeback, the latest first
   pendingOperations           : List PendingOperation                -- the operations that wait for an operand type, the latest first
-  enclosingLoops              : List LoopContext                     -- stack of loops surrounding the code that pass B is checking right now, innermost first
-  linearQualifiers            : List (SourceSpan, NodeId)            -- each `let linear` qualifier's span and its pattern's NodeId, checked at writeback
-  anyTypeDomainVariableSpans  : SortedMap Nat SourceSpan             -- where an error about each AnyTypeDomain variable is reported: CannotInferType when it stays
-                                                                     -- open or an operand needs its type, UnsizedValue when it would take a slice type
-  variablesWithLetReportSpan  : SortedSet Nat                        -- AnyTypeDomain variables whose report span a let already moved to its pattern
-  variablesDefaultingToNever  : SortedSet Nat                        -- AnyTypeDomain variables that were given to a value of type `!`: writeback fixes one that
-                                                                     -- is still open to `!`
-  variablesThatMayBecomeSlices : SortedSet Nat                       -- AnyTypeDomain variables that stand only for what an indexing with an index of open type
-                                                                     -- yields: a slice when the index turns out to be a range. Any other one stands for a value
 
- 
 public export
 emptyInferenceState : InferenceState
-emptyInferenceState = MkInferenceState Nothing 0 False False empty empty empty empty [] [] [] [] [] empty Data.SortedSet.empty Data.SortedSet.empty Data.SortedSet.empty
+emptyInferenceState = MkInferenceState Nothing [] False False 0 empty [] empty empty empty [] [] [] []
 
 public export
 record TypeCheckerState where
@@ -221,14 +252,19 @@ recordBinderType symbolId binderType =
   modify $ \currentState => { inferenceState.binderTypes := insert symbolId binderType currentState.inferenceState.binderTypes } currentState
 
 export
-recordIntegerLiteral : SourceSpan -> NodeId -> (literalValue : Integer) -> StateT TypeCheckerState (Either CheckFailure) ()
-recordIntegerLiteral literalSpan literalNodeId literalValue =
-  modify $ \currentState => { inferenceState.integerLiterals := (literalSpan, literalNodeId, literalValue) :: currentState.inferenceState.integerLiterals } currentState
+recordLiteralRangeCheck : LiteralRangeCheck -> StateT TypeCheckerState (Either CheckFailure) ()
+recordLiteralRangeCheck literalRangeCheck =
+  modify $ \currentState => { inferenceState.literalRangeChecks := literalRangeCheck :: currentState.inferenceState.literalRangeChecks } currentState
 
 export
 recordDeferredTypeRuleCheck : DeferredTypeRuleCheck -> StateT TypeCheckerState (Either CheckFailure) ()
 recordDeferredTypeRuleCheck deferredTypeRuleCheck =
   modify $ \currentState => { inferenceState.deferredTypeRuleChecks := deferredTypeRuleCheck :: currentState.inferenceState.deferredTypeRuleChecks } currentState
+
+export
+recordAccessThroughReferencesCheck : AccessThroughReferencesCheck -> StateT TypeCheckerState (Either CheckFailure) ()
+recordAccessThroughReferencesCheck accessThroughReferencesCheck =
+  modify $ \currentState => { inferenceState.accessThroughReferencesChecks := accessThroughReferencesCheck :: currentState.inferenceState.accessThroughReferencesChecks } currentState
 
 export
 recordPendingOperation : PendingOperation -> StateT TypeCheckerState (Either CheckFailure) ()
@@ -256,9 +292,9 @@ popEnclosingLoop =
   modify $ \currentState => { inferenceState.enclosingLoops := drop 1 currentState.inferenceState.enclosingLoops } currentState
 
 export
-recordLinearQualifier : (qualifierSpan : SourceSpan) -> (patternNodeId : NodeId) -> StateT TypeCheckerState (Either CheckFailure) ()
-recordLinearQualifier qualifierSpan patternNodeId =
-  modify $ \currentState => { inferenceState.linearQualifiers := (qualifierSpan, patternNodeId) :: currentState.inferenceState.linearQualifiers } currentState
+recordLetBindingType : (patternSpan : SourceSpan) -> (bindingType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+recordLetBindingType patternSpan bindingType =
+  modify $ \currentState => { inferenceState.letBindingTypes := (patternSpan, bindingType) :: currentState.inferenceState.letBindingTypes } currentState
 
 ||| Appends the coercion to the node's list, which holds them in the order they apply:
 ||| a later coercion applies to the result of the earlier ones.

@@ -51,12 +51,13 @@ implementation Show BorrowKind where
 -- Unary operators
 --------------------------------------------------------------------------------
 
+-- The prefix `*` is not among them: `*x` names the place behind the reference x
+-- (PlaceDereference in AST.idr).
 public export
 data UnaryOperator
   = UnaryNegate             -- -x
   | UnaryLogicalNot         -- !x: logical not on bool, flip on bit, bitwise not on integers
   | UnaryBorrow BorrowKind  -- &x / &mut x
-  | UnaryDereference        -- *x: the value behind the reference x
 
 %runElab derive "UnaryOperator" [Eq]
 
@@ -67,7 +68,6 @@ showUnaryOperatorLeaf unaryOperator =
     UnaryNegate     => "-"
     UnaryLogicalNot => "!"
     UnaryBorrow borrowKind => showBorrowKindLeaf borrowKind
-    UnaryDereference => "*"
 
 public export
 implementation Show UnaryOperator where
