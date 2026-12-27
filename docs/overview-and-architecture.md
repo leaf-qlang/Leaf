@@ -23,8 +23,6 @@ More precisely, Leaf is intended to be a statically typed and type safe language
 
 ```text
 src/
-├── Core/                       # Quantum lambda-calculus high level IR
-├── DSL/                        # Idris2 DSL low-level IR
 ├── Compiler/
 │   ├── Frontend/
 │   │   ├── Lexer/
@@ -41,6 +39,8 @@ src/
 │   ├── Backend/                # Output code generation
 │   │   └── OpenQASM3/          #  - low level IR to OpenQasm 3  
 │   └── Exporter/               # Low level IR to Lean exporter
+├── Core/                       # Quantum lambda-calculus high level IR
+├── DSL/                        # Idris2 DSL low-level IR
 ├── Leaf.idr                    # REPL entry point
 └── Main.idr                    # Command-line entry point
 ```
