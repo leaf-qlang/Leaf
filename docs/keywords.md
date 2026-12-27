@@ -1,20 +1,3 @@
-### Boolean Literals
-
-```leaf
-false
-true
-```
-
-### Quantum State Literals
-
-```leaf
-one
-minus
-minusi
-plus
-plusi
-zero
-```
 
 ### Leaf Keywords
 
@@ -61,6 +44,13 @@ unitary
 uncompsafe
 use
 while
+```
+
+### Boolean Literals
+
+```leaf
+false
+true
 ```
 
 ### Adjoint
@@ -124,4 +114,15 @@ sin
 sqrt
 tan
 turns
+```
+
+### Quantum State Literals
+
+```leaf
+one
+minus
+minusi
+plus
+plusi
+zero
 ```
