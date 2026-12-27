@@ -277,7 +277,8 @@ literalTests = Test.do
       `shouldBe` rejectedWith (IntegerLiteralOutOfRange 256 u8 (spanAt 1 23))
 
 ||| The call resolutions recorded for a program, in node order and described in words, so
-||| that a test can compare them: the called function's name and how each argument is passed.
+||| that a test can compare them: the called function's name, or the form of a builtin's call,
+||| and how each argument is passed.
 describeCallResolutions : TypeTables -> List String
 describeCallResolutions typeTables = map describeCallResolution (values typeTables.calls)
   where
@@ -290,7 +291,11 @@ describeCallResolutions typeTables = map describeCallResolution (values typeTabl
       "function " ++ maybe "with an unknown symbol" (.declaredName) (lookup symbolId typeTables.symbols)
     describeCallee (MethodCall _) = "method"
     describeCallee ValueCall = "function value"
-    describeCallee (BuiltinCall _ _) = "builtin"
+    describeCallee (BuiltinCall _ SingleQbit) = "builtin on one qubit"
+    describeCallee (BuiltinCall _ (SelectedQbits qbitCount)) = "builtin on " ++ show qbitCount ++ " selected qubits"
+    describeCallee (BuiltinCall _ (QbitArray arrayLength)) = "builtin on an array of " ++ show arrayLength ++ " qubits"
+    describeCallee (BuiltinCall _ QbitSlice) = "builtin on a slice of qubits"
+    describeCallee (BuiltinCall _ NoOverload) = "builtin without overloads"
 
     describeCallResolution : CallResolution -> String
     describeCallResolution (MkCallResolution callee argumentPassing) =
@@ -4849,6 +4854,21 @@ gateTests = Test.do
     signaturesAndBodiesOutcome "fn f(a: &qbit, b: &qbit) { CRX(1.0, a, b); CRY(1.0, a, b); CRZ(1.0, a, b); CU1(1.0, a, b); CU2(1.0, 2.0, a, b); CU3(1.0, 2.0, 3.0, a, b); CU(1.0, 2.0, 3.0, 4.0, a, b); CP(1.0, a, b); RXX(1.0, a, b); RYY(1.0, a, b); RZZ(1.0, a, b); RZX(1.0, a, b); }"
       `shouldBe` accepted
 
+||| The number of `Reborrow` coercions recorded, those of places without a name included.
+numberOfReborrows : TypeTables -> Nat
+numberOfReborrows typeTables = length (filter isReborrow (concat (values typeTables.coercions)))
+  where
+    isReborrow : Coercion -> Bool
+    isReborrow Reborrow = True
+    isReborrow _ = False
+
+||| Whether the only coercions recorded are one `Reborrow` at each of two nodes.
+twoNodesRecordOneReborrowEach : TypeTables -> Bool
+twoNodesRecordOneReborrowEach typeTables =
+  case values typeTables.coercions of
+    [[Reborrow], [Reborrow]] => True
+    _ => False
+
 -- Builtins (spec §38 to §44)
 builtinTests : List TestResult
 builtinTests = Test.do
@@ -4897,6 +4917,177 @@ builtinTests = Test.do
   test "len takes exactly one argument" $
     signaturesAndBodiesOutcome "fn f() -> usize { let a = [1, 2]; len(a, a) }"
       `shouldBe` rejectedWith (WrongArgumentCount 1 2 (spanAt 1 35))
+
+  test "measr, reset and discard need an argument, and qalloc takes at most one" $
+    ( signaturesAndBodiesOutcome "fn f() { measr(); }"
+    , signaturesAndBodiesOutcome "fn f() { reset(); }"
+    , signaturesAndBodiesOutcome "fn f() { discard(); }"
+    , signaturesAndBodiesOutcome "fn f() { qalloc(1, 2); }"
+    ) `shouldBe`
+      ( rejectedWith (WrongArgumentCount 1 0 (spanAt 1 10))
+      , rejectedWith (WrongArgumentCount 1 0 (spanAt 1 10))
+      , rejectedWith (WrongArgumentCount 1 0 (spanAt 1 10))
+      , rejectedWith (WrongArgumentCount 1 2 (spanAt 1 10))
+      )
+
+  test "rev takes exactly one argument" $
+    signaturesAndBodiesOutcome "fn f() { let r = rev(0..3, 0..3); }"
+      `shouldBe` rejectedWith (WrongArgumentCount 1 2 (spanAt 1 18))
+
+  test "each of several qubit arguments is a single qubit" $
+    signaturesAndBodiesOutcome "fn f(q: qbit, qs: [qbit; 2]) { discard(q, qs); }"
+      `shouldBe` rejectedWith (TypeMismatch linearQbit (array linearQbit 2) (spanAt 1 43))
+
+  test "barrier does not accept an owned qubit array" $
+    signaturesAndBodiesOutcome "fn f(qs: [qbit; 2]) { barrier(qs); discard(qs); }"
+      `shouldBe` rejectedWith (TypeMismatch (ref (array bareQbit 2)) (array linearQbit 2) (spanAt 1 31))
+
+  test "a qubit operation does not accept a classical argument" $
+    ( signaturesAndBodiesOutcome "fn f() { measr(5); }"
+    , signaturesAndBodiesOutcome "fn f(x: &i32) { reset(x); }"
+    ) `shouldBe`
+      ( rejectedWith (TypeMismatch linearQbit i32 (spanAt 1 16))
+      , rejectedWith (TypeMismatch qbitRef (ref i32) (spanAt 1 23))
+      )
+
+  test "a qubit operation needs an argument whose type is known" $
+    signaturesAndBodiesOutcome "fn f() { let q; measr(q); q = qalloc(); }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 14))
+
+  test "a call records the form its qubit arguments select and how each one is passed" $
+    ( bimap show describeCallResolutions (signaturesAndBodiesTables "fn f(q: qbit, r: &qbit) { measr(r); measr(q); }")
+    , bimap show describeCallResolutions (signaturesAndBodiesTables "fn f(q: qbit, p: qbit, r: &qbit, s: &qbit) { measr(q, p); barrier(r, s); }")
+    , bimap show describeCallResolutions (signaturesAndBodiesTables "fn f(qs: [qbit; 2], rs: &[qbit; 3]) { discard(qs); reset(rs); }")
+    , bimap show describeCallResolutions (signaturesAndBodiesTables "fn f(rs: &[qbit]) { reset(rs); barrier(); }")
+    , bimap show describeCallResolutions (signaturesAndBodiesTables "fn f(a: &[i32]) { len(a); rev(0..3); }")
+    ) `shouldBe`
+      ( Right ["builtin on one qubit, arguments [\"threaded\"]", "builtin on one qubit, arguments [\"by value\"]"]
+      , Right ["builtin on 2 selected qubits, arguments [\"by value\", \"by value\"]", "builtin on 2 selected qubits, arguments [\"threaded\", \"threaded\"]"]
+      , Right ["builtin on an array of 2 qubits, arguments [\"by value\"]", "builtin on an array of 3 qubits, arguments [\"threaded\"]"]
+      , Right ["builtin on a slice of qubits, arguments [\"threaded\"]", "builtin on one qubit, arguments []"]
+      , Right ["builtin without overloads, arguments [\"by value\"]", "builtin without overloads, arguments [\"by value\"]"]
+      )
+
+  test "an argument of type ! fits a qubit operation, but len cannot measure it" $
+    ( signaturesAndBodiesOutcome "fn f() -> i32 { measr(return 1); }"
+    , signaturesAndBodiesOutcome "fn f(q: &qbit) -> i32 { measr(return 1, q); }"
+    , signaturesAndBodiesOutcome "fn f() -> i32 { len(return 1); }"
+    ) `shouldBe`
+      ( accepted
+      , accepted
+      , rejectedWith (NotAnArrayOrSlice never (spanAt 1 21))
+      )
+
+  test "len accepts only arrays and slices" $
+    ( signaturesAndBodiesOutcome "fn f() { len(5); }"
+    , signaturesAndBodiesOutcome "fn f() { len((1, 2)); }"
+    , signaturesAndBodiesOutcome "fn f(x: &i32) { len(x); }"
+    , signaturesAndBodiesOutcome "fn f() { let v = []; len((v, 1)); }"
+    ) `shouldBe`
+      ( rejectedWith (NotAnArrayOrSlice i32 (spanAt 1 14))
+      , rejectedWith (NotAnArrayOrSlice (tuple [i32, i32]) (spanAt 1 14))
+      , rejectedWith (NotAnArrayOrSlice (ref i32) (spanAt 1 21))
+      , rejectedWith (NotAnArrayOrSlice (tuple [array unknown 0, i32]) (spanAt 1 26))
+      )
+
+  test "rev does not accept a range without a start" $
+    ( signaturesAndBodiesOutcome "fn f() { rev(..); }"
+    , signaturesAndBodiesOutcome "fn f() { rev(..3); }"
+    , signaturesAndBodiesOutcome "fn f() { rev(..=3); }"
+    ) `shouldBe`
+      ( rejectedWith (MissingRangeEndpoint "rev" (spanAt 1 14))
+      , rejectedWith (MissingRangeEndpoint "rev" (spanAt 1 14))
+      , rejectedWith (MissingRangeEndpoint "rev" (spanAt 1 14))
+      )
+
+  test "rev does not accept an operand that is no range, even while a part of its type is open" $
+    ( signaturesAndBodiesOutcome "fn f() { let a = []; let x = rev(a); let b: [i32; 0] = a; }"
+    , signaturesAndBodiesOutcome "fn f() { rev([]); }"
+    , signaturesAndBodiesOutcome "fn f() { rev(&[]); }"
+    , signaturesAndBodiesOutcome "fn f() { let v = []; rev((v, 1)); }"
+    , signaturesAndBodiesOutcome "fn f() { rev(return); }"
+    ) `shouldBe`
+      ( rejectedWith (NotARange (array unknown 0) (spanAt 1 34))
+      , rejectedWith (NotARange (array unknown 0) (spanAt 1 14))
+      , rejectedWith (NotARange (ref (array unknown 0)) (spanAt 1 14))
+      , rejectedWith (NotARange (tuple [array unknown 0, i32]) (spanAt 1 26))
+      , rejectedWith (NotARange never (spanAt 1 14))
+      )
+
+  test "rev needs an operand whose type is not wholly open" $
+    signaturesAndBodiesOutcome "fn f() { let r; rev(r); r = 0..3; }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 14))
+
+  test "a borrowed argument is reborrowed, also in a block, in the branches of an if and in a loop's break" $
+    ( bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(q: &qbit) { barrier(q); }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(q: &qbit) { barrier({ q }); }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(q: &qbit) { measr({ q }); }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(q: &qbit) { reset({ q }); }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, q: &qbit, r: &qbit) { barrier(if c { q } else { r }); }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, q: &qbit, r: &qbit, s: &qbit) { barrier(if c { q } else if c { r } else { { s } }); }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(q: &qbit) { barrier(loop { break q; }); }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, q: &qbit, r: &qbit, s: &qbit) { barrier(if c { q } else { r }, { s }); barrier(q, r); }")
+    ) `shouldBe`
+      ( Right ["q"]
+      , Right ["q"]
+      , Right ["q"]
+      , Right ["q"]
+      , Right ["q", "r"]
+      , Right ["q", "r", "s"]
+      , Right ["q"]
+      , Right ["q", "q", "r", "r", "s"]
+      )
+
+  test "every break value of the argument's own loop is reborrowed, wherever the break is written" $
+    ( bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, q: &qbit, r: &qbit) { barrier(loop { if c { break return; } if c { break q; } break r; }); }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, q: &qbit, r: &qbit) { barrier(loop { break { if c { break q; } r }; }); }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, q: &qbit, r: &qbit) { barrier(loop { let t = (1, [if c { break q; } else { 2 }, 3]); break r; }); }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, q: &qbit, r: &qbit) { barrier(loop { let a = [1, 2]; let n = a[if c { break q; } else { 0 }] + 1; break r; }); }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, q: &qbit, r: &qbit) { barrier(loop { let mut n = 0; n = if c { break q; } else { 1 }; break r; }); }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, q: &qbit, r: &qbit) { barrier(loop { for i in 0..(if c { break q; } else { 3 }) { } break r; }); }")
+    ) `shouldBe`
+      ( Right ["q", "r"]
+      , Right ["q", "r"]
+      , Right ["q", "r"]
+      , Right ["q", "r"]
+      , Right ["q", "r"]
+      , Right ["q", "r"]
+      )
+
+  test "the break values of a nested loop are not the argument's values" $
+    ( bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(q: &qbit, r: &qbit) { barrier(loop { let x = loop { break r; }; break q; }); }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(q: &qbit) { barrier(loop { break loop { break q; }; }); }")
+    ) `shouldBe`
+      ( Right ["q"]
+      , Right ["q"]
+      )
+
+  test "a break value that a join has already reborrowed is recorded once" $
+    bimap show twoNodesRecordOneReborrowEach (signaturesAndBodiesTables "fn f(c: bool, q: &qbit, r: &qbit) { barrier(loop { if c { break q; } break r; }); }")
+      `shouldBe` Right True
+
+  test "a borrowed argument in a place whose type is open when it is typed is moved" $
+    ( bimap show numberOfReborrows (signaturesAndBodiesTables "fn f(c: bool, qs: &[&qbit], q: &qbit, r: &qbit) { let j = &(!0); barrier(qs[!j], r); let _: &usize = j; }")
+    , bimap show numberOfReborrows (signaturesAndBodiesTables "fn f(c: bool, qs: &[&qbit], q: &qbit, r: &qbit) { let j = &(!0); barrier({ qs[!j] }, r); let _: &usize = j; }")
+    , bimap show numberOfReborrows (signaturesAndBodiesTables "fn f(c: bool, qs: &[&qbit], q: &qbit, r: &qbit) { let j = &(!0); barrier(if c { qs[!j] } else { q }, r); let _: &usize = j; }")
+    , bimap show numberOfReborrows (signaturesAndBodiesTables "fn f(c: bool, qs: &[&qbit], q: &qbit, r: &qbit) { let j = &(!0); barrier(loop { if c { break qs[!j]; } break q; }, r); let _: &usize = j; }")
+    , bimap show numberOfReborrows (signaturesAndBodiesTables "fn f(c: bool, qs: &[&qbit], q: &qbit, r: &qbit) { let j = &(!0); barrier(qs[!j], { let _: &usize = j; r }); }")
+    , bimap show numberOfReborrows (signaturesAndBodiesTables "fn f(c: bool, qs: &[&qbit], q: &qbit, r: &qbit) { let v; v = q; barrier(v, r); }")
+    ) `shouldBe` (Right 1, Right 1, Right 2, Right 2, Right 1, Right 2)
+
+  test "an argument whose type is known before it is typed accepts a loop's breaks in any order" $
+    ( signaturesAndBodiesOutcome "fn f(c: bool, p: & &qbit, q: &qbit, r: &qbit) { barrier(loop { if c { break p; } break q; }, r); }"
+    , signaturesAndBodiesOutcome "fn f(c: bool, p: & &qbit, q: &qbit, r: &qbit) { barrier(loop { if c { break q; } break p; }, r); }"
+    , signaturesAndBodiesOutcome "fn f(c: bool, p: & &qbit, q: &qbit, r: &qbit) { barrier(r, loop { if c { break p; } break q; }); }"
+    , signaturesAndBodiesOutcome "fn f(c: bool, p: & &qbit, q: &qbit, r: &qbit) { measr(r, loop { if c { break p; } break q; }); }"
+    , signaturesAndBodiesOutcome "fn f(c: bool, p: & &qbit, q: &qbit, r: &qbit) { measr(r, loop { if c { break q; } break p; }); }"
+    , signaturesAndBodiesOutcome "fn f(c: bool, p: & &qbit, q: &qbit, r: &qbit) { reset(r, loop { if c { break p; } break q; }); }"
+    , signaturesAndBodiesOutcome "fn f(c: bool, p: & &qbit, q: &qbit, r: &qbit) { reset(r, loop { if c { break q; } break p; }); }"
+    ) `shouldBe` (accepted, accepted, accepted, accepted, accepted, accepted, accepted)
+
+  test "an owned argument is moved" $
+    bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, q: qbit, r: qbit) { discard({ q }); measr(if c { r } else { return }); }")
+      `shouldBe` Right []
 
 -- ctrl (spec §15)
 controlTests : List TestResult
@@ -5414,6 +5605,15 @@ reborrowTests = Test.do
     ( bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(m: &mut i32, n: &mut i32) { let mut r; r = m; r = n; }")
     , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(m: &mut i32) { let x; let r: &mut i32 = x; x = m; }")
     ) `shouldBe` (Right ["n"], Right ["m"])
+
+  test "a function's argument in a place whose type is open when it is typed is moved" $
+    ( bimap show numberOfReborrows (signaturesAndBodiesTables "fn g(x: &qbit, y: &qbit) {} fn f(c: bool, qs: &[&qbit], q: &qbit, r: &qbit) { let j = &(!0); g(qs[!j], r); let _: &usize = j; }")
+    , bimap show numberOfReborrows (signaturesAndBodiesTables "fn g(x: &qbit, y: &qbit) {} fn f(c: bool, qs: &[&qbit], q: &qbit, r: &qbit) { let j = &(!0); g({ qs[!j] }, r); let _: &usize = j; }")
+    , bimap show numberOfReborrows (signaturesAndBodiesTables "fn g(x: &qbit, y: &qbit) {} fn f(c: bool, qs: &[&qbit], q: &qbit, r: &qbit) { let j = &(!0); g(if c { qs[!j] } else { q }, r); let _: &usize = j; }")
+    , bimap show numberOfReborrows (signaturesAndBodiesTables "fn g(x: &qbit, y: &qbit) {} fn f(c: bool, qs: &[&qbit], q: &qbit, r: &qbit) { let j = &(!0); g(loop { if c { break qs[!j]; } break q; }, r); let _: &usize = j; }")
+    , bimap show numberOfReborrows (signaturesAndBodiesTables "fn g(x: &qbit, y: &qbit) {} fn f(c: bool, qs: &[&qbit], q: &qbit, r: &qbit) { let j = &(!0); g(qs[!j], { let _: &usize = j; r }); }")
+    , bimap show numberOfReborrows (signaturesAndBodiesTables "fn g(x: &qbit, y: &qbit) {} fn f(c: bool, qs: &[&qbit], q: &qbit, r: &qbit) { let v; v = q; g(v, r); }")
+    ) `shouldBe` (Right 1, Right 1, Right 2, Right 2, Right 1, Right 2)
 
   test "an array reborrows the elements that a join coerces and the later ones" $
     ( bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(m: &mut i32, n: &mut i32, o: &mut i32) { let a = [m, n, o]; }")

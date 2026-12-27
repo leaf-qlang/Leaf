@@ -64,6 +64,7 @@ data BuiltinForm                           -- which documented overload of a bui
   = SingleQbit                             -- measr(q), qalloc(), barrier(&q), and barrier(), for every qubit
   | SelectedQbits Nat                      -- measr(q1, q2, q3), barrier(&q1, &q2, &q3)
   | QbitArray Nat                          -- measr(qs), qalloc(3)
+  | QbitSlice                              -- reset(qs), barrier(qs) with qs: &[qbit], whose length no type states
   | NoOverload                             -- len(a), rev(0..n)
 
 public export

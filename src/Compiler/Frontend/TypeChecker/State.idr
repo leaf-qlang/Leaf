@@ -154,6 +154,9 @@ record InferenceState where                                          -- per func
                                                                      -- about an open general variable is reported at a `let` whose type holds it
   -- Recorded for writeback, or for completing an operation once its types are known.
   expressionTypes             : SortedMap NodeId TcType              -- type of every expression and assignment target in the body being checked
+  placesTypedWhileOpen        : SortedSet NodeId                     -- the expressions that are places and whose whole type was still an open general variable once
+                                                                     -- they were typed: as a builtin's argument, such a place is moved, not reborrowed, even when
+                                                                     -- the type later turns out to be a reference
   patternTypes                : SortedMap NodeId TcType              -- type of each pattern node in the body being checked
   binderTypes                 : SortedMap SymbolId TcType            -- type of each local bound so far in the body or const initializer being checked
   deferredTypeRuleChecks      : List DeferredTypeRuleCheck           -- the checks left to writeback, the latest first: the typing rules whose operand types were
@@ -164,7 +167,7 @@ record InferenceState where                                          -- per func
 
 public export
 emptyInferenceState : InferenceState
-emptyInferenceState = MkInferenceState Nothing [] False False 0 empty [] empty empty empty [] [] [] []
+emptyInferenceState = MkInferenceState Nothing [] False False 0 empty [] empty empty empty empty [] [] [] []
 
 public export
 record TypeCheckerState where

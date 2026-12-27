@@ -135,6 +135,67 @@ preludeSignature preludeFunction =
     PreludePhase => Nothing
 
 --------------------------------------------------------------------------------
+-- The builtin signature table
+--------------------------------------------------------------------------------
+-- No function type describes a builtin that can be called: it takes a varying number of
+-- arguments, or its result depends on the value or the shape of its argument. Its
+-- signature says which arguments it takes and what it returns.
+--
+-- measr, reset, discard and barrier take their qbits in one of three shapes: one qbit, an
+-- array of qbits, or several single qbits, each its own argument. Borrowed qbits may
+-- also be a slice. One call takes its qbits either all owned or all borrowed.
+--------------------------------------------------------------------------------
+
+public export
+data QbitOperationResult
+  = BitsReturned     -- one bit per qbit, in the shape the qbits were given: bit, [bit; 3] or (bit, bit)
+  | QbitsReturned    -- the owned qbits themselves, in the shape they were given
+  | UnitReturned     -- ()
+
+public export
+data ResultByQbitOwnership : Type where
+  OwnedOnly       : (resultForOwned : QbitOperationResult) -> ResultByQbitOwnership       -- discard(q)
+  BorrowedOnly    : (resultForBorrowed : QbitOperationResult) -> ResultByQbitOwnership    -- barrier(&q)
+  OwnedOrBorrowed : (resultForOwned : QbitOperationResult) ->
+                    (resultForBorrowed : QbitOperationResult) -> ResultByQbitOwnership    -- reset(q) returns the qbit, reset(&q) returns ()
+
+public export
+data BuiltinSignature : Type where
+  QbitAllocationSignature : (lowestCallerEffect : FunctionEffect) -> BuiltinSignature    -- qalloc(), qalloc(3): an optional constant count; returns owned qbits
+  QbitOperationSignature  : (minimumArgumentCount : Nat) ->
+                            (resultByQbitOwnership : ResultByQbitOwnership) ->
+                            (lowestCallerEffect : FunctionEffect) -> BuiltinSignature    -- measr(q), reset(q1, q2), discard(qs), barrier()
+  LengthSignature         : (lowestCallerEffect : FunctionEffect) -> BuiltinSignature    -- len(a): an array or a slice, behind any number of references; returns usize
+  RangeReversalSignature  : (lowestCallerEffect : FunctionEffect) -> BuiltinSignature    -- rev(0..n): a range with both endpoints; returns it with the opposite direction
+
+||| The signature of a builtin that a plain call, `name(...)`, may have as its callee, or
+||| Nothing for any other builtin. `qalloc` may be called in every function that is not
+||| classical.
+export
+builtinSignature : Builtin -> Maybe BuiltinSignature
+builtinSignature builtin =
+  case builtin of
+    BuiltinQAlloc     => Just (QbitAllocationSignature EffectUncompsafe)
+    BuiltinMeasr      => Just (QbitOperationSignature 1 (OwnedOrBorrowed BitsReturned BitsReturned) EffectGeneral)
+    BuiltinReset      => Just (QbitOperationSignature 1 (OwnedOrBorrowed QbitsReturned UnitReturned) EffectGeneral)
+    BuiltinDiscard    => Just (QbitOperationSignature 1 (OwnedOnly UnitReturned) EffectGeneral)
+    BuiltinBarrier    => Just (QbitOperationSignature 0 (BorrowedOnly UnitReturned) EffectClassical)
+    BuiltinLen        => Just (LengthSignature EffectClassical)
+    BuiltinRev        => Just (RangeReversalSignature EffectClassical)
+    BuiltinTensor     => Nothing
+    BuiltinWeaken     => Nothing
+    BuiltinUncompute  => Nothing
+    BuiltinBasis      => Nothing
+    BuiltinClean      => Nothing
+    BuiltinIsolated   => Nothing
+    BuiltinProduct    => Nothing
+    BuiltinSeparable  => Nothing
+    BuiltinStabilized => Nothing
+    BuiltinCtrl       => Nothing
+    BuiltinOn         => Nothing
+    BuiltinApply      => Nothing
+
+--------------------------------------------------------------------------------
 -- Compile-time operations of prelude functions and builtins
 --------------------------------------------------------------------------------
 -- A prelude function or builtin that may be called in a constant expression has a

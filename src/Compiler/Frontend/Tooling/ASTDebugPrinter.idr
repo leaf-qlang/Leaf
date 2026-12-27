@@ -343,6 +343,7 @@ builtinFormText builtinForm =
     SingleQbit                  => "SingleQbit"
     SelectedQbits selectedCount => "SelectedQbits " ++ show selectedCount
     QbitArray arrayLength       => "QbitArray " ++ show arrayLength
+    QbitSlice                   => "QbitSlice"
     NoOverload                  => "NoOverload"
 
 calleeText : Callee -> String

@@ -1,11 +1,29 @@
 module Compiler.Frontend.TypeChecker.Phases.BodyCheck.BuiltinCallRules
 
 import Compiler.Helper
+import Data.List
+import Data.List1
+import Data.SortedMap
+import Data.SortedSet
+
 import Control.Monad.State
+import Compiler.Frontend.TypeChecker.Data
+import Compiler.Frontend.TypeChecker.InferenceVariables
+import Compiler.Frontend.TypeChecker.PreludeSignatures
 import Compiler.Frontend.TypeChecker.State
+import Compiler.Frontend.TypeChecker.TcType
+import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.TypeChecker.TypeError
+import Compiler.Frontend.ASTData
+import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.Source
+import Compiler.Frontend.Syntax.AST
+import Compiler.Frontend.Syntax.Common
+import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Token
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.CallRules
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ReferenceRules
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Unification
 
 %default total
 
@@ -49,7 +67,7 @@ reportBuiltinOutsideCalleePosition builtinSpan builtin =
 ||| The `.on(...)` and `.apply(...)` of `ctrl(a).on(bs"0").apply(H)(b)` never reach this
 ||| check: the parser makes them part of the control expression, which is the callee.
 ||| `tensor`, `weaken` and `uncompute` are UnsupportedFeature. The other builtins can be
-||| called directly; the rules that check their calls are not implemented yet.
+||| called directly, and checkBuiltinCall checks their calls.
 export
 checkBuiltinCanBeCalledDirectly : (builtinSpan : SourceSpan) -> Builtin -> StateT TypeCheckerState (Either CheckFailure) ()
 checkBuiltinCanBeCalledDirectly builtinSpan builtin =
@@ -73,3 +91,347 @@ checkBuiltinCanBeCalledDirectly builtinSpan builtin =
     BuiltinBarrier    => pure ()
     BuiltinLen        => pure ()
     BuiltinRev        => pure ()
+
+--------------------------------------------------------------------------------
+-- Pass B: calls of builtins
+--------------------------------------------------------------------------------
+
+||| A call with more or fewer arguments than its builtin takes is WrongArgumentCount at the
+||| call, with the nearest count that the builtin does take. As for a user function, the
+||| count is checked before the arguments are typed.
+export
+checkBuiltinArgumentCount : (callSpan : SourceSpan) ->
+                            Builtin ->
+                            (argumentCount : Nat) ->
+                            StateT TypeCheckerState (Either CheckFailure) ()
+checkBuiltinArgumentCount callSpan builtin argumentCount =
+  case builtinSignature builtin of
+    Just (QbitAllocationSignature _) =>
+      when (argumentCount > 1) $ liftTypeError (WrongArgumentCount 1 argumentCount callSpan)
+    Just (QbitOperationSignature minimumArgumentCount _ _) =>
+      when (argumentCount < minimumArgumentCount) $ liftTypeError (WrongArgumentCount minimumArgumentCount argumentCount callSpan)
+    Just (LengthSignature _) => checkArgumentCount callSpan 1 argumentCount
+    Just (RangeReversalSignature _) => checkArgumentCount callSpan 1 argumentCount
+    Nothing => unreachable __FILE__ {function = "checkBuiltinArgumentCount"} {reason = "checkBuiltinCanBeCalledDirectly rejects a builtin without a signature"}
+
+||| Whether a call of a builtin that takes owned and borrowed qbits takes them owned
+||| (`ByValue`) or borrowed (`Threaded`). The types of the arguments decide, never the way
+||| they are written: `measr(q)` with `q: &qbit` borrows. The first argument whose type is
+||| known selects: a reference the borrowed form, and any other type the owned one. An
+||| argument of type `!` fits either form, so it is passed over, and a call whose arguments
+||| all have that type is owned. When no argument selects a form and the type of one is still
+||| open, the call is CannotInferType at that argument's variable.
+qbitPassingSelectedByArguments : (qbitArgumentTypes : List TcType) -> StateT TypeCheckerState (Either CheckFailure) ArgumentPassing
+qbitPassingSelectedByArguments qbitArgumentTypes = do
+  resolvedArgumentTypes <- traverse resolveTcTypeThroughFixedVariables qbitArgumentTypes
+  case (mapMaybe passingSelectedByKnownType resolvedArgumentTypes, mapMaybe openGeneralVariableOf resolvedArgumentTypes) of
+    (selectedPassing :: _, _) => pure selectedPassing
+    ([], firstOpenVariableId :: _) => reportCouldNotInferOperandType firstOpenVariableId
+    ([], []) => pure ByValue
+  where
+    passingSelectedByKnownType : (resolvedArgumentType : TcType) -> Maybe ArgumentPassing
+    passingSelectedByKnownType resolvedArgumentType =
+      case resolvedArgumentType of
+        TcNeverType => Nothing
+        TcVariable AnyTypeDomain _ => Nothing
+        TcReferenceType _ _ => Just Threaded
+        _ => Just ByValue
+
+    openGeneralVariableOf : (resolvedArgumentType : TcType) -> Maybe Nat
+    openGeneralVariableOf resolvedArgumentType =
+      case resolvedArgumentType of
+        TcVariable AnyTypeDomain variableId => Just variableId
+        _ => Nothing
+
+||| An owned qbit, which may be linear or affine, so its quantum usage is unknown.
+ownedQbitOfUnknownUsage : StateT TypeCheckerState (Either CheckFailure) TcType
+ownedQbitOfUnknownUsage = do
+  unknownQuantumUsage <- freshQuantumUsageVariable
+  pure (TcQuantumQualifiedType unknownQuantumUsage (TcPrimitiveType TypPrimQbit))
+
+mutual
+  ||| The values of the breaks that leave a `loop`, given the loop's body. A break inside the
+  ||| value of another one leaves the same loop. A nested `loop`, and the body of a `while` or a
+  ||| `for`, keep their own breaks, but a break in the iterable of a `for` leaves the loop around
+  ||| it. Post-parse validation rejects a break in the condition of a `while`.
+  breakValuesInBlock : Block ResolvedAstPhase -> List ResolvedExpr
+  breakValuesInBlock block@(MkAstNode _ _ (MkBlockNode _ blockStatements finalExpression)) =
+    concatMap (\statement => breakValuesInStatement (assert_smaller block statement)) blockStatements
+      ++ concatMap (\tailExpression => breakValuesInExpression (assert_smaller block tailExpression)) finalExpression
+
+  breakValuesInStatement : Statement ResolvedAstPhase -> List ResolvedExpr
+  breakValuesInStatement statement@(MkAstNode _ _ statementNode) =
+    case statementNode of
+      StatementLet (MkLetBindingNode _ _ _ Nothing) => []
+      StatementLet (MkLetBindingNode _ _ _ (Just (MkLetInitializerNode _ initializerValue))) =>
+        breakValuesInExpression (assert_smaller statement initializerValue)
+      StatementAssignment (MkAssignmentNode (MkAstNode _ _ targetNode) _ assignedValue) =>
+        breakValuesInPlace (assert_smaller statement targetNode) ++ breakValuesInExpression (assert_smaller statement assignedValue)
+      StatementSemiExpression statementExpression => breakValuesInExpression statementExpression
+      StatementExpression statementExpression => breakValuesInExpression statementExpression
+
+  breakValuesInPlace : PlaceNode ResolvedAstPhase -> List ResolvedExpr
+  breakValuesInPlace placeNode =
+    case placeNode of
+      PlaceName _ => []
+      PlaceIndex indexedObject index => breakValuesInExpression indexedObject ++ breakValuesInExpression index
+      PlaceTupleIndex indexedTuple _ => breakValuesInExpression indexedTuple
+      PlaceField fieldObject _ => breakValuesInExpression fieldObject
+      PlaceDereference dereferencedReference => breakValuesInExpression dereferencedReference
+
+  breakValuesInBranches : ClassicalIfNode ResolvedAstPhase -> List ResolvedExpr
+  breakValuesInBranches (MkClassicalIfNode condition thenBlock elseBranch) =
+    breakValuesInExpression condition
+      ++ breakValuesInBlock thenBlock
+      ++ (case elseBranch of
+            ElseBlock elseBlock => breakValuesInBlock elseBlock
+            ElseChainedIf (MkAstNode _ _ chainedIfNode) => breakValuesInBranches chainedIfNode)
+
+  -- No break can leave a repeat count or an array length in a cast's type: each is a constant
+  -- expression, which pass B checks outside every loop.
+  breakValuesInExpression : ResolvedExpr -> List ResolvedExpr
+  breakValuesInExpression expression@(MkAstNode _ _ expressionNode) =
+    case expressionNode of
+      ExprBreak Nothing => []
+      ExprBreak (Just breakValue) => breakValue :: breakValuesInExpression breakValue
+      ExprLiteral _ => []
+      ExprPlace placeNode => breakValuesInPlace placeNode
+      ExprPath _ => notImplemented __FILE__ {function = "breakValuesInExpression"} {feature = "expression paths"}
+      ExprBuiltin _ => []
+      ExprSelf _ => notImplemented __FILE__ {function = "breakValuesInExpression"} {feature = "self"}
+      ExprTuple elements => concatMap (\element => breakValuesInExpression (assert_smaller expression element)) elements
+      ExprArray elements => concatMap (\element => breakValuesInExpression (assert_smaller expression element)) elements
+      ExprRepeatedArray repeatedElement _ => breakValuesInExpression repeatedElement
+      ExprStructLiteral _ _ => notImplemented __FILE__ {function = "breakValuesInExpression"} {feature = "struct literals"}
+      ExprCall callee callArguments =>
+        breakValuesInExpression callee
+          ++ concatMap (\argument => breakValuesInExpression (assert_smaller expression argument)) callArguments
+      ExprMethodCall _ _ _ => notImplemented __FILE__ {function = "breakValuesInExpression"} {feature = "method calls"}
+      ExprUnary _ operand => breakValuesInExpression operand
+      ExprBinary _ leftOperand rightOperand => breakValuesInExpression leftOperand ++ breakValuesInExpression rightOperand
+      ExprRange rangeStart _ rangeEnd =>
+        concatMap (\endpoint => breakValuesInExpression (assert_smaller expression endpoint)) rangeStart
+          ++ concatMap (\endpoint => breakValuesInExpression (assert_smaller expression endpoint)) rangeEnd
+      ExprCast operand _ => breakValuesInExpression operand
+      ExprBlock block => breakValuesInBlock block
+      ExprIf ifNode => breakValuesInBranches ifNode
+      ExprQIf _ => notImplemented __FILE__ {function = "breakValuesInExpression"} {feature = "qif"}
+      ExprSIf _ => notImplemented __FILE__ {function = "breakValuesInExpression"} {feature = "sif"}
+      ExprMatch _ => notImplemented __FILE__ {function = "breakValuesInExpression"} {feature = "match"}
+      ExprQMatch _ => notImplemented __FILE__ {function = "breakValuesInExpression"} {feature = "qmatch"}
+      ExprSMatch _ => notImplemented __FILE__ {function = "breakValuesInExpression"} {feature = "smatch"}
+      ExprLoop _ => []
+      ExprWhile _ _ => []
+      ExprFor _ iterable _ => breakValuesInExpression iterable
+      ExprContinue => []
+      ExprReturn returnValue => concatMap (\value => breakValuesInExpression (assert_smaller expression value)) returnValue
+      ExprCtrl (ControlledCallable controlQbits _ controlledCallable) =>
+        concatMap (\controlQbit => breakValuesInExpression (assert_smaller expression controlQbit)) controlQbits
+          ++ breakValuesInExpression (assert_smaller expression controlledCallable)
+      ExprCtrl (ControlledBlock _ _ _) => notImplemented __FILE__ {function = "breakValuesInExpression"} {feature = "ctrl blocks"}
+      ExprAdjoint _ => notImplemented __FILE__ {function = "breakValuesInExpression"} {feature = "adjoint"}
+
+mutual
+  ||| Records the reborrow of each qbit reference in a place that may give a borrowed argument
+  ||| its value. checkExpression does so while it passes the parameter's type into a block's
+  ||| tail, the branches of an `if` and the `break` values of a `loop`. The type of a builtin's
+  ||| parameter is known only once the argument is typed, so the same values are visited here
+  ||| afterwards: `barrier(if c { q } else { r })` reborrows `q` and `r`. A `break` value that
+  ||| was joined with an earlier one may be recorded as reborrowed already. As by
+  ||| checkExpression, a place whose type was still open when it was typed is moved, although a
+  ||| join, a later argument or the parameter's type has made it a reference since.
+  recordReborrowsOfArgumentValues : (typedArgument : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) ()
+  recordReborrowsOfArgumentValues typedArgument@(MkAstNode argumentInfo _ argumentNode) =
+    case argumentNode of
+      ExprPlace _ => do
+        placeType <- recordedResolvedExpressionType typedArgument
+        checkerState <- get
+        case (placeType, lookup argumentInfo.nodeId checkerState.typeTables.coercions) of
+          (TcReferenceType _ _, Just (Reborrow :: _)) => pure ()
+          (TcReferenceType _ _, _) =>
+            unless (contains argumentInfo.nodeId checkerState.inferenceState.placesTypedWhileOpen) $
+              recordReborrowOfExclusiveReference argumentInfo.nodeId
+          _ => pure ()
+      ExprBlock block => recordReborrowsOfBlockTail (assert_smaller typedArgument block)
+      ExprIf ifNode => recordReborrowsOfBranches (assert_smaller typedArgument ifNode)
+      ExprLoop loopBody =>
+        traverse_ (\breakValue => recordReborrowsOfArgumentValues (assert_smaller typedArgument breakValue)) (breakValuesInBlock loopBody)
+      ExprMatch _ => notImplemented __FILE__ {function = "recordReborrowsOfArgumentValues"} {feature = "match"}
+      _ => pure ()
+
+  recordReborrowsOfBlockTail : Block ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) ()
+  recordReborrowsOfBlockTail block@(MkAstNode _ _ (MkBlockNode _ _ finalExpression)) =
+    case finalExpression of
+      Just tailExpression => recordReborrowsOfArgumentValues (assert_smaller block tailExpression)
+      Nothing => pure ()
+
+  recordReborrowsOfBranches : ClassicalIfNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) ()
+  recordReborrowsOfBranches (MkClassicalIfNode _ thenBlock elseBranch) = do
+    recordReborrowsOfBlockTail thenBlock
+    case elseBranch of
+      ElseBlock elseBlock => recordReborrowsOfBlockTail elseBlock
+      ElseChainedIf (MkAstNode _ _ chainedIfNode) => recordReborrowsOfBranches chainedIfNode
+
+||| Checks a qbit argument that is already typed against its parameter's type, which may
+||| coerce it. As for an argument of a user function (see checkExpression), a qbit reference
+||| in a place is reborrowed, not moved, so `measr(rs[0])` with `rs: &[&qbit]` leaves
+||| `rs[0]` usable, unless the place's type was still open when it was typed.
+checkTypedQbitArgument : (parameterType : TcType) -> (argument : ResolvedExpr) -> (argumentType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+checkTypedQbitArgument parameterType argument argumentType = do
+  checkAssignabilityAndRecordCoercions argument.astInfo.span argument.astInfo.nodeId parameterType argumentType
+  recordReborrowsOfArgumentValues argument
+
+||| The type of the values that a call returns for its arguments, in order: the value's own
+||| type for one, and a tuple for several.
+typeOfReturnedValues : (valueTypes : List TcType) -> TcType
+typeOfReturnedValues [] = TcUnitType
+typeOfReturnedValues [valueType] = valueType
+typeOfReturnedValues (firstValueType :: remainingValueTypes) = TcTupleType (firstValueType ::: remainingValueTypes)
+
+||| `qalloc()` returns one qbit and `qalloc(n)` an array of n. Nothing about the call says
+||| whether they are linear or affine, so their quantum usage is unknown, and writeback
+||| makes it `linear` unless something else fixes it.
+typeQbitAllocation : FunctionEffect -> (evaluatedQbitCount : Maybe Nat) -> StateT TypeCheckerState (Either CheckFailure) (BuiltinForm, List ArgumentPassing, TcType)
+typeQbitAllocation builtinEffect evaluatedQbitCount = do
+  allocatedQbitType <- ownedQbitOfUnknownUsage
+  case evaluatedQbitCount of
+    Nothing => pure (SingleQbit, [], TcFunctionType builtinEffect [] [] allocatedQbitType)
+    Just qbitCount =>
+      pure (QbitArray qbitCount, [ByValue], TcFunctionType builtinEffect [] [TcPrimitiveType TypPrimUsize] (TcArrayType allocatedQbitType qbitCount))
+
+||| A call of `measr`, `reset`, `discard` or `barrier`. For a builtin that takes both owned
+||| and borrowed qbits, qbitPassingSelectedByArguments selects which of the two this call
+||| takes. Every argument is then checked against the type it must have when passed that way,
+||| so an owned qbit beside a borrowed one is a TypeMismatch at the argument that differs
+||| from the first. A single argument may be one qbit, an array of qbits or a borrowed slice
+||| of them, so its type must be known: while the type, or what a reference refers to, is
+||| still open, the call is CannotInferType. Several arguments are one qbit each. Measuring a
+||| slice would return a `[bit]`, which is an UnsizedValue at the call.
+typeQbitOperation : (callSpan : SourceSpan) ->
+                    ResultByQbitOwnership ->
+                    FunctionEffect ->
+                    (typedArguments : List (ResolvedExpr, TcType)) ->
+                    StateT TypeCheckerState (Either CheckFailure) (BuiltinForm, List ArgumentPassing, TcType)
+typeQbitOperation callSpan resultByQbitOwnership builtinEffect typedArguments = do
+  (qbitPassing, operationResult) <- qbitPassingAndOperationResult
+  builtinForm <- formOfQbitArguments qbitPassing
+  parameterTypes <- traverse (\_ => parameterTypeInForm builtinForm qbitPassing) typedArguments
+  traverse_
+    (\((argument, argumentType), parameterType) => checkTypedQbitArgument parameterType argument argumentType)
+    (zip typedArguments parameterTypes)
+  let resultType =
+        case operationResult of
+          BitsReturned => typeOfReturnedValues (map (\_ => typeOfArgumentInForm builtinForm (TcPrimitiveType TypPrimBit)) typedArguments)
+          QbitsReturned => typeOfReturnedValues parameterTypes
+          UnitReturned => TcUnitType
+  ignore (typeValueHeldByValue callSpan resultType)
+  pure (builtinForm, map (\_ => qbitPassing) typedArguments, TcFunctionType builtinEffect [] parameterTypes resultType)
+  where
+    qbitPassingAndOperationResult : StateT TypeCheckerState (Either CheckFailure) (ArgumentPassing, QbitOperationResult)
+    qbitPassingAndOperationResult =
+      case resultByQbitOwnership of
+        OwnedOnly resultForOwnedQbits => pure (ByValue, resultForOwnedQbits)
+        BorrowedOnly resultForBorrowedQbits => pure (Threaded, resultForBorrowedQbits)
+        OwnedOrBorrowed resultForOwnedQbits resultForBorrowedQbits => do
+          selectedPassing <- qbitPassingSelectedByArguments (map snd typedArguments)
+          pure $ case selectedPassing of
+            ByValue => (ByValue, resultForOwnedQbits)
+            Threaded => (Threaded, resultForBorrowedQbits)
+
+    -- An argument passed the wrong way, such as an owned array given to barrier, still has
+    -- the form of its shape, so that the mismatch shows `&[qbit; 3]` and `[qbit; 3]`.
+    formOfQbitArguments : ArgumentPassing -> StateT TypeCheckerState (Either CheckFailure) BuiltinForm
+    formOfQbitArguments qbitPassing =
+      case typedArguments of
+        [] => pure SingleQbit
+        [(_, argumentType)] => do
+          resolvedArgumentType <- resolveTcTypeThroughFixedVariables argumentType
+          case (qbitPassing, typeBehindAllReferences resolvedArgumentType) of
+            (_, TcArrayType _ arrayLength) => pure (QbitArray arrayLength)
+            (Threaded, TcSliceType _) => pure QbitSlice
+            (_, TcVariable AnyTypeDomain variableId) => reportCouldNotInferOperandType variableId
+            _ => pure SingleQbit
+        _ => pure (SelectedQbits (length typedArguments))
+
+    -- The type of one argument of a call, or of the bits measured from it, for the type of
+    -- one qbit or one bit. In the form SelectedQbits each argument is a single qbit.
+    typeOfArgumentInForm : BuiltinForm -> (elementType : TcType) -> TcType
+    typeOfArgumentInForm builtinForm elementType =
+      case builtinForm of
+        SingleQbit => elementType
+        SelectedQbits _ => elementType
+        QbitArray arrayLength => TcArrayType elementType arrayLength
+        QbitSlice => TcSliceType elementType
+        NoOverload => unreachable __FILE__ {function = "typeQbitOperation"} {reason = "an operation on qbits always has a qbit form"}
+
+    parameterTypeInForm : BuiltinForm -> ArgumentPassing -> StateT TypeCheckerState (Either CheckFailure) TcType
+    parameterTypeInForm builtinForm ByValue = typeOfArgumentInForm builtinForm <$> ownedQbitOfUnknownUsage
+    parameterTypeInForm builtinForm Threaded =
+      pure (TcReferenceType SharedBorrow (typeOfArgumentInForm builtinForm (TcPrimitiveType TypPrimQbit)))
+
+||| `len(a)` is the number of elements of an array or a slice, behind any number of
+||| references. A bare slice, as in `len(a[1..3])`, is accepted too: `len` measures its
+||| operand and does not hold it. Any other operand, one of type `!` included, is
+||| NotAnArrayOrSlice at the operand. `len` only reads its operand, so the operand is never
+||| Threaded, not even an exclusive reference.
+typeLength : FunctionEffect ->
+             (measuredOperand : ResolvedExpr) ->
+             (operandType : TcType) ->
+             StateT TypeCheckerState (Either CheckFailure) (BuiltinForm, List ArgumentPassing, TcType)
+typeLength builtinEffect measuredOperand operandType = do
+  resolvedOperandType <- resolveTcTypeThroughFixedVariables operandType
+  case typeBehindAllReferences resolvedOperandType of
+    TcArrayType _ _ => pure ()
+    TcSliceType _ => pure ()
+    TcVariable AnyTypeDomain variableId => reportCouldNotInferOperandType variableId
+    _ => do
+      shownOperandType <- typeToShowInError resolvedOperandType
+      liftTypeError (NotAnArrayOrSlice shownOperandType measuredOperand.astInfo.span)
+  pure (NoOverload, [ByValue], TcFunctionType builtinEffect [] [operandType] (TcPrimitiveType TypPrimUsize))
+
+||| `rev(a..b)` is the range `a..b` run from its end to its start, with the same element
+||| type, and reversing it again gives back `a..b`. A range without a start or an end is
+||| MissingRangeEndpoint "rev", and any other operand, one of type `!` included, is
+||| NotARange, both at the operand. An array is no range whatever its elements are, so `rev(a)`
+||| after `let a = [];` is NotARange too, while an operand whose whole type is still open is
+||| CannotInferType at that variable's report span.
+typeRangeReversal : FunctionEffect ->
+                    (rangeOperand : ResolvedExpr) ->
+                    (operandType : TcType) -> StateT TypeCheckerState (Either CheckFailure) (BuiltinForm, List ArgumentPassing, TcType)
+typeRangeReversal builtinEffect rangeOperand operandType = do
+  resolvedOperandType <- resolveTcTypeThroughFixedVariables operandType
+  case resolvedOperandType of
+    TcRangeType (BoundedRange rangeOperator) elementType => pure (reversalWithResult (TcRangeType (ReversedRange rangeOperator) elementType))
+    TcRangeType (ReversedRange rangeOperator) elementType => pure (reversalWithResult (TcRangeType (BoundedRange rangeOperator) elementType))
+    TcRangeType FromRange _ => liftTypeError (MissingRangeEndpoint "rev" rangeOperand.astInfo.span)
+    TcRangeType (ToRange _) _ => liftTypeError (MissingRangeEndpoint "rev" rangeOperand.astInfo.span)
+    TcRangeType FullRange _ => liftTypeError (MissingRangeEndpoint "rev" rangeOperand.astInfo.span)
+    TcVariable AnyTypeDomain variableId => reportCouldNotInferOperandType variableId
+    _ => do
+      shownOperandType <- typeToShowInError resolvedOperandType
+      liftTypeError (NotARange shownOperandType rangeOperand.astInfo.span)
+  where
+    reversalWithResult : (reversedRangeType : TcType) -> (BuiltinForm, List ArgumentPassing, TcType)
+    reversalWithResult reversedRangeType =
+      (NoOverload, [ByValue], TcFunctionType builtinEffect [] [operandType] reversedRangeType)
+
+||| Checks a builtin's call by the builtin's signature. It gives the form that the arguments
+||| select, how each argument is passed, and the function type of this one call, such as
+||| `general fn(&qbit) -> bit` for `measr(&q)`. The arguments are already typed, and
+||| checkBuiltinArgumentCount has accepted their number. The traversal evaluates the count of
+||| `qalloc(n)` and passes it as `evaluatedQbitCount`; every other call passes Nothing.
+export
+checkBuiltinCall : (callSpan : SourceSpan) ->
+                   Builtin ->
+                   (evaluatedQbitCount : Maybe Nat) ->
+                   (typedArguments : List (ResolvedExpr, TcType)) ->
+                   StateT TypeCheckerState (Either CheckFailure) (BuiltinForm, List ArgumentPassing, TcType)
+checkBuiltinCall callSpan builtin evaluatedQbitCount typedArguments =
+  case (builtinSignature builtin, typedArguments) of
+    (Just (QbitAllocationSignature builtinEffect), _) => typeQbitAllocation builtinEffect evaluatedQbitCount
+    (Just (QbitOperationSignature _ resultByQbitOwnership builtinEffect), _) => typeQbitOperation callSpan resultByQbitOwnership builtinEffect typedArguments
+    (Just (LengthSignature builtinEffect), [(measuredOperand, operandType)]) => typeLength builtinEffect measuredOperand operandType
+    (Just (RangeReversalSignature builtinEffect), [(rangeOperand, operandType)]) => typeRangeReversal builtinEffect rangeOperand operandType
+    (Just (LengthSignature _), _) => unreachable __FILE__ {function = "checkBuiltinCall"} {reason = "checkBuiltinArgumentCount accepts len only with one argument"}
+    (Just (RangeReversalSignature _), _) => unreachable __FILE__ {function = "checkBuiltinCall"} {reason = "checkBuiltinArgumentCount accepts rev only with one argument"}
+    (Nothing, _) => unreachable __FILE__ {function = "checkBuiltinCall"} {reason = "checkBuiltinCanBeCalledDirectly rejects a builtin without a signature"}

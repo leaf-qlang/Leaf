@@ -80,7 +80,8 @@ mutual
   ||| of type `!` never finishes, so the path through it has diverged, as in Rust. A name does
   ||| not have that type after `let a = return;`: its open type only defaults to `!`. The
   ||| expression may have decided the operand types of earlier operations, which are then
-  ||| completed, so that the rule that uses the expression sees their types.
+  ||| completed, so that the rule that uses the expression sees their types. A place whose type
+  ||| is still open after that is noted for recordReborrowsOfArgumentValues.
   inferExpression : ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) TcType
   inferExpression (MkAstNode expressionInfo expressionMetadata expressionNode) = do
     expressionType <- inferExpressionNodeType expressionInfo expressionNode
@@ -89,6 +90,14 @@ mutual
       TcNeverType => setCurrentPathDiverges True
       _ => pure ()
     completePendingOperations
+    case expressionNode of
+      ExprPlace _ => do
+        resolvedPlaceType <- resolveTcTypeThroughFixedVariables expressionType
+        case resolvedPlaceType of
+          TcVariable AnyTypeDomain _ =>
+            modify $ \currentState => { inferenceState.placesTypedWhileOpen $= insert expressionInfo.nodeId } currentState
+          _ => pure ()
+      _ => pure ()
     pure expressionType
 
   ||| The type of a place, whether an expression names it or an assignment writes to it. Each
