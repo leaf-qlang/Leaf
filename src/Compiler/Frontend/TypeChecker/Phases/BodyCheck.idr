@@ -627,14 +627,51 @@ mutual
   ||| control's selector adds is left to pass E. `f` keeps its own type, which tells pass E
   ||| whether `f` supports `ctrl`.
   |||
-  ||| The call rules of a builtin callee are not implemented yet. A direct call of any other
-  ||| prelude function does not reach this function: inferExpressionNodeType applies its rules.
+  ||| No function type describes a builtin, so its call follows the builtin's signature, and
+  ||| the callee is recorded with the function type of this one call. The count of `qalloc(n)`
+  ||| is a constant expression. The argument of an operation on one argument may be a qbit, an
+  ||| array or a slice, so its type is inferred. Several arguments are one qbit each, all owned
+  ||| or all borrowed, as those of a gate are. `barrier` takes only borrowed qbits and `discard`
+  ||| only owned ones, so the types of their parameters are known from the start.
+  |||
+  ||| A direct call of any other prelude function does not reach this function:
+  ||| inferExpressionNodeType applies its rules.
   inferCallType : (callInfo : AstInfo) -> (callee : ResolvedExpr) -> (callArguments : List ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
   inferCallType callInfo callee callArguments =
     case callee of
       MkAstNode builtinInfo _ (ExprBuiltin builtin) => do
         checkBuiltinCanBeCalledDirectly builtinInfo.span builtin
-        ?inferCallTypeBuiltinCalleeHole
+        checkBuiltinArgumentCount callInfo.span builtin (length callArguments)
+        builtinCallArguments : BuiltinCallArguments <-
+          case (builtinSignature builtin, callArguments) of
+            (_, []) => pure NoArgument
+            (Just (QbitAllocationSignature _), [qbitCount]) => do
+              evaluatedQbitCount <- evalConstExprNat (assert_smaller callArguments qbitCount)
+              pure (EvaluatedQbitCount evaluatedQbitCount)
+            (_, [argument]) => do
+              argumentType <- inferExpression (assert_smaller callArguments argument)
+              checkUnaryOperationsWhereTypeIsExpected False argument
+              pure (OneTypedArgument argument argumentType)
+            (Just (QbitOperationSignature _ resultByQbitOwnership _), _) => do
+              let formBeforeFirstArgument =
+                    case resultByQbitOwnership of
+                      OwnedOnly _ => FormSelected ByValue []
+                      BorrowedOnly _ => FormSelected Threaded []
+                      OwnedOrBorrowed _ _ => NoFormSelected []
+              typedQbitArguments <-
+                foldlM
+                  (\argumentsTypedSoFar, qbitArgument => typeNextQbitArgument argumentsTypedSoFar (assert_smaller callArguments qbitArgument))
+                  formBeforeFirstArgument
+                  callArguments
+              (qbitPassing, parameterTypes) <- decideFinalFormAndQbitParameterTypes typedQbitArguments
+              pure (CheckedQbitArguments qbitPassing parameterTypes)
+            _ => unreachable __FILE__ {function = "inferCallType"} {reason = "only an operation on qbits takes several arguments"}
+        (builtinForm, argumentPassing, calleeType) <- checkBuiltinCall callInfo.span builtin builtinCallArguments
+        recordExpressionType builtinInfo.nodeId calleeType
+        recordCallResolution callInfo.nodeId (MkCallResolution (BuiltinCall builtin builtinForm) argumentPassing)
+        case calleeType of
+          TcFunctionType _ _ _ resultType => pure resultType
+          _ => unreachable __FILE__ {function = "inferCallType"} {reason = "the call of a builtin gives its callee a function type"}
       MkAstNode controlInfo _ (ExprCtrl (ControlledCallable controlQbits _ controlledCallable)) => do
         controlledCallableType <- inferExpression controlledCallable
         resolvedCallableType <- resolveTcTypeThroughFixedVariables controlledCallableType
@@ -712,12 +749,12 @@ mutual
     (_, qbitParameterTypes) <- decideFinalFormAndQbitParameterTypes typedQbitArguments
     pure ([], qbitParameterTypes)
 
-  ||| Types the next qbit argument of a gate call, or the next control of a controlled one. The
-  ||| arguments are inferred in order until one selects the owned or the borrowed form, and
-  ||| those typed so far are then checked against the form's parameter type. Each later one goes
-  ||| through checkExpression, as an argument of a user function does. An owned qbit beside a
-  ||| borrowed one is thus a TypeMismatch at the argument that differs from the one that
-  ||| selected the form.
+  ||| Types the next qbit argument of a gate call or of a builtin called on several qbits, or
+  ||| the next control of a controlled gate or function. The arguments are inferred in order
+  ||| until one selects the owned or the borrowed form, and those typed so far are then checked
+  ||| against the form's parameter type. Each later one goes through checkExpression, as an
+  ||| argument of a user function does. An owned qbit beside a borrowed one is thus a
+  ||| TypeMismatch at the argument that differs from the one that selected the form.
   typeNextQbitArgument : (argumentsTypedSoFar : TypedQbitArguments) -> (qbitArgument : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TypedQbitArguments
   typeNextQbitArgument (FormSelected qbitPassing parameterTypes) qbitArgument = do
     parameterType <- gateQbitParameterType qbitPassing
@@ -1138,7 +1175,9 @@ mutual
   ||| Checks an array length, a repeat count or a qubit count against `usize`. A length of
   ||| another type is IncorrectArrayLengthType instead of TypeMismatch. A block, an `if` and a
   ||| `loop` pass `usize` on to each value they may produce, as in Rust, so a value of another
-  ||| type is a TypeMismatch where it is written: at `N` in `[0; { N }]`.
+  ||| type is a TypeMismatch where it is written: at `N` in `[0; { N }]`. A `-` or `!` expects
+  ||| `usize` of its operand, as wherever a type is expected, so with `N: usize` the block in
+  ||| `[0; !{ &N }]` is a TypeMismatch.
   export
   checkArrayLengthExpression : (lengthExpression : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) ()
   checkArrayLengthExpression lengthExpression@(MkAstNode lengthInfo _ lengthNode) =
@@ -1148,7 +1187,7 @@ mutual
       ExprLoop _ => checkExpression (TcPrimitiveType TypPrimUsize) lengthExpression
       ExprMatch _ => notImplemented __FILE__ {function = "checkArrayLengthExpression"} {feature = "match"}
       _ => do
-        lengthType <- inferExpression lengthExpression
+        lengthType <- inferExpressionGivingExpectedTypeToOpenType (TcPrimitiveType TypPrimUsize) lengthExpression
         checkArrayLengthType lengthInfo.span lengthType
 
   ||| The value of an array length or a repeat count, checked, evaluated and memoized in

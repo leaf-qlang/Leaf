@@ -44,7 +44,7 @@ typeGateAngle argumentSpan argumentType = do
       pure (GivesType defaultAngleType)
 
 ||| The type of a gate's qbit parameter in a call that takes its qbits owned (`ByValue`) or
-||| borrowed (`Threaded`).
+||| borrowed (`Threaded`). Each parameter of a builtin called on several qbits has it too.
 export
 gateQbitParameterType : (qbitPassing : ArgumentPassing) -> StateT TypeCheckerState (Either CheckFailure) TcType
 gateQbitParameterType ByValue = ownedQbitOfUnknownUsage
@@ -59,8 +59,9 @@ checkTypedGateQbitArgument qbitPassing (argument, argumentType) = do
   checkTypedQbitArgument parameterType argument argumentType
   pure parameterType
 
-||| The qbit arguments of a gate call that are typed so far, the controls of a controlled gate
-||| included. The first argument whose type is known selects the owned or the borrowed form.
+||| The qbit arguments that are typed so far of a gate call, the controls of a controlled gate
+||| included, or of a builtin called on several qbits. The first argument whose type is known
+||| selects the owned or the borrowed form, unless the builtin takes only one of them.
 public export
 data TypedQbitArguments : Type where
   NoFormSelected : (typedArguments : List (ResolvedExpr, TcType)) -> TypedQbitArguments                    -- arguments to check once the form is known

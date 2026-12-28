@@ -313,75 +313,80 @@ typeQbitAllocation builtinEffect evaluatedQbitCount = do
     Just qbitCount =>
       pure (QbitArray qbitCount, [ByValue], TcFunctionType builtinEffect [] [TcPrimitiveType TypPrimUsize] (TcArrayType allocatedQbitType qbitCount))
 
-||| A call of `measr`, `reset`, `discard` or `barrier`. For a builtin that takes both owned
-||| and borrowed qbits, qbitPassingSelectedByArguments selects which of the two this call
-||| takes. Every argument is then checked against the type it must have when passed that way,
-||| so an owned qbit beside a borrowed one is a TypeMismatch at the argument that differs
-||| from the first. A single argument may be one qbit, an array of qbits or a borrowed slice
-||| of them, so its type must be known: while the type, or what a reference refers to, is
-||| still open, the call is CannotInferType. Several arguments are one qbit each. Measuring a
-||| slice would return a `[bit]`, which is an UnsizedValue at the call.
+||| The type of one argument of an operation on qbits, or of the bits measured from it, for the
+||| type of one qbit or one bit. In the form SelectedQbits each argument is a single qbit.
+typeOfQbitArgumentInForm : BuiltinForm -> (elementType : TcType) -> TcType
+typeOfQbitArgumentInForm builtinForm elementType =
+  case builtinForm of
+    SingleQbit => elementType
+    SelectedQbits _ => elementType
+    QbitArray arrayLength => TcArrayType elementType arrayLength
+    QbitSlice => TcSliceType elementType
+    NoOverload => unreachable __FILE__ {function = "typeOfQbitArgumentInForm"} {reason = "an operation on qbits always has a qbit form"}
+
+||| The type of a call of `measr`, `reset`, `discard` or `barrier` whose arguments, all passed
+||| as `qbitPassing` says, fit `parameterTypes`. Measuring a slice would return a `[bit]`,
+||| which is an UnsizedValue at the call.
 typeQbitOperation : (callSpan : SourceSpan) ->
                     ResultByQbitOwnership ->
                     FunctionEffect ->
-                    (typedArguments : List (ResolvedExpr, TcType)) ->
+                    BuiltinForm ->
+                    (qbitPassing : ArgumentPassing) ->
+                    (parameterTypes : List TcType) ->
                     StateT TypeCheckerState (Either CheckFailure) (BuiltinForm, List ArgumentPassing, TcType)
-typeQbitOperation callSpan resultByQbitOwnership builtinEffect typedArguments = do
-  (qbitPassing, operationResult) <- qbitPassingAndOperationResult
-  builtinForm <- formOfQbitArguments qbitPassing
-  parameterTypes <- traverse (\_ => parameterTypeInForm builtinForm qbitPassing) typedArguments
-  traverse_
-    (\((argument, argumentType), parameterType) => checkTypedQbitArgument parameterType argument argumentType)
-    (zip typedArguments parameterTypes)
+typeQbitOperation callSpan resultByQbitOwnership builtinEffect builtinForm qbitPassing parameterTypes = do
+  let operationResult =
+        case (resultByQbitOwnership, qbitPassing) of
+          (OwnedOnly resultForOwnedQbits, _) => resultForOwnedQbits
+          (BorrowedOnly resultForBorrowedQbits, _) => resultForBorrowedQbits
+          (OwnedOrBorrowed resultForOwnedQbits _, ByValue) => resultForOwnedQbits
+          (OwnedOrBorrowed _ resultForBorrowedQbits, Threaded) => resultForBorrowedQbits
   let resultType =
         case operationResult of
-          BitsReturned => typeOfReturnedValues (map (\_ => typeOfArgumentInForm builtinForm (TcPrimitiveType TypPrimBit)) typedArguments)
+          BitsReturned => typeOfReturnedValues (map (\_ => typeOfQbitArgumentInForm builtinForm (TcPrimitiveType TypPrimBit)) parameterTypes)
           QbitsReturned => typeOfReturnedValues parameterTypes
           UnitReturned => TcUnitType
   ignore (typeValueHeldByValue callSpan resultType)
-  pure (builtinForm, map (\_ => qbitPassing) typedArguments, TcFunctionType builtinEffect [] parameterTypes resultType)
-  where
-    qbitPassingAndOperationResult : StateT TypeCheckerState (Either CheckFailure) (ArgumentPassing, QbitOperationResult)
-    qbitPassingAndOperationResult =
-      case resultByQbitOwnership of
-        OwnedOnly resultForOwnedQbits => pure (ByValue, resultForOwnedQbits)
-        BorrowedOnly resultForBorrowedQbits => pure (Threaded, resultForBorrowedQbits)
-        OwnedOrBorrowed resultForOwnedQbits resultForBorrowedQbits => do
-          selectedPassing <- qbitPassingSelectedByArguments (map snd typedArguments)
-          pure $ case selectedPassing of
-            ByValue => (ByValue, resultForOwnedQbits)
-            Threaded => (Threaded, resultForBorrowedQbits)
+  pure (builtinForm, map (\_ => qbitPassing) parameterTypes, TcFunctionType builtinEffect [] parameterTypes resultType)
 
+||| A call of `measr`, `reset`, `discard` or `barrier` with one argument, which may be one
+||| qbit, an array of qbits or a borrowed slice of them. Its type must be known, since it
+||| decides which: while the type, or what a reference refers to, is still open, the call is
+||| CannotInferType. For a builtin that takes both owned and borrowed qbits,
+||| qbitPassingSelectedByArguments selects which of the two this call takes. The argument is
+||| then checked against the type it must have when passed that way.
+typeQbitOperationOnOneArgument : (callSpan : SourceSpan) ->
+                                 ResultByQbitOwnership ->
+                                 FunctionEffect ->
+                                 (argument : ResolvedExpr) ->
+                                 (argumentType : TcType) ->
+                                 StateT TypeCheckerState (Either CheckFailure) (BuiltinForm, List ArgumentPassing, TcType)
+typeQbitOperationOnOneArgument callSpan resultByQbitOwnership builtinEffect argument argumentType = do
+  qbitPassing <-
+    case resultByQbitOwnership of
+      OwnedOnly _ => pure ByValue
+      BorrowedOnly _ => pure Threaded
+      OwnedOrBorrowed _ _ => qbitPassingSelectedByArguments [argumentType]
+  builtinForm <- formOfArgument qbitPassing
+  parameterType <- parameterTypeInForm builtinForm qbitPassing
+  checkTypedQbitArgument parameterType argument argumentType
+  typeQbitOperation callSpan resultByQbitOwnership builtinEffect builtinForm qbitPassing [parameterType]
+  where
     -- An argument passed the wrong way, such as an owned array given to barrier, still has
     -- the form of its shape, so that the mismatch shows `&[qbit; 3]` and `[qbit; 3]`.
-    formOfQbitArguments : ArgumentPassing -> StateT TypeCheckerState (Either CheckFailure) BuiltinForm
-    formOfQbitArguments qbitPassing =
-      case typedArguments of
-        [] => pure SingleQbit
-        [(_, argumentType)] => do
-          resolvedArgumentType <- resolveTcTypeThroughFixedVariables argumentType
-          case (qbitPassing, typeBehindAllReferences resolvedArgumentType) of
-            (_, TcArrayType _ arrayLength) => pure (QbitArray arrayLength)
-            (Threaded, TcSliceType _) => pure QbitSlice
-            (_, TcVariable AnyTypeDomain variableId) => reportCouldNotInferOperandType variableId
-            _ => pure SingleQbit
-        _ => pure (SelectedQbits (length typedArguments))
-
-    -- The type of one argument of a call, or of the bits measured from it, for the type of
-    -- one qbit or one bit. In the form SelectedQbits each argument is a single qbit.
-    typeOfArgumentInForm : BuiltinForm -> (elementType : TcType) -> TcType
-    typeOfArgumentInForm builtinForm elementType =
-      case builtinForm of
-        SingleQbit => elementType
-        SelectedQbits _ => elementType
-        QbitArray arrayLength => TcArrayType elementType arrayLength
-        QbitSlice => TcSliceType elementType
-        NoOverload => unreachable __FILE__ {function = "typeQbitOperation"} {reason = "an operation on qbits always has a qbit form"}
+    formOfArgument : ArgumentPassing -> StateT TypeCheckerState (Either CheckFailure) BuiltinForm
+    formOfArgument qbitPassing = do
+      resolvedArgumentType <- resolveTcTypeThroughFixedVariables argumentType
+      case (qbitPassing, typeBehindAllReferences resolvedArgumentType) of
+        (_, TcArrayType _ arrayLength) => pure (QbitArray arrayLength)
+        (Threaded, TcSliceType _) => pure QbitSlice
+        (_, TcVariable AnyTypeDomain variableId) => reportCouldNotInferOperandType variableId
+        _ => pure SingleQbit
 
     parameterTypeInForm : BuiltinForm -> ArgumentPassing -> StateT TypeCheckerState (Either CheckFailure) TcType
-    parameterTypeInForm builtinForm ByValue = typeOfArgumentInForm builtinForm <$> ownedQbitOfUnknownUsage
+    parameterTypeInForm builtinForm ByValue = typeOfQbitArgumentInForm builtinForm <$> ownedQbitOfUnknownUsage
     parameterTypeInForm builtinForm Threaded =
-      pure (TcReferenceType SharedBorrow (typeOfArgumentInForm builtinForm (TcPrimitiveType TypPrimQbit)))
+      pure (TcReferenceType SharedBorrow (typeOfQbitArgumentInForm builtinForm (TcPrimitiveType TypPrimQbit)))
 
 ||| `len(a)` is the number of elements of an array or a slice, behind any number of
 ||| references. A bare slice, as in `len(a[1..3])`, is accepted too: `len` measures its
@@ -429,23 +434,42 @@ typeRangeReversal builtinEffect rangeOperand operandType = do
     reversalWithResult reversedRangeType =
       (NoOverload, [ByValue], TcFunctionType builtinEffect [] [operandType] reversedRangeType)
 
+||| The arguments of a builtin's call, as far as the traversal has checked them before
+||| checkBuiltinCall applies the builtin's signature. A rule module cannot evaluate the count
+||| of `qalloc(n)`. Several arguments are one qbit each, so each is checked against a type that
+||| may be known before the argument is typed, as an argument of a gate is. One argument may be
+||| a qbit, an array, a slice or a range, so it is only typed.
+public export
+data BuiltinCallArguments : Type where
+  NoArgument           : BuiltinCallArguments                                                                        -- qalloc(), barrier()
+  EvaluatedQbitCount   : (qbitCount : Nat) -> BuiltinCallArguments                                                   -- qalloc(3)
+  OneTypedArgument     : (argument : ResolvedExpr) -> (argumentType : TcType) -> BuiltinCallArguments                -- measr(q), len(a), rev(0..n)
+  CheckedQbitArguments : (qbitPassing : ArgumentPassing) -> (parameterTypes : List TcType) -> BuiltinCallArguments   -- measr(q1, q2), barrier(&q1, &q2, &q3)
+
 ||| Checks a builtin's call by the builtin's signature. It gives the form that the arguments
 ||| select, how each argument is passed, and the function type of this one call, such as
-||| `general fn(&qbit) -> bit` for `measr(&q)`. The arguments are already typed, and
-||| checkBuiltinArgumentCount has accepted their number. The traversal evaluates the count of
-||| `qalloc(n)` and passes it as `evaluatedQbitCount`; every other call passes Nothing.
+||| `general fn(&qbit) -> bit` for `measr(&q)`. checkBuiltinArgumentCount has accepted the
+||| number of the arguments.
 export
 checkBuiltinCall : (callSpan : SourceSpan) ->
                    Builtin ->
-                   (evaluatedQbitCount : Maybe Nat) ->
-                   (typedArguments : List (ResolvedExpr, TcType)) ->
+                   BuiltinCallArguments ->
                    StateT TypeCheckerState (Either CheckFailure) (BuiltinForm, List ArgumentPassing, TcType)
-checkBuiltinCall callSpan builtin evaluatedQbitCount typedArguments =
-  case (builtinSignature builtin, typedArguments) of
-    (Just (QbitAllocationSignature builtinEffect), _) => typeQbitAllocation builtinEffect evaluatedQbitCount
-    (Just (QbitOperationSignature _ resultByQbitOwnership builtinEffect), _) => typeQbitOperation callSpan resultByQbitOwnership builtinEffect typedArguments
-    (Just (LengthSignature builtinEffect), [(measuredOperand, operandType)]) => typeLength builtinEffect measuredOperand operandType
-    (Just (RangeReversalSignature builtinEffect), [(rangeOperand, operandType)]) => typeRangeReversal builtinEffect rangeOperand operandType
-    (Just (LengthSignature _), _) => unreachable __FILE__ {function = "checkBuiltinCall"} {reason = "checkBuiltinArgumentCount accepts len only with one argument"}
-    (Just (RangeReversalSignature _), _) => unreachable __FILE__ {function = "checkBuiltinCall"} {reason = "checkBuiltinArgumentCount accepts rev only with one argument"}
+checkBuiltinCall callSpan builtin builtinCallArguments =
+  case (builtinSignature builtin, builtinCallArguments) of
+    (Just (QbitAllocationSignature builtinEffect), NoArgument) => typeQbitAllocation builtinEffect Nothing
+    (Just (QbitAllocationSignature builtinEffect), EvaluatedQbitCount qbitCount) => typeQbitAllocation builtinEffect (Just qbitCount)
+    (Just (QbitAllocationSignature _), _) => unreachable __FILE__ {function = "checkBuiltinCall"} {reason = "the traversal evaluates the count of qalloc"}
+    -- Only `barrier()`, a barrier on every qubit, has no argument. Its form is SingleQbit.
+    (Just (QbitOperationSignature _ resultByQbitOwnership builtinEffect), NoArgument) =>
+      typeQbitOperation callSpan resultByQbitOwnership builtinEffect SingleQbit Threaded []
+    (Just (QbitOperationSignature _ resultByQbitOwnership builtinEffect), OneTypedArgument argument argumentType) =>
+      typeQbitOperationOnOneArgument callSpan resultByQbitOwnership builtinEffect argument argumentType
+    (Just (QbitOperationSignature _ resultByQbitOwnership builtinEffect), CheckedQbitArguments qbitPassing parameterTypes) =>
+      typeQbitOperation callSpan resultByQbitOwnership builtinEffect (SelectedQbits (length parameterTypes)) qbitPassing parameterTypes
+    (Just (QbitOperationSignature _ _ _), EvaluatedQbitCount _) => unreachable __FILE__ {function = "checkBuiltinCall"} {reason = "only qalloc takes a qubit count"}
+    (Just (LengthSignature builtinEffect), OneTypedArgument measuredOperand operandType) => typeLength builtinEffect measuredOperand operandType
+    (Just (LengthSignature _), _) => unreachable __FILE__ {function = "checkBuiltinCall"} {reason = "len has one argument, which the traversal types"}
+    (Just (RangeReversalSignature builtinEffect), OneTypedArgument rangeOperand operandType) => typeRangeReversal builtinEffect rangeOperand operandType
+    (Just (RangeReversalSignature _), _) => unreachable __FILE__ {function = "checkBuiltinCall"} {reason = "rev has one argument, which the traversal types"}
     (Nothing, _) => unreachable __FILE__ {function = "checkBuiltinCall"} {reason = "checkBuiltinCanBeCalledDirectly rejects a builtin without a signature"}

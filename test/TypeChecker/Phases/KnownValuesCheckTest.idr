@@ -403,6 +403,18 @@ codeThatMayRunTests = Test.do
     knownValuesOutcome "const I: usize = 5; fn f(qs: [qbit; 2]) { ctrl(return, &qs[I]).apply([X, X][I])(&qs[I]); }"
       `shouldBe` accepted
 
+  test "the arguments of a builtin's call are checked" $
+    map knownValuesOutcome
+      [ "const I: usize = 5; fn f(qs: [qbit; 2]) { measr(&qs[I]); }"
+      , "const I: usize = 5; fn f(qs: [qbit; 2]) { barrier(&qs[0], &qs[I]); }"
+      , "const I: usize = 5; fn f(a: [[i32; 3]; 2]) -> usize { len(a[I]) }"
+      , "fn f() { let r = rev(0..1 / 0); }" ]
+      `shouldBe`
+      [ rejectedWith (IndexOutOfBounds 5 2 (spanAt 1 50))
+      , rejectedWith (IndexOutOfBounds 5 2 (spanAt 1 60))
+      , rejectedWith (IndexOutOfBounds 5 2 (spanAt 1 59))
+      , rejectedWith (DivisionByZeroInConstant (spanAt 1 25)) ]
+
   test "the body of a const fn is checked" $
     knownValuesOutcome "const fn f(n: i32) -> i32 { n / 0 }"
       `shouldBe` rejectedWith (DivisionByZeroInConstant (spanAt 1 29))

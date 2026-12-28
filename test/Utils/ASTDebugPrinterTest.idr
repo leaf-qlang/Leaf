@@ -499,6 +499,11 @@ runASTDebugPrinterTests = runTests $ Test.do
       (typedAstDebugDump "fn f(c: &qbit, d: &qbit, q: &qbit) { ctrl(c, d).on(bs\"10\").apply(H)(q); }")
       `shouldBe` Right []
 
+  test "the typed dump shows the form of a builtin's call" $
+    map (missingLines ["ExprCall callee=BuiltinCall barrier SelectedQbits 2 passing=[Threaded, Threaded]", "ExprCall callee=BuiltinCall qalloc QbitArray 3 passing=[ByValue]"])
+      (typedAstDebugDump "fn f(q: &qbit, r: &qbit) { barrier(q, r); qalloc(3); }")
+      `shouldBe` Right []
+
   test "the typed dump shows no argument passing for a call without arguments" $
     map (\debugDump => (missingLines ["ExprCall callee=FunctionCall " ++ symbolOfName "g" debugDump] debugDump,
                         filter (isInfixOf "passing=") (debugNodeHeaders debugDump)))

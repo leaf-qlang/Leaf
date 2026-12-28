@@ -420,10 +420,9 @@ excludedConstructTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let m = (\n    measr\n); }"
       `shouldBe` rejectedWith (InvalidBuiltinContext "measr" (spanAt 2 5))
 
-  -- Waits for step 11 (qalloc).
-  -- test "tensor is unsupported" $
-  --   signaturesAndBodiesOutcome "fn f() { let q = qalloc(); let t = tensor(q); }"
-  --     `shouldBe` rejectedWith (UnsupportedFeature "tensor" (spanAt 1 36))
+  test "tensor is unsupported" $
+    signaturesAndBodiesOutcome "fn f() { let q = qalloc(); let t = tensor(q); }"
+      `shouldBe` rejectedWith (UnsupportedFeature "tensor" (spanAt 1 36))
 
   test "the prelude phase function is unsupported" $
     signaturesAndBodiesOutcome "fn f() { let p = phase(1.5); }"
@@ -3005,10 +3004,9 @@ sliceTests = Test.do
       , rejectedWith (IntegerLiteralOutOfRange 18446744073709551616 usize (spanAt 1 32))
       , rejectedWith (IntegerLiteralOutOfRange 18446744073709551616 usize (spanAt 1 36)) ]
 
-  -- Waits for steps 8, 9 and 11 (references, calls and qalloc).
-  -- test "a qubit slice lends its qubits in place" $
-  --   signaturesAndBodiesOutcome "fn f() { let qs: [qbit; 4] = qalloc(4); let qv: &[qbit] = &qs[..]; H(&qv[0]); CX(&qv[1], &qv[2]); discard(qs); }"
-  --     `shouldBe` accepted
+  test "a qubit slice lends its qubits in place" $
+    signaturesAndBodiesOutcome "fn f() { let qs: [qbit; 4] = qalloc(4); let qv: &[qbit] = &qs[..]; H(&qv[0]); CX(&qv[1], &qv[2]); discard(qs); }"
+      `shouldBe` accepted
 
   test "an array reference coerces to a slice at a call" $
     signaturesAndBodiesOutcome "classical fn first(xs: &[i32]) -> i32 { xs[0] } fn f() -> i32 { let a = [1, 2, 3]; first(&a) }"
@@ -3575,10 +3573,9 @@ callTests = Test.do
     signaturesAndBodiesOutcome "fn g(q: qbit) -> qbit { q } fn f(q: qbit) { g(&q); }"
       `shouldBe` rejectedWith (TypeMismatch linearQbit qbitRef (spanAt 1 47))
 
-  -- Waits for step 11 (qalloc, discard and gates).
-  -- test "a user function has no automatic borrowed form for an allocated qubit" $
-  --   signaturesAndBodiesOutcome "fn g(q: qbit) -> qbit { q } fn f() { let q = qalloc(); g(&q); discard(q); }"
-  --     `shouldBe` rejectedWith (TypeMismatch linearQbit qbitRef (spanAt 1 58))
+  test "a user function has no automatic borrowed form for an allocated qubit" $
+    signaturesAndBodiesOutcome "fn g(q: qbit) -> qbit { q } fn f() { let q = qalloc(); g(&q); discard(q); }"
+      `shouldBe` rejectedWith (TypeMismatch linearQbit qbitRef (spanAt 1 58))
 
   test "a call must supply every parameter" $
     signaturesAndBodiesOutcome "fn g(x: i32, y: i32) -> i32 { x } fn f() -> i32 { g(1) }"
@@ -3713,24 +3710,21 @@ functionValueTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let g: fn(a: &i32, b: &i32) -> &i32; }"
       `shouldBe` rejectedWith (AmbiguousReturnedReference (spanAt 1 41))
 
-  -- Waits for step 11 (qalloc, discard and gates).
-  -- test "an uncompsafe function satisfies a unitary function type" $
-  --   signaturesAndBodiesOutcome "uncompsafe fn flip(q: qbit) -> qbit { X(q) } fn run(g: unitary fn(q: qbit) -> qbit, q: qbit) -> qbit { g(q) } fn f() -> qbit { run(flip, qalloc()) }"
-  --     `shouldBe` accepted
+  test "an uncompsafe function satisfies a unitary function type" $
+    signaturesAndBodiesOutcome "uncompsafe fn flip(q: qbit) -> qbit { X(q) } fn run(g: unitary fn(q: qbit) -> qbit, q: qbit) -> qbit { g(q) } fn f() -> qbit { run(flip, qalloc()) }"
+      `shouldBe` accepted
 
-  -- Waits for step 11 (qalloc, discard and gates).
-  -- test "a unitary function does not satisfy an uncompsafe function type" $
-  --   signaturesAndBodiesOutcome "unitary fn had(q: qbit) -> qbit { H(q) } fn run(g: uncompsafe fn(q: qbit) -> qbit, q: qbit) -> qbit { g(q) } fn f() -> qbit { run(had, qalloc()) }"
-  --     `shouldBe` rejectedWith (TypeMismatch (fnType EffectUncompsafe [linearQbit] linearQbit) (fnType EffectUnitary [linearQbit] linearQbit) (spanAt 1 131))
+  test "a unitary function does not satisfy an uncompsafe function type" $
+    signaturesAndBodiesOutcome "unitary fn had(q: qbit) -> qbit { H(q) } fn run(g: uncompsafe fn(q: qbit) -> qbit, q: qbit) -> qbit { g(q) } fn f() -> qbit { run(had, qalloc()) }"
+      `shouldBe` rejectedWith (TypeMismatch (fnType EffectUncompsafe [linearQbit] linearQbit) (fnType EffectUnitary [linearQbit] linearQbit) (spanAt 1 131))
 
   test "a classical function satisfies a general function type" $
     signaturesAndBodiesOutcome "classical fn inc(x: i32) -> i32 { x + 1 } fn run(g: fn(x: i32) -> i32) -> i32 { g(1) } fn f() -> i32 { run(inc) }"
       `shouldBe` accepted
 
-  -- Waits for step 11 (qalloc, discard and gates).
-  -- test "an isometry does not satisfy a coisometry function type" $
-  --   signaturesAndBodiesOutcome "isometry fn grow(q: qbit) -> (qbit, qbit) { (q, qalloc()) } fn run(g: coisometry fn(q: qbit) -> (qbit, qbit), q: qbit) -> (qbit, qbit) { g(q) } fn f() -> (qbit, qbit) { run(grow, qalloc()) }"
-  --     `shouldBe` rejectedWith (TypeMismatch (fnType EffectCoisometry [linearQbit] (tuple [linearQbit, linearQbit])) (fnType EffectIsometry [linearQbit] (tuple [linearQbit, linearQbit])) (spanAt 1 174))
+  test "an isometry does not satisfy a coisometry function type" $
+    signaturesAndBodiesOutcome "isometry fn grow(q: qbit) -> (qbit, qbit) { (q, qalloc()) } fn run(g: coisometry fn(q: qbit) -> (qbit, qbit), q: qbit) -> (qbit, qbit) { g(q) } fn f() -> (qbit, qbit) { run(grow, qalloc()) }"
+      `shouldBe` rejectedWith (TypeMismatch (fnType EffectCoisometry [linearQbit] (tuple [linearQbit, linearQbit])) (fnType EffectIsometry [linearQbit] (tuple [linearQbit, linearQbit])) (spanAt 1 174))
 
   test "a function value's result type must match" $
     signaturesAndBodiesOutcome "classical fn inc(x: i32) -> i32 { x + 1 } fn run(g: classical fn(x: i32) -> bool) -> bool { g(1) } fn f() -> bool { run(inc) }"
@@ -3913,10 +3907,9 @@ forLoopTests = Test.do
   test "a for loop over a range binds integers" $
     signaturesAndBodiesOutcome "fn f() -> u32 { let mut s: u32 = 0; for i in 1..6 { s += i; } s }" `shouldBe` accepted
 
-  -- Waits for step 11 (rev).
-  -- test "a for loop over a reversed range binds integers" $
-  --   signaturesAndBodiesOutcome "fn f() -> u32 { let mut s: u32 = 0; for i in rev(1..6) { s += i; } s }"
-  --     `shouldBe` accepted
+  test "a for loop over a reversed range binds integers" $
+    signaturesAndBodiesOutcome "fn f() -> u32 { let mut s: u32 = 0; for i in rev(1..6) { s += i; } s }"
+      `shouldBe` accepted
 
   test "a for loop over an owned array binds its elements" $
     signaturesAndBodiesOutcome "fn f() -> i32 { let a = [1, 2, 3]; let mut s = 0; for x in a { s += x; } s }"
@@ -3926,9 +3919,8 @@ forLoopTests = Test.do
     signaturesAndBodiesOutcome "fn f() -> i32 { let a = [1, 2, 3]; let mut s = 0; for x in &a { s += x; } s }"
       `shouldBe` accepted
 
-  -- Waits for step 11 (qalloc).
-  -- test "a for loop over borrowed qubits binds qubit references" $
-  --   signaturesAndBodiesOutcome "fn f() { let qs = qalloc(4); for q in &qs { H(q); } discard(qs); }" `shouldBe` accepted
+  test "a for loop over borrowed qubits binds qubit references" $
+    signaturesAndBodiesOutcome "fn f() { let qs = qalloc(4); for q in &qs { H(q); } discard(qs); }" `shouldBe` accepted
 
   test "a constant loop bound written in parentheses before a block" $
     signaturesAndBodiesOutcome "const N: u32 = 3; fn f() -> u32 { let mut s: u32 = 0; for i in 0..(N) { s += i; } s }"
@@ -3968,10 +3960,9 @@ forLoopTests = Test.do
     signaturesAndBodiesOutcome "fn f() { for x in 0.5..2.5 { } }"
       `shouldBe` rejectedWith (NotIterable (range (BoundedRange RangeExclusive) f64) (spanAt 1 19))
 
-  -- Waits for step 11 (rev).
-  -- test "a reversed range of floats cannot be iterated" $
-  --   signaturesAndBodiesOutcome "fn f() { for x in rev(0.5..2.5) { } }"
-  --     `shouldBe` rejectedWith (NotIterable (range (ReversedRange RangeExclusive) f64) (spanAt 1 19))
+  test "a reversed range of floats cannot be iterated" $
+    signaturesAndBodiesOutcome "fn f() { for x in rev(0.5..2.5) { } }"
+      `shouldBe` rejectedWith (NotIterable (range (ReversedRange RangeExclusive) f64) (spanAt 1 19))
 
   test "a range of bools cannot be iterated" $
     signaturesAndBodiesOutcome "fn f(a: bool, b: bool) { for x in a..=b { } }"
@@ -4148,14 +4139,12 @@ rangeTests = Test.do
     signaturesAndBodiesOutcome "fn f(a: [i32; 5]) -> i32 { let r = (return 1)..a[1..2]; }"
       `shouldBe` rejectedWith (UnsizedValue (slice i32) (spanAt 1 48))
 
-  -- Waits for step 11 (rev).
-  -- test "rev reverses a range with both endpoints" $
-  --   signaturesAndBodiesOutcome "fn f(n: u32) { let r = rev(0..n); }" `shouldBe` accepted
+  test "rev reverses a range with both endpoints" $
+    signaturesAndBodiesOutcome "fn f(n: u32) { let r = rev(0..n); }" `shouldBe` accepted
 
-  -- Waits for step 11 (rev).
-  -- test "rev requires a range with both endpoints" $
-  --   signaturesAndBodiesOutcome "fn f() { let r = rev(1..); }"
-  --     `shouldBe` rejectedWith (MissingRangeEndpoint "rev" (spanAt 1 22))
+  test "rev requires a range with both endpoints" $
+    signaturesAndBodiesOutcome "fn f() { let r = rev(1..); }"
+      `shouldBe` rejectedWith (MissingRangeEndpoint "rev" (spanAt 1 22))
 
 -- Blocks, returns and divergence
 blockTests : List TestResult
@@ -4692,6 +4681,45 @@ qubitAllocationTests = Test.do
     signaturesAndBodiesOutcome "const N: i64 = 2; fn f() { let qs = qalloc(N); discard(qs); }"
       `shouldBe` rejectedWith (IncorrectArrayLengthType i64 (spanAt 1 44))
 
+  test "a qalloc count of another type is reported at the count" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { qalloc(3u8); }"
+      , "fn f() { qalloc(true); }" ]
+      `shouldBe`
+      [ rejectedWith (IncorrectArrayLengthType u8 (spanAt 1 17))
+      , rejectedWith (IncorrectArrayLengthType bool (spanAt 1 17)) ]
+
+  test "a qalloc count may be any constant expression" $
+    map signaturesAndBodiesOutcome
+      [ "const N: usize = 2; fn f() { let qs: [qbit; 5] = qalloc(N * 2 + 1); }"
+      , "fn f() { let qs: [qbit; 2] = qalloc(len([7, 8])); }"
+      , "fn f() { let qs: [qbit; 0] = qalloc(0); }" ]
+      `shouldBe` replicate 3 accepted
+
+  test "a qalloc count may use a constant or call a const fn declared later" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let qs: [qbit; 3] = qalloc(N); } const N: usize = 3;"
+      , "fn f() { let qs: [qbit; 4] = qalloc(two() + 2); } const fn two() -> usize { 2 }" ]
+      `shouldBe` replicate 2 accepted
+
+  test "break, continue and return cannot leave a qalloc count" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { loop { let qs = qalloc({ break; 3 }); } }"
+      , "fn f() { loop { let qs = qalloc({ continue; 3 }); } }"
+      , "fn f() { let qs = qalloc({ return; 3 }); }" ]
+      `shouldBe`
+      [ rejectedWith (InvalidConstantControlFlow "break" (spanAt 1 35))
+      , rejectedWith (InvalidConstantControlFlow "continue" (spanAt 1 35))
+      , rejectedWith (InvalidConstantControlFlow "return" (spanAt 1 28)) ]
+
+  test "a qalloc call records its form and how its count is passed" $
+    map (\program => bimap show describeCallResolutions (signaturesAndBodiesTables program))
+      [ "fn f() { qalloc(); }"
+      , "fn f() { qalloc(1 + 2); }" ]
+      `shouldBe`
+      [ Right ["builtin on one qubit, arguments []"]
+      , Right ["builtin on an array of 3 qubits, arguments [\"by value\"]"] ]
+
   test "measr consumes or borrows a qubit and returns a bit" $
     signaturesAndBodiesOutcome "fn f() -> (bit, bit) { let q = qalloc(); let r = qalloc(); let b: bit = measr(&q); let c: bit = measr(q); let d = measr(r); (b, c) }"
       `shouldBe` accepted
@@ -4703,6 +4731,20 @@ qubitAllocationTests = Test.do
   test "measr of a qubit array returns an array of bits" $
     signaturesAndBodiesOutcome "fn f() -> [bit; 3] { let qs: [qbit; 3] = qalloc(3); let bs: [bit; 3] = measr(&qs); measr(qs) }"
       `shouldBe` accepted
+
+  test "several qubits give a tuple, which is not an array, and an array of qubits gives an array" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(a: qbit, b: qbit, c: qbit) { let (x, y, z): (bit, bit, bit) = measr(&a, &b, &c); }"
+      , "fn f(a: qbit, b: qbit, c: qbit) { let bs: [bit; 3] = measr(&a, &b, &c); }"
+      , "fn f(qs: [qbit; 2]) { let bs: (bit, bit) = measr(qs); }"
+      , "fn f(a: qbit, b: qbit) { let qs: [qbit; 2] = reset(a, b); }"
+      , "fn f(qs: [qbit; 2]) { let (a, b): (qbit, qbit) = reset(qs); }" ]
+      `shouldBe`
+      [ accepted
+      , rejectedWith (TypeMismatch (array bit 3) (tuple [bit, bit, bit]) (spanAt 1 54))
+      , rejectedWith (TypeMismatch (tuple [bit, bit]) (array bit 2) (spanAt 1 44))
+      , rejectedWith (TypeMismatch (array linearQbit 2) (tuple [linearQbit, linearQbit]) (spanAt 1 46))
+      , rejectedWith (TypeMismatch (tuple [linearQbit, linearQbit]) (array linearQbit 2) (spanAt 1 50)) ]
 
   test "an array pattern can split measured bits" $
     signaturesAndBodiesOutcome "fn f() -> bit { let qs = qalloc(3); let [b0, b1, b2]: [bit; 3] = measr(qs); b0 }"
@@ -4771,10 +4813,9 @@ quantumUsageTests = Test.do
       (signaturesAndBodiesTables "fn f(q: qbit) -> (qbit, i32) { let r = q; let t = (r, 1); t }")
       `shouldBe` Right (["qubit storage without automatic cleanup"], ["qubit storage without automatic cleanup"])
 
-  -- Waits for step 11 (builtins).
-  -- test "discard takes owned qubits only" $
-  --   signaturesAndBodiesOutcome "fn f(q: &qbit) { discard(q); }"
-  --     `shouldBe` rejectedWith (TypeMismatch linearQbit qbitRef (spanAt 1 26))
+  test "discard takes owned qubits only" $
+    signaturesAndBodiesOutcome "fn f(q: &qbit) { discard(q); }"
+      `shouldBe` rejectedWith (TypeMismatch linearQbit qbitRef (spanAt 1 26))
 
 ||| The number of `Reborrow` coercions recorded, those of places without a name included.
 numberOfReborrows : TypeTables -> Nat
@@ -5163,6 +5204,13 @@ builtinTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let q: qbit = qalloc(); let q = reset(q); reset(&q); let qs: [qbit; 3] = qalloc(3); let qs = reset(qs); reset(&qs); let q1 = qalloc(); let q2 = qalloc(); let (q1, q2) = reset(q1, q2); discard(q); discard(qs); discard(q1, q2); }"
       `shouldBe` accepted
 
+  test "measr returns a bit for each of several qubits, and reset returns them only when it owns them" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(a: &qbit, b: &qbit) -> (bit, bit) { let u: () = reset(a, b); measr(a, b) }"
+      , "fn f(a: qbit, b: qbit) -> (bit, bit) { let u: () = reset(&a, &b); measr(&a, &b) }"
+      , "fn f(a: qbit, b: qbit, c: qbit) -> (qbit, qbit, qbit) { reset(a, b, c) }" ]
+      `shouldBe` replicate 3 accepted
+
   test "discard accepts one qubit, several qubits or an array" $
     signaturesAndBodiesOutcome "fn f() { let q = qalloc(); discard(q); let q1 = qalloc(); let q2 = qalloc(); discard(q1, q2); let qs = qalloc(3); discard(qs); }"
       `shouldBe` accepted
@@ -5183,8 +5231,14 @@ builtinTests = Test.do
     signaturesAndBodiesOutcome "fn f(qs: &[qbit]) { reset(qs); barrier(qs); }" `shouldBe` accepted
 
   test "measuring a qubit slice has no fixed-size result" $
-    signaturesAndBodiesOutcome "fn f(qs: &[qbit]) { let bs = measr(qs); }"
-      `shouldBe` rejectedWith (UnsizedValue (slice bit) (spanAt 1 30))
+    map signaturesAndBodiesOutcome
+      [ "fn f(qs: &[qbit]) { let bs = measr(qs); }"
+      , "fn f(qs: &[qbit]) { measr(qs); }"
+      , "fn f(qs: &[qbit]) -> usize { len(measr(qs)) }" ]
+      `shouldBe`
+      [ rejectedWith (UnsizedValue (slice bit) (spanAt 1 30))
+      , rejectedWith (UnsizedValue (slice bit) (spanAt 1 21))
+      , rejectedWith (UnsizedValue (slice bit) (spanAt 1 34)) ]
 
   test "len returns usize for arrays and slices" $
     signaturesAndBodiesOutcome "fn f(xs: &[i32]) -> usize { let a = [1, 2, 3]; let n: usize = len(a); len(xs) + n }"
@@ -5202,8 +5256,12 @@ builtinTests = Test.do
     signaturesAndBodiesOutcome "fn f(xs: &mut [i32], a: &[i32; 3]) -> usize { len(xs) + len(a) }" `shouldBe` accepted
 
   test "len takes exactly one argument" $
-    signaturesAndBodiesOutcome "fn f() -> usize { let a = [1, 2]; len(a, a) }"
-      `shouldBe` rejectedWith (WrongArgumentCount 1 2 (spanAt 1 35))
+    map signaturesAndBodiesOutcome
+      [ "fn f() -> usize { let a = [1, 2]; len(a, a) }"
+      , "fn f() { len(); }" ]
+      `shouldBe`
+      [ rejectedWith (WrongArgumentCount 1 2 (spanAt 1 35))
+      , rejectedWith (WrongArgumentCount 1 0 (spanAt 1 10)) ]
 
   test "measr, reset and discard need an argument, and qalloc takes at most one" $
     ( signaturesAndBodiesOutcome "fn f() { measr(); }"
@@ -5218,8 +5276,94 @@ builtinTests = Test.do
       )
 
   test "rev takes exactly one argument" $
-    signaturesAndBodiesOutcome "fn f() { let r = rev(0..3, 0..3); }"
-      `shouldBe` rejectedWith (WrongArgumentCount 1 2 (spanAt 1 18))
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let r = rev(0..3, 0..3); }"
+      , "fn f() { rev(); }" ]
+      `shouldBe`
+      [ rejectedWith (WrongArgumentCount 1 2 (spanAt 1 18))
+      , rejectedWith (WrongArgumentCount 1 0 (spanAt 1 10)) ]
+
+  test "the count of a builtin's arguments is checked before the arguments, which are checked in order" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(b: bool) { len(b + b, b); }"
+      , "fn f(b: bool) { qalloc(true + true, true); }"
+      , "fn f(b: bool) { measr(b + b, 1); }"
+      , "fn f(b: bool) { measr(b, b + b); }"
+      , "fn f(b: bool) { barrier(b, b + b); }" ]
+      `shouldBe`
+      [ rejectedWith (WrongArgumentCount 1 2 (spanAt 1 17))
+      , rejectedWith (WrongArgumentCount 1 2 (spanAt 1 17))
+      , rejectedWith (InvalidBinaryOperands "+" bool bool (spanAt 1 23))
+      , rejectedWith (TypeMismatch linearQbit bool (spanAt 1 23))
+      , rejectedWith (TypeMismatch qbitRef bool (spanAt 1 25)) ]
+
+  test "several qubit arguments are all passed in the form that the builtin or the first of them selects" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(a: qbit, b: &qbit) { measr(b, a); }"
+      , "fn f(a: qbit, b: &qbit) { reset(a, b); }"
+      , "fn f(a: qbit, b: &qbit) { barrier(b, a); }"
+      , "fn f(a: qbit, b: &qbit) { barrier(a, b); }"
+      , "fn f(a: qbit, b: &qbit) { discard(a, b); }"
+      , "fn f(a: qbit, b: &qbit) { discard(b, a); }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch qbitRef linearQbit (spanAt 1 36))
+      , rejectedWith (TypeMismatch linearQbit qbitRef (spanAt 1 36))
+      , rejectedWith (TypeMismatch qbitRef linearQbit (spanAt 1 38))
+      , rejectedWith (TypeMismatch qbitRef linearQbit (spanAt 1 35))
+      , rejectedWith (TypeMismatch linearQbit qbitRef (spanAt 1 38))
+      , rejectedWith (TypeMismatch linearQbit qbitRef (spanAt 1 35)) ]
+
+  test "the form of several qubit arguments is expected of each branch of an if" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, q: &qbit, r: &qbit, d: qbit) { barrier(if c { d } else { r }, q); }"
+      , "fn f(c: bool, q: qbit, r: qbit, d: &qbit) { discard(if c { d } else { r }, q); }"
+      , "fn f(c: bool, q: qbit, r: qbit, d: &qbit) { measr(q, if c { d } else { r }); }"
+      , "fn f(c: bool, q: &qbit, r: &qbit, d: qbit) { reset(q, if c { d } else { r }); }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch qbitRef linearQbit (spanAt 1 61))
+      , rejectedWith (TypeMismatch linearQbit qbitRef (spanAt 1 60))
+      , rejectedWith (TypeMismatch linearQbit qbitRef (spanAt 1 61))
+      , rejectedWith (TypeMismatch qbitRef linearQbit (spanAt 1 62)) ]
+
+  test "a negated block that is a builtin's argument may not hold a reference" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(r: &i32) { measr(-{ r }); }"
+      , "fn f(r: &i32) { len(-{ r }); }"
+      , "fn f(r: &i32) { rev(-{ r }); }"
+      , "fn f(q: &qbit, r: &i32) { measr(q, -{ r }); }"
+      , "fn f(q: &qbit, r: &i32) { barrier(-{ r }, q); }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch i32 (ref i32) (spanAt 1 24))
+      , rejectedWith (TypeMismatch i32 (ref i32) (spanAt 1 22))
+      , rejectedWith (TypeMismatch i32 (ref i32) (spanAt 1 22))
+      , rejectedWith (TypeMismatch i32 (ref i32) (spanAt 1 37))
+      , rejectedWith (TypeMismatch i32 (ref i32) (spanAt 1 36)) ]
+
+  test "each of several borrowed arguments is a single qubit" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(qs: &[qbit], q: &qbit) { barrier(qs, q); }"
+      , "fn f(qs: &[qbit; 2], q: &qbit) { measr(q, qs); }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch qbitRef (ref (slice bareQbit)) (spanAt 1 39))
+      , rejectedWith (TypeMismatch qbitRef (ref (array bareQbit 2)) (spanAt 1 43)) ]
+
+  test "a slice of qubits that is not behind a reference cannot be passed" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(qs: [qbit; 4]) { discard(qs[1..3]); }"
+      , "fn f(qs: [qbit; 4]) { measr(qs[1..3]); }"
+      , "fn f(qs: &[qbit; 4]) { reset(qs[1..3]); }"
+      , "fn f(qs: [qbit; 4]) { barrier(qs[1..3]); }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch linearQbit (slice linearQbit) (spanAt 1 31))
+      , rejectedWith (TypeMismatch linearQbit (slice linearQbit) (spanAt 1 29))
+      , rejectedWith (TypeMismatch linearQbit (slice bareQbit) (spanAt 1 30))
+      , rejectedWith (TypeMismatch (ref (slice bareQbit)) (slice linearQbit) (spanAt 1 31)) ]
+
+  test "a reference to a reference to qubits is dereferenced to the one that a builtin borrows" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(p: & &qbit, q: &qbit) { let b: bit = measr(p); reset(p); barrier(p); barrier(p, q); let (a, b) = measr(p, q); reset(q, p); }"
+      , "fn f(ps: & &[qbit], pa: & &[qbit; 2]) { reset(ps); barrier(ps); let b: [bit; 2] = measr(pa); }" ]
+      `shouldBe` replicate 2 accepted
 
   test "each of several qubit arguments is a single qubit" $
     signaturesAndBodiesOutcome "fn f(q: qbit, qs: [qbit; 2]) { discard(q, qs); }"
@@ -5228,6 +5372,26 @@ builtinTests = Test.do
   test "barrier does not accept an owned qubit array" $
     signaturesAndBodiesOutcome "fn f(qs: [qbit; 2]) { barrier(qs); discard(qs); }"
       `shouldBe` rejectedWith (TypeMismatch (ref (array bareQbit 2)) (array linearQbit 2) (spanAt 1 31))
+
+  test "discard does not accept a borrowed qubit array or slice" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(qs: [qbit; 2]) { discard(&qs); }"
+      , "fn f(qs: &[qbit]) { discard(qs); }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch (array linearQbit 2) (ref (array linearQbit 2)) (spanAt 1 31))
+      , rejectedWith (TypeMismatch linearQbit (ref (slice bareQbit)) (spanAt 1 29)) ]
+
+  test "an array or a slice whose elements are not single qubits cannot be passed" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { discard([1, 2]); }"
+      , "fn f(a: [[qbit; 2]; 2]) { measr(a); }"
+      , "fn f(a: &[i32; 2]) { barrier(a); }"
+      , "fn f(a: &[[qbit; 2]]) { reset(a); }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch (array linearQbit 2) (array i32 2) (spanAt 1 18))
+      , rejectedWith (TypeMismatch (array linearQbit 2) (array (array linearQbit 2) 2) (spanAt 1 33))
+      , rejectedWith (TypeMismatch (ref (array bareQbit 2)) (ref (array i32 2)) (spanAt 1 30))
+      , rejectedWith (TypeMismatch (ref (slice bareQbit)) (ref (slice (array bareQbit 2))) (spanAt 1 31)) ]
 
   test "a qubit operation does not accept a classical argument" $
     ( signaturesAndBodiesOutcome "fn f() { measr(5); }"
@@ -5238,8 +5402,59 @@ builtinTests = Test.do
       )
 
   test "a qubit operation needs an argument whose type is known" $
-    signaturesAndBodiesOutcome "fn f() { let q; measr(q); q = qalloc(); }"
-      `shouldBe` rejectedWith (CannotInferType (spanAt 1 14))
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let q; measr(q); q = qalloc(); }"
+      , "fn f() { let q; discard(q); q = qalloc(); }"
+      , "fn f() { let q; barrier(q); q = qalloc(); }"
+      , "fn f() { let q; measr(&q); q = qalloc(); }"
+      , "fn f() { let q; barrier(&q); q = qalloc(); }" ]
+      `shouldBe` replicate 5 (rejectedWith (CannotInferType (spanAt 1 14)))
+
+  test "an argument whose type an earlier assignment decides selects the form of that type" $
+    map (\program => bimap show describeCallResolutions (signaturesAndBodiesTables program))
+      [ "fn f(q: &qbit) { let v; v = q; measr(v); }"
+      , "fn f(qs: [qbit; 2]) { let v; v = qs; measr(v); }"
+      , "fn f(qs: [qbit; 2]) { let v; v = qs; barrier(&v); }"
+      , "fn f(qs: &[qbit]) { let v; v = qs; reset(v); }" ]
+      `shouldBe`
+      [ Right ["builtin on one qubit, arguments [\"threaded\"]"]
+      , Right ["builtin on an array of 2 qubits, arguments [\"by value\"]"]
+      , Right ["builtin on an array of 2 qubits, arguments [\"threaded\"]"]
+      , Right ["builtin on a slice of qubits, arguments [\"threaded\"]"] ]
+
+  test "several qubit arguments whose types are open take the form of the builtin or of a later argument" $
+    map (\program => bimap show (localBindingTypes "v") (signaturesAndBodiesTables program))
+      [ "fn f(i: usize) { let v = []; barrier(v[i], v[i]); }"
+      , "fn f(i: usize) { let v = []; discard(v[i], v[i]); }"
+      , "fn f(i: usize, q: &qbit) { let v = []; measr(v[i], q); }"
+      , "fn f(i: usize, q: qbit) { let v = []; reset(v[i], q); }" ]
+      `shouldBe`
+      [ Right [array qbitRef 0]
+      , Right [array linearQbit 0]
+      , Right [array qbitRef 0]
+      , Right [array linearQbit 0] ]
+
+  test "measr of several qubits needs one whose type is known" $
+    signaturesAndBodiesOutcome "fn f(i: usize) { let v; measr(v, v); }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 22))
+
+  test "the callee of a builtin's call has the function type of that call" $
+    map (\program => bimap show callableTypesOfExpressions (signaturesAndBodiesTables program))
+      [ "fn f() { qalloc(); qalloc(3); }"
+      , "fn f(q: qbit) { measr(&q); measr(q); }"
+      , "fn f(a: &qbit, b: &qbit) { measr(a, b); reset(a, b); }"
+      , "fn f(qs: [qbit; 2]) { reset(&qs); reset(qs); }"
+      , "fn f(a: qbit, b: qbit) { barrier(); barrier(&a, &b); discard(a, b); }"
+      , "fn f(xs: &[i32]) { len(xs); rev(0..3); }"
+      , "fn f() { discard(return, return); measr(return, return); }" ]
+      `shouldBe`
+      [ Right [fnType EffectUncompsafe [] linearQbit, fnType EffectUncompsafe [usize] (array linearQbit 3)]
+      , Right [fnType EffectGeneral [qbitRef] bit, fnType EffectGeneral [linearQbit] bit]
+      , Right [fnType EffectGeneral [qbitRef, qbitRef] (tuple [bit, bit]), fnType EffectGeneral [qbitRef, qbitRef] unit]
+      , Right [fnType EffectGeneral [ref (array bareQbit 2)] unit, fnType EffectGeneral [array linearQbit 2] (array linearQbit 2)]
+      , Right [fnType EffectClassical [] unit, fnType EffectClassical [qbitRef, qbitRef] unit, fnType EffectGeneral [linearQbit, linearQbit] unit]
+      , Right [fnType EffectClassical [ref (slice i32)] usize, fnType EffectClassical [range (BoundedRange RangeExclusive) i32] (range (ReversedRange RangeExclusive) i32)]
+      , Right [fnType EffectGeneral [linearQbit, linearQbit] unit, fnType EffectGeneral [linearQbit, linearQbit] (tuple [bit, bit])] ]
 
   test "a call records the form its qubit arguments select and how each one is passed" $
     ( bimap show describeCallResolutions (signaturesAndBodiesTables "fn f(q: qbit, r: &qbit) { measr(r); measr(q); }")
@@ -5255,6 +5470,28 @@ builtinTests = Test.do
       , Right ["builtin without overloads, arguments [\"by value\"]", "builtin without overloads, arguments [\"by value\"]"]
       )
 
+  test "a call on several qubits records how many there are and passes all of them in one way" $
+    map (\program => bimap show describeCallResolutions (signaturesAndBodiesTables program))
+      [ "fn f(a: qbit, b: qbit, c: qbit) { measr(a, b, c); }"
+      , "fn f(a: &qbit, b: &qbit, c: &qbit) { barrier(a, b, c); }"
+      , "fn f(a: qbit, b: qbit, c: qbit, d: qbit) { discard(a, b, c, d); }"
+      , "fn f(q: &qbit) { reset(return, return, q); }" ]
+      `shouldBe`
+      [ Right ["builtin on 3 selected qubits, arguments [\"by value\", \"by value\", \"by value\"]"]
+      , Right ["builtin on 3 selected qubits, arguments [\"threaded\", \"threaded\", \"threaded\"]"]
+      , Right ["builtin on 4 selected qubits, arguments [\"by value\", \"by value\", \"by value\", \"by value\"]"]
+      , Right ["builtin on 3 selected qubits, arguments [\"threaded\", \"threaded\", \"threaded\"]"] ]
+
+  test "an array of one qubit is an array, not a single qubit" $
+    map (\program => bimap show (\typeTables => (describeCallResolutions typeTables, localBindingTypes "r" typeTables)) (signaturesAndBodiesTables program))
+      [ "fn f(qs: [qbit; 1]) { let r = measr(qs); }"
+      , "fn f(qs: &[qbit; 1]) { let r = measr(qs); }"
+      , "fn f() { let r = qalloc(1); }" ]
+      `shouldBe`
+      [ Right (["builtin on an array of 1 qubits, arguments [\"by value\"]"], [array bit 1])
+      , Right (["builtin on an array of 1 qubits, arguments [\"threaded\"]"], [array bit 1])
+      , Right (["builtin on an array of 1 qubits, arguments [\"by value\"]"], [array linearQbit 1]) ]
+
   test "an argument of type ! fits a qubit operation, but len cannot measure it" $
     ( signaturesAndBodiesOutcome "fn f() -> i32 { measr(return 1); }"
     , signaturesAndBodiesOutcome "fn f(q: &qbit) -> i32 { measr(return 1, q); }"
@@ -5264,6 +5501,32 @@ builtinTests = Test.do
       , accepted
       , rejectedWith (NotAnArrayOrSlice never (spanAt 1 21))
       )
+
+  test "len measures a bare slice" $
+    bimap show (localBindingTypes "n") (signaturesAndBodiesTables "fn f(a: [i32; 5]) { let n = len(a[1..3]); }")
+      `shouldBe` Right [usize]
+
+  test "len measures an array or a slice behind any number of references" $
+    signaturesAndBodiesOutcome "fn f(a: & &[i32], b: &[i32; 3]) { len(a); len(&a); len(&b); }"
+      `shouldBe` accepted
+
+  test "len only reads its operand, also one behind an exclusive reference" $
+    bimap show describeCallResolutions (signaturesAndBodiesTables "fn f(a: &mut [i32]) { len(a); }")
+      `shouldBe` Right ["builtin without overloads, arguments [\"by value\"]"]
+
+  test "len and rev accept an operand whose type an earlier assignment decides" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let v; v = [1]; len(v); len(&v); }"
+      , "fn f() { let r; r = 0..3; rev(r); }" ]
+      `shouldBe` replicate 2 accepted
+
+  test "len measures an array whose element type later code decides" $
+    signaturesAndBodiesOutcome "fn f() { let v = []; let n = len(v); let w: [bool; 0] = v; }"
+      `shouldBe` accepted
+
+  test "len needs an operand whose type is not wholly open" $
+    signaturesAndBodiesOutcome "fn f() { let v; len(v); v = [1]; }"
+      `shouldBe` rejectedWith (CannotInferType (spanAt 1 14))
 
   test "len accepts only arrays and slices" $
     ( signaturesAndBodiesOutcome "fn f() { len(5); }"
@@ -5277,6 +5540,17 @@ builtinTests = Test.do
       , rejectedWith (NotAnArrayOrSlice (tuple [array unknown 0, i32]) (spanAt 1 26))
       )
 
+  test "rev accepts a range stored in a local, also one whose end is a len" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let r = 0..3; let s = rev(r); for i in s { } }"
+      , "fn f(xs: &[i32]) -> i32 { let mut sum = 0; for i in rev(0..len(xs)) { sum += xs[i]; } sum }" ]
+      `shouldBe` replicate 2 accepted
+
+  test "reversing a range twice gives a range that can index an array again" $
+    bimap show (\typeTables => (localBindingTypes "r" typeTables, localBindingTypes "s" typeTables, localBindingTypes "t" typeTables, localBindingTypes "u" typeTables))
+      (signaturesAndBodiesTables "fn f(a: [i32; 5]) { let r = rev(rev(0..3)); let s = rev(rev(0..=3)); let t = rev(rev(rev(0..=3))); let u = &a[rev(rev(1..3))]; }")
+      `shouldBe` Right ([range (BoundedRange RangeExclusive) i32], [range (BoundedRange RangeInclusive) i32], [range (ReversedRange RangeInclusive) i32], [ref (slice i32)])
+
   test "rev does not accept a range without a start" $
     ( signaturesAndBodiesOutcome "fn f() { rev(..); }"
     , signaturesAndBodiesOutcome "fn f() { rev(..3); }"
@@ -5286,6 +5560,10 @@ builtinTests = Test.do
       , rejectedWith (MissingRangeEndpoint "rev" (spanAt 1 14))
       , rejectedWith (MissingRangeEndpoint "rev" (spanAt 1 14))
       )
+
+  test "rev does not accept a reference to a range" $
+    signaturesAndBodiesOutcome "fn f() { let r = 0..3; rev(&r); }"
+      `shouldBe` rejectedWith (NotARange (ref (range (BoundedRange RangeExclusive) i32)) (spanAt 1 28))
 
   test "rev does not accept an operand that is no range, even while a part of its type is open" $
     ( signaturesAndBodiesOutcome "fn f() { let a = []; let x = rev(a); let b: [i32; 0] = a; }"
@@ -5324,6 +5602,16 @@ builtinTests = Test.do
       , Right ["q"]
       , Right ["q", "q", "r", "r", "s"]
       )
+
+  test "a borrowed argument that is an element of an array or a tuple is reborrowed" $
+    map (\program => bimap show numberOfReborrows (signaturesAndBodiesTables program))
+      [ "fn f(rs: &[&qbit]) { measr(rs[0]); }"
+      , "fn f(rs: &[&qbit]) { barrier(rs[1], rs[2]); }"
+      , "fn f(t: (&qbit, i32)) { reset(t.0); }" ]
+      `shouldBe`
+      [ Right 1
+      , Right 2
+      , Right 1 ]
 
   test "every break value of the argument's own loop is reborrowed, wherever the break is written" $
     ( bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, q: &qbit, r: &qbit) { barrier(loop { if c { break return; } if c { break q; } break r; }); }")
@@ -5371,6 +5659,16 @@ builtinTests = Test.do
     , signaturesAndBodiesOutcome "fn f(c: bool, p: & &qbit, q: &qbit, r: &qbit) { reset(r, loop { if c { break p; } break q; }); }"
     , signaturesAndBodiesOutcome "fn f(c: bool, p: & &qbit, q: &qbit, r: &qbit) { reset(r, loop { if c { break q; } break p; }); }"
     ) `shouldBe` (accepted, accepted, accepted, accepted, accepted, accepted, accepted)
+
+  test "each of several borrowed arguments is reborrowed once" $
+    map (\program => bimap show numberOfReborrows (signaturesAndBodiesTables program))
+      [ "fn f(q: &qbit, r: &qbit) { barrier(q, r); }"
+      , "fn f(q: &qbit, r: &qbit) { measr(q, r); }"
+      , "fn f(q: &qbit, r: &qbit) { reset({ q }, { r }); }" ]
+      `shouldBe`
+      [ Right 2
+      , Right 2
+      , Right 2 ]
 
   test "an owned argument is moved" $
     bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, q: qbit, r: qbit) { discard({ q }); measr(if c { r } else { return }); }")
@@ -7658,10 +7956,9 @@ storedRangeIndexTests = Test.do
     signaturesAndBodiesOutcome "fn f(a: [i32; 3]) { let r = 1..; let s: &[i32] = &a[r]; }"
       `shouldBe` accepted
 
-  -- Waits for step 11 (rev).
-  -- test "a reversed range stored in a local cannot index an array" $
-  --   signaturesAndBodiesOutcome "fn f(a: [i32; 3]) { let r = rev(0usize..2usize); let s = &a[r]; }"
-  --     `shouldBe` rejectedWith (TypeMismatch usize (range (ReversedRange RangeExclusive) usize) (spanAt 1 61))
+  test "a reversed range stored in a local cannot index an array" $
+    signaturesAndBodiesOutcome "fn f(a: [i32; 3]) { let r = rev(0usize..2usize); let s = &a[r]; }"
+      `shouldBe` rejectedWith (TypeMismatch usize (range (ReversedRange RangeExclusive) usize) (spanAt 1 61))
 
   test "empty slices may start at the array's end" $
     signaturesAndBodiesOutcome "fn f(a: [i32; 3]) { let s: &[i32] = &a[3..3]; let t: &[i32] = &a[3..]; }"
@@ -7685,10 +7982,9 @@ invalidIterationOperandTests = Test.do
     signaturesAndBodiesOutcome "fn f() { for i in 5 { } }"
       `shouldBe` rejectedWith (NotIterable i32 (spanAt 1 19))
 
-  -- Waits for step 11 (rev).
-  -- test "rev requires a range operand" $
-  --   signaturesAndBodiesOutcome "fn f() { let r = rev(5); }"
-  --     `shouldBe` rejectedWith (NotARange i32 (spanAt 1 22))
+  test "rev requires a range operand" $
+    signaturesAndBodiesOutcome "fn f() { let r = rev(5); }"
+      `shouldBe` rejectedWith (NotARange i32 (spanAt 1 22))
 
 -- The fixed 64-bit target still gives usize its own type and inference rules.
 usizeTests : List TestResult
@@ -7834,6 +8130,52 @@ arrayLengthTypeTests = Test.do
     arrayLengthOutcome "const fn size(x: u32) -> usize { 3 } fn f() -> i32 { loop { qalloc(size(true)); } }"
       `shouldBe` rejectedWith (TypeMismatch u32 bool (spanAt 1 73))
 
+  test "a reference to a usize is a mismatch at the operand of a ! or - in a length" $
+    map arrayLengthOutcome
+      [ "const N: usize = !3; fn f() -> i32 { loop { qalloc(!{ &N }); } }"
+      , "const N: usize = !3; fn f() -> i32 { loop { qalloc(!!{ &N }); } }"
+      , "const N: usize = !3; fn f() -> i32 { loop { qalloc(!{ !{ &N } }); } }"
+      , "const N: usize = !3; fn f() -> i32 { loop { qalloc(!if true { &N } else { &N }); } }"
+      , "const N: usize = !3; fn f() -> i32 { loop { qalloc(!loop { break &N; }); } }"
+      , "const I: i32 = 3; fn f() -> i32 { loop { qalloc(-{ &I }); } }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch usize (ref usize) (spanAt 1 53))
+      , rejectedWith (TypeMismatch usize (ref usize) (spanAt 1 54))
+      , rejectedWith (TypeMismatch usize (ref usize) (spanAt 1 56))
+      , rejectedWith (TypeMismatch usize (ref usize) (spanAt 1 53))
+      , rejectedWith (TypeMismatch usize (ref usize) (spanAt 1 53))
+      , rejectedWith (TypeMismatch i32 (ref i32) (spanAt 1 50)) ]
+
+  test "the operand of a ! in a length must be a usize wherever the length is written" $
+    map signaturesAndBodiesOutcome
+      [ "const N: usize = !3; fn f(a: [i32; !{ &N }]) {}"
+      , "const N: usize = !3; fn f() { let a: [i32; !{ &N }]; }"
+      , "const N: usize = !3; fn f() { let a = [0; !{ &N }]; }"
+      , "const N: usize = !3; fn f() { let qs = qalloc(!{ &N }); }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch usize (ref usize) (spanAt 1 37))
+      , rejectedWith (TypeMismatch usize (ref usize) (spanAt 1 45))
+      , rejectedWith (TypeMismatch usize (ref usize) (spanAt 1 44))
+      , rejectedWith (TypeMismatch usize (ref usize) (spanAt 1 48)) ]
+
+  test "a ! in a length reads a usize, also through a reference that is no block" $
+    map signaturesAndBodiesOutcome
+      [ "const N: usize = !3; fn f() { let qs: [qbit; 3] = qalloc(!N); }"
+      , "const N: usize = !3; fn f() { let qs: [qbit; 3] = qalloc(!{ N }); }"
+      , "const N: usize = !3; fn f() { let qs: [qbit; 3] = qalloc(!&N); }"
+      , "fn f() { let qs: [qbit; 3] = qalloc(!{ 18446744073709551612 }); }" ]
+      `shouldBe` replicate 4 accepted
+
+  test "a ! of another type is still no usize length" $
+    map arrayLengthOutcome
+      [ "fn f() -> i32 { loop { qalloc(!3u8); } }"
+      , "fn f() -> i32 { loop { qalloc(!{ 3u8 }); } }"
+      , "fn f() -> i32 { loop { qalloc(!true); } }" ]
+      `shouldBe`
+      [ rejectedWith (IncorrectArrayLengthType u8 (spanAt 1 31))
+      , rejectedWith (IncorrectArrayLengthType u8 (spanAt 1 31))
+      , rejectedWith (IncorrectArrayLengthType bool (spanAt 1 31)) ]
+
   test "a block's tail of another type is a mismatch at the tail" $
     arrayLengthOutcome "const N: u64 = 3; fn f() -> i32 { loop { qalloc({ N }); } }"
       `shouldBe` rejectedWith (TypeMismatch usize u64 (spanAt 1 51))
@@ -7847,8 +8189,8 @@ arrayLengthTypeTests = Test.do
       `shouldBe` rejectedWith (TypeMismatch usize u8 (spanAt 1 44))
 
   test "a length that never produces a value has no wrong type" $
-    ( arrayLengthOutcome "fn f() -> i32 { loop { qalloc((loop {}, 1).0); } }", arrayLengthOutcome "fn f() -> i32 { loop { qalloc(!loop {}); } }" )
-      `shouldBe` (accepted, accepted)
+    ( arrayLengthOutcome "fn f() -> i32 { loop { qalloc((loop {}, 1).0); } }", arrayLengthOutcome "fn f() -> i32 { loop { qalloc(!loop {}); } }", arrayLengthOutcome "fn f() -> i32 { loop { qalloc(!{ loop {} }); } }" )
+      `shouldBe` (accepted, accepted, accepted)
 
 -- A length is checked apart from the body it is written in. Post-parse validation rejects a
 -- jump out of an array length or a repeat count, so only a `qalloc` count can hold one here.
@@ -7960,8 +8302,7 @@ runBodyCheckTests =
     , contextualInferenceTests
     , aliasedAngleTests
     , controlTests
-    -- The groups below wait for step 11; restore them as its items land.
-    -- , qubitAllocationTests
-    -- , builtinTests
-    -- , usizeTests
+    , qubitAllocationTests
+    , builtinTests
+    , usizeTests
     ]
