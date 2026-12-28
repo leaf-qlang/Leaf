@@ -64,7 +64,8 @@ mutual
     | MachineTuple (List1 MachineValue)
     | MachineArray (ArrayValue MachineValue)
     | MachineRange (Maybe MachineValue) RangeOperator (Maybe MachineValue)         -- start, operator, end
-    | MachineReference MachineReferenceKind MachineResolvedPlace                   -- the place it reaches; a copy of a reference reaches the same place, so a write through one is seen through the other
+    | MachineReference MachineReferenceKind MachineResolvedPlace                   -- the place it reaches; a copy of a reference reaches the same place,
+                                                                                   -- so a write through one is seen through the other
     | MachineFunction SymbolId                                                     -- the function a function value names
 
   ||| Where a place's value is held. Storage that holds no value is reported by the

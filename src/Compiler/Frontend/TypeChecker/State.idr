@@ -19,6 +19,7 @@ import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.QuantumAnnotations
 import Compiler.Frontend.Source
 import Compiler.Frontend.Syntax.Operator
+import Compiler.Frontend.Token
 
 %default total
 
@@ -93,11 +94,14 @@ data TypingRule
   | ForIterationRule SourceSpan TcType                                     -- iterable span, iterable type
   | ValueHeldByValueRule SourceSpan TcType                                 -- value span, the value's type
   | GateAngleRule SourceSpan TcType                                        -- span of an angle argument of a gate, argument type
+  | MathArgumentRule SourceSpan String (List TypPrimName) TcType           -- span of an argument of a math function, the function's name, types of its overloads, argument type
+  | TurnsArgumentRule SourceSpan (List TypPrimName) TcType                 -- span of an argument of `turns`, integer types it may have, argument type
 
 ||| What a typing rule answers. A rule that rejects its operation reports an error instead. The
 ||| type is that of the operation's result: the type of the elements that a `for` loop takes,
 ||| `bool` for a condition, a value's own type for the rule of values held by value, and the
-||| type of the parameter for an angle argument of a gate.
+||| type of the parameter for an angle argument of a gate and for an argument of a math
+||| function or of `turns`.
 public export
 data TypingRuleAnswer
   = WaitsForAType              -- the type of an operand is still open, and the result's type depends on it
@@ -122,15 +126,15 @@ data AccessThroughReferencesCheck
   | MutableBorrowThroughReferencesCheck SourceSpan (List TcType)  -- borrow span, the reference types the mutably borrowed place is reached through
 
 ||| An operation whose rule answered WaitsForAType: the type of an operand, an index, an
-||| iterable or a gate's angle, or the type that an operand or an iterable refers to when it is
-||| a reference, is a general variable that is still open. A comparison also waits while any part of an operand
-||| type is one. A `-` or a `!` waits only while its operand is a reference to one, or a shared
-||| reference to an unsuffixed literal whose type is open: an operand whose own type is open is
-||| CannotInferType at once. As in Rust, later code may still decide the type: after `let v =
-||| [];`, the sum in `let b = v[i] + 1;` waits until `let d: [i32; 0] = v;` makes its left
-||| operand an `i32`. Until then the operation has the result type given here, as
-||| resultTypeOfWaitingOperation says. completePendingOperations applies the rule again once the
-||| types it waits for may be known.
+||| iterable, a gate's angle or an argument of `turns`, or the type that an operand or an
+||| iterable refers to when it is a reference, is a general variable that is still open. A
+||| comparison also waits while any part of an operand type is one. A `-` or a `!` waits only
+||| while its operand is a reference to one, or a shared reference to an unsuffixed literal
+||| whose type is open: an operand whose own type is open is CannotInferType at once. As in
+||| Rust, later code may still decide the type: after `let v = [];`, the sum in `let b = v[i] +
+||| 1;` waits until `let d: [i32; 0] = v;` makes its left operand an `i32`. Until then the
+||| operation has the result type given here, as resultTypeOfWaitingOperation says.
+||| completePendingOperations applies the rule again once the types it waits for may be known.
 public export
 record PendingOperation where
   constructor MkPendingOperation
@@ -180,6 +184,8 @@ record TypeCheckerState where
   checkedBodies      : SortedSet SymbolId                -- set of functions whose bodies pass B (BodyCheck) has already finished, a `const fn` only once found const-eligible
   constExprs         : SortedMap NodeId Nat              -- memo table for evaluated length expressions
   evaluatedConstants : SortedMap SymbolId MachineValue   -- each constant in typeTables.constValues, converted once into the form constant evaluation computes with
+  turnsDenominators  : List ResolvedExpr                 -- the denominator of every `turns` call checked so far, the latest first: one with a constant value must be in
+                                                         -- range, which is checked once every body is, since evaluating it may need any constant and any `const fn`
 
 public export
 data CheckFailure
@@ -318,6 +324,12 @@ recordReborrow reborrowedNodeId =
   modify $ \currentState =>
     let recordedCoercions = fromMaybe [] (lookup reborrowedNodeId currentState.typeTables.coercions)
     in { typeTables.coercions := insert reborrowedNodeId (Reborrow :: recordedCoercions) currentState.typeTables.coercions } currentState
+
+||| Records the denominator of a `turns` call for checkConstantTurnsDenominators.
+export
+recordTurnsDenominator : (denominator : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) ()
+recordTurnsDenominator denominator =
+  modify $ \currentState => { turnsDenominators := denominator :: currentState.turnsDenominators } currentState
 
 export
 recordCallResolution : NodeId -> CallResolution -> StateT TypeCheckerState (Either CheckFailure) ()

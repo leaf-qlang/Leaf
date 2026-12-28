@@ -4834,10 +4834,9 @@ gateTests = Test.do
     signaturesAndBodiesOutcome "fn f(q0: qbit, q1: qbit, q2: qbit) -> (qbit, qbit, qbit) { let (q0, q1, q2) = CCX(q0, q1, q2); let (q0, q1, q2) = CSWAP(q0, q1, q2); CCX(&q0, &q1, &q2); (q0, q1, q2) }"
       `shouldBe` accepted
 
-  -- Waits for step 11 (turns).
-  -- test "the global phase gate takes only an angle and returns unit" $
-  --   signaturesAndBodiesOutcome "fn f() { let u: () = GPHASE(1.0); GPHASE(turns(1, 4)); }"
-  --     `shouldBe` accepted
+  test "the global phase gate takes only an angle and returns unit" $
+    signaturesAndBodiesOutcome "fn f() { let u: () = GPHASE(1.0); GPHASE(turns(1, 4)); }"
+      `shouldBe` accepted
 
   test "the global phase gate takes no qubit" $
     signaturesAndBodiesOutcome "fn f(q: &qbit) { GPHASE(1.0, q); }"
@@ -4857,11 +4856,6 @@ gateTests = Test.do
   test "a gate does not accept a classical argument" $
     signaturesAndBodiesOutcome "fn f(x: &i32) { H(x); }"
       `shouldBe` rejectedWith (TypeMismatch qbitRef (ref i32) (spanAt 1 19))
-
-  -- Waits for step 11 (turns).
-  -- test "a gate angle may be a float literal, an angle or a param" $
-  --   signaturesAndBodiesOutcome "fn f(q: &qbit, a32: angle32, a64: angle64, x: f32, y: f64) { RX(a32, q); RX(a64, q); RX(0.5, q); RX(x as angle32, q); RX(y as angle64, q); RX(turns(1, 4), q); let theta = Param(\"theta\"); U1(theta, q); }"
-  --     `shouldBe` accepted
 
   test "a gate angle cannot be a boolean" $
     signaturesAndBodiesOutcome "fn f(q: &qbit) { RX(true, q); }"
@@ -4883,8 +4877,8 @@ gateTests = Test.do
     signaturesAndBodiesOutcome "fn f(a: &qbit, b: &qbit) { CRX(1.0, a, b); CRY(1.0, a, b); CRZ(1.0, a, b); CU1(1.0, a, b); CU2(1.0, 2.0, a, b); CU3(1.0, 2.0, 3.0, a, b); CU(1.0, 2.0, 3.0, 4.0, a, b); CP(1.0, a, b); RXX(1.0, a, b); RYY(1.0, a, b); RZZ(1.0, a, b); RZX(1.0, a, b); }"
       `shouldBe` accepted
 
-  test "a gate angle may be a float literal, an angle, a converted float or a param" $
-    signaturesAndBodiesOutcome "fn f(q: &qbit, a32: angle32, a64: angle64, x: f32, y: f64) { RX(a32, q); RX(a64, q); RX(0.5, q); RX(-a64, q); RX(x as angle32, q); RX(y as angle64, q); let theta = Param(\"theta\"); U1(theta, q); }"
+  test "a gate angle may be a float literal, an angle, a converted float, a turns call or a param" $
+    signaturesAndBodiesOutcome "fn f(q: &qbit, a32: angle32, a64: angle64, x: f32, y: f64) { RX(a32, q); RX(a64, q); RX(0.5, q); RX(-a64, q); RX(x as angle32, q); RX(y as angle64, q); RX(turns(1, 4), q); let theta = Param(\"theta\"); U1(theta, q); }"
       `shouldBe` accepted
 
   test "a gate does not convert an f32 or f64 value to an angle" $
@@ -6138,6 +6132,88 @@ reborrowTests = Test.do
   test "a place of open expected type is moved, so it may be behind a shared reference for pass B" $
     signaturesAndBodiesOutcome "fn f(rs: &[&mut i32]) { let mut r; r = rs[0]; }" `shouldBe` accepted
 
+-- The denominator of turns(n, d), which must be in 1..2^62 when it is constant
+turnsDenominatorTests : List TestResult
+turnsDenominatorTests = Test.do
+  test "a constant denominator must be in 1..2^62" $
+    map turnsDenominatorsOutcome
+      [ "fn f() { let denominator = 0; }"
+      , "fn f() { let denominator = -4; }"
+      , "fn f() { let denominator = 4611686018427387905i64; }"
+      , "fn f() { let denominator = 1; }"
+      , "fn f() { let denominator = 4611686018427387904i64; }" ]
+      `shouldBe`
+      [ rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 28))
+      , rejectedWith (TurnsDenominatorOutOfRange (-4) (spanAt 1 28))
+      , rejectedWith (TurnsDenominatorOutOfRange 4611686018427387905 (spanAt 1 28))
+      , accepted
+      , accepted ]
+
+  test "a denominator is constant when it is computed from constants and calls of const functions" $
+    map turnsDenominatorsOutcome
+      [ "fn f() { let denominator = D; } const D: i32 = 0;"
+      , "const D: i32 = 4; fn f() { let denominator = (D - 4) as i64; }"
+      , "const fn none() -> u8 { 0 } fn f() { let denominator = none(); }"
+      , "fn f() { let denominator = { let d = 4; d - 4 }; }"
+      , "fn f() { let denominator = loop { break 0; }; }"
+      , "fn f() { let denominator = [4, 0][1]; }" ]
+      `shouldBe`
+      [ rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 28))
+      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 46))
+      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 56))
+      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 28))
+      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 28))
+      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 28)) ]
+
+  test "a denominator that reads or writes a local declared outside it is not constant" $
+    map turnsDenominatorsOutcome
+      [ "fn f(d: i32) { let denominator = d; }"
+      , "fn f(d: i32) { let denominator = d - d; }"
+      , "fn f(d: &i32) { let denominator = *d; }"
+      , "fn f(d: i32) { let denominator = *&d; }"
+      , "fn f(d: [i32; 2]) { let denominator = d[1]; }"
+      , "fn f(d: (i32, i32)) { let denominator = d.0; }"
+      , "fn f() { let d = 0; let denominator = d; }"
+      , "fn f() { let mut d = 4; let denominator = { d = 0; d }; }"
+      , "fn f() { let mut d = 4; let denominator = { d -= 4; d }; }" ]
+      `shouldBe` replicate 9 accepted
+
+  test "a denominator that jumps out of itself is not constant" $
+    map turnsDenominatorsOutcome
+      [ "fn f() { let denominator = return; }"
+      , "fn f() { let denominator = { return; 0 }; }"
+      , "fn f(c: bool) { let denominator = if c { return } else { 0 }; }"
+      , "fn f() { let denominator = { if true { return; } 0 }; }" ]
+      `shouldBe` replicate 4 accepted
+
+  test "a denominator is constant when the locals and jumps that it holds are never reached" $
+    map turnsDenominatorsOutcome
+      [ "fn f(d: i32) { let denominator = if true { 0 } else { d }; }"
+      , "fn f() { let denominator = { if false { return; } 0 }; }" ]
+      `shouldBe`
+      [ rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 34))
+      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 28)) ]
+
+  test "a denominator that constant evaluation rejects is not constant" $
+    map turnsDenominatorsOutcome
+      [ "fn none() -> i32 { 0 } fn f() { let denominator = none(); }"
+      , "fn f() { let denominator = { for i in 0..3 { } 0 }; }"
+      , "fn f() { let denominator = 1 / 0; }"
+      , "fn f() { let denominator = 2147483647 + 1; }"
+      , "fn f() { let denominator = { let d: i32; d }; }" ]
+      `shouldBe` replicate 5 accepted
+
+  test "a denominator whose evaluation does not end is not constant" $
+    turnsDenominatorsOutcome "fn f() { let denominator = loop { }; }" `shouldBe` accepted
+
+  test "a const function may call itself in a denominator" $
+    turnsDenominatorsOutcome "const fn g(n: i32) -> i32 { if n == 0 { return 0; } let denominator = g(0); 2 }"
+      `shouldBe` rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 71))
+
+  test "of several denominators the first one out of range is reported" $
+    turnsDenominatorsOutcome "fn f(d: i32) { let denominator = d; let denominator = 0; } fn g() { let denominator = -1; }"
+      `shouldBe` rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 55))
+
 -- Runtime prelude overloads (spec §6, §14, §65)
 mathPreludeTests : List TestResult
 mathPreludeTests = Test.do
@@ -6149,7 +6225,7 @@ mathPreludeTests = Test.do
     signaturesAndBodiesOutcome "fn f(x: f32, y: f32) -> f32 { max(abs(x), min(x, y)) }"
       `shouldBe` accepted
 
-  test "transcendental math functions use f64 signatures" $
+  test "transcendental math functions take an f64" $
     signaturesAndBodiesOutcome "fn f(x: f64) { let a: f64 = sin(x); let b: f64 = cos(x); let c: f64 = tan(x); let d: f64 = asin(x); let e: f64 = acos(x); let f: f64 = atan(x); let g: f64 = exp(x); let h: f64 = ln(x); let i: f64 = log2(x); let j: f64 = log10(x); let k: f64 = sqrt(x); }"
       `shouldBe` accepted
 
@@ -6180,6 +6256,434 @@ mathPreludeTests = Test.do
       ( True
       , True
       )
+
+  test "a constant turns denominator must be in 1..2^62" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { turns(1, 0); }"
+      , "fn f() { turns(1, 4611686018427387905i64); }"
+      , "const D: i32 = 0; fn f() { turns(1, D); }"
+      , "fn f() { turns(1, 4611686018427387904i64); }" ]
+      `shouldBe`
+      [ rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 19))
+      , rejectedWith (TurnsDenominatorOutOfRange 4611686018427387905 (spanAt 1 19))
+      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 37))
+      , accepted ]
+
+  test "a constant turns denominator is checked on a path that never runs" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { if false { turns(1, 0); } }"
+      , "const A: angle32 = if false { turns(1, 0) } else { 0.5 };"
+      , "const fn f() -> i32 { return 1; turns(1, 0); 2 }"
+      , "const fn g(n: i32) -> i32 { if n == 0 { return 0; } turns(1, g(0)); 2 }" ]
+      `shouldBe`
+      [ rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 30))
+      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 40))
+      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 42))
+      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 62)) ]
+
+  test "a turns denominator that is not constant is only type checked" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(d: i32) { turns(1, d); }"
+      , "const fn f(d: i32) -> angle32 { turns(1, d) }"
+      , "fn f() { turns(1, return); }"
+      , "fn f() { loop { turns(1, { if true { break; } 0 }); } }" ]
+      `shouldBe` replicate 4 accepted
+
+  test "of several turns denominators the first one that is checked is reported" $
+    signaturesAndBodiesOutcome "fn f() { turns(1, { turns(1, 0); 5 }); turns(1, -1); }"
+      `shouldBe` rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 30))
+
+  test "abs takes the signed integer types and the float types" $
+    map (\typeName => signaturesAndBodiesOutcome "fn f(x: \{typeName}) -> \{typeName} { abs(x) }")
+      [ "i8", "i16", "i32", "i64", "i128", "f32", "f64" ]
+      `shouldBe` replicate 7 accepted
+
+  test "abs takes no unsigned integer type" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(x: u8) { abs(x); }"
+      , "fn f(x: u16) { abs(x); }"
+      , "fn f(x: u32) { abs(x); }"
+      , "fn f(x: u64) { abs(x); }"
+      , "fn f(x: u128) { abs(x); }"
+      , "fn f(x: usize) { abs(x); }" ]
+      `shouldBe`
+      [ rejectedWith (InvalidMathArgument "abs" u8 (spanAt 1 19))
+      , rejectedWith (InvalidMathArgument "abs" u16 (spanAt 1 20))
+      , rejectedWith (InvalidMathArgument "abs" u32 (spanAt 1 20))
+      , rejectedWith (InvalidMathArgument "abs" u64 (spanAt 1 20))
+      , rejectedWith (InvalidMathArgument "abs" u128 (spanAt 1 21))
+      , rejectedWith (InvalidMathArgument "abs" usize (spanAt 1 22)) ]
+
+  test "min and max take every numeric type" $
+    map (\typeName => signaturesAndBodiesOutcome "fn f(x: \{typeName}, y: \{typeName}) -> \{typeName} { min(max(x, y), y) }")
+      [ "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128", "usize", "f32", "f64" ]
+      `shouldBe` replicate 13 accepted
+
+  test "min and max take only numbers" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(x: bit) { min(x, x); }"
+      , "fn f(x: bool) { max(x, x); }"
+      , "fn f(x: angle32) { min(x, x); }"
+      , "fn f(x: angle64) { max(x, x); }" ]
+      `shouldBe`
+      [ rejectedWith (InvalidMathArgument "min" bit (spanAt 1 20))
+      , rejectedWith (InvalidMathArgument "max" bool (spanAt 1 21))
+      , rejectedWith (InvalidMathArgument "min" angle32 (spanAt 1 24))
+      , rejectedWith (InvalidMathArgument "max" angle64 (spanAt 1 24)) ]
+
+  test "every other math function takes an f32 or an f64 and returns the same type" $
+    map (\functionName => bimap show (\typeTables => (localBindingTypes "a" typeTables, localBindingTypes "b" typeTables)) (signaturesAndBodiesTables "fn f(x: f32, y: f64) { let a = \{functionName}(x); let b = \{functionName}(y); }"))
+      [ "acos", "asin", "atan", "ceil", "cos", "exp", "floor", "ln", "log2", "log10", "round", "sin", "sqrt", "tan" ]
+      `shouldBe` replicate 14 (Right ([f32], [f64]))
+
+  test "every other math function takes no integer" $
+    map (\functionName => rejected (signaturesAndBodiesOutcome "fn f(x: i32) { \{functionName}(x); }"))
+      [ "acos", "asin", "atan", "ceil", "cos", "exp", "floor", "ln", "log2", "log10", "round", "sin", "sqrt", "tan" ]
+      `shouldBe` replicate 14 True
+
+  test "a math function rejects an argument that is not a number, at the argument" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(x: i32) { sin(x); }"
+      , "fn f() { sqrt(2); }"
+      , "fn f() { abs(true); }"
+      , "fn f(x: &f64) { sin(x); }"
+      , "fn f(x: &i32) { min(x, 1); }"
+      , "fn f(x: (f64, f64)) { cos(x); }"
+      , "fn f() { exp(0.5 as angle64); }"
+      , "fn f(q: &qbit) { sin(q); }"
+      , "fn f(xs: &[f64]) { sin(xs[0..1]); }" ]
+      `shouldBe`
+      [ rejectedWith (InvalidMathArgument "sin" i32 (spanAt 1 20))
+      , rejectedWith (InvalidMathArgument "sqrt" i32 (spanAt 1 15))
+      , rejectedWith (InvalidMathArgument "abs" bool (spanAt 1 14))
+      , rejectedWith (InvalidMathArgument "sin" (ref f64) (spanAt 1 21))
+      , rejectedWith (InvalidMathArgument "min" (ref i32) (spanAt 1 21))
+      , rejectedWith (InvalidMathArgument "cos" (tuple [f64, f64]) (spanAt 1 27))
+      , rejectedWith (InvalidMathArgument "exp" angle64 (spanAt 1 14))
+      , rejectedWith (InvalidMathArgument "sin" qbitRef (spanAt 1 22))
+      , rejectedWith (UnsizedValue (slice f64) (spanAt 1 24)) ]
+
+  test "a literal that no overload can take is reported before a later error" $
+    signaturesAndBodiesOutcome "fn f() { sqrt(2); let y: bool = 1; }"
+      `shouldBe` rejectedWith (InvalidMathArgument "sqrt" i32 (spanAt 1 15))
+
+  test "an unsuffixed literal takes the type that the other argument or the expected type decides" $
+    map (\program => bimap show (localBindingTypes "y") (signaturesAndBodiesTables program))
+      [ "fn f(x: u8) { let y = min(1, x); }"
+      , "fn f(x: f32) { let y = max(x, 0.5); }"
+      , "fn f() { let y: u8 = min(1, 2); }"
+      , "fn f() { let y: f32 = sin(0.5); }"
+      , "fn f() { let y: i64 = abs(-5); }"
+      , "fn f() { let y = max(1, 2); }"
+      , "fn f() { let y = sin(0.5); }" ]
+      `shouldBe`
+      [ Right [u8]
+      , Right [f32]
+      , Right [u8]
+      , Right [f32]
+      , Right [i64]
+      , Right [i32]
+      , Right [f64] ]
+
+  test "the literal arguments of a math function must fit the selected type" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(x: u8) { min(x, 256); }"
+      , "fn f() { let y: u8 = max(256, 1); }"
+      , "fn f() { let y: f32 = sin(1e39); }" ]
+      `shouldBe`
+      [ rejectedWith (IntegerLiteralOutOfRange 256 u8 (spanAt 1 22))
+      , rejectedWith (IntegerLiteralOutOfRange 256 u8 (spanAt 1 26))
+      , rejectedWith (FloatLiteralOutOfRange "1e39" f32 (spanAt 1 27)) ]
+
+  test "an overload that later code selects must exist" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let x = 1; let y = abs(x); let z: u8 = x; }"
+      , "fn f() { let x = 1; let y = abs(x); let z: i8 = x; }"
+      , "fn f() { let y: bit = min(0, 1); }"
+      , "fn f() { let y: angle32 = sin(0.5); }"
+      , "fn f() { let y: angle64 = max(0.5, 1.0); }" ]
+      `shouldBe`
+      [ rejectedWith (InvalidMathArgument "abs" u8 (spanAt 1 33))
+      , accepted
+      , rejectedWith (InvalidMathArgument "min" bit (spanAt 1 27))
+      , rejectedWith (InvalidMathArgument "sin" angle32 (spanAt 1 31))
+      , rejectedWith (InvalidMathArgument "max" angle64 (spanAt 1 31)) ]
+
+  test "a math function takes an argument whose type is still open, which later code must decide" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(i: usize) { let v = []; let y = abs(v[i]); let w: [i32; 0] = v; }"
+      , "fn f(i: usize) { let v = []; let y: i64 = abs(v[i]); }"
+      , "fn f(i: usize, x: u8) { let v = []; let y = min(v[i], x); let w: [u8; 0] = v; }"
+      , "fn f(i: usize) { let v = []; let y = abs(v[i]); let w: [u8; 0] = v; }"
+      , "fn f(i: usize) { let v = []; min(v[i], true); }"
+      , "fn f(i: usize) { let v = []; let y = abs(v[i]); }" ]
+      `shouldBe`
+      [ accepted
+      , accepted
+      , accepted
+      , rejectedWith (InvalidMathArgument "abs" u8 (spanAt 1 42))
+      , rejectedWith (InvalidMathArgument "min" bool (spanAt 1 40))
+      , rejectedWith (CannotInferType (spanAt 1 22)) ]
+
+  test "an argument of type ! leaves the overload to the other argument or the expected type" $
+    map (\program => bimap show (localBindingTypes "y") (signaturesAndBodiesTables program))
+      [ "fn f() { let y = min(return, 1u8); }"
+      , "fn f() { let y = max(1i64, return); }"
+      , "fn f() { let y: i16 = abs(return); }"
+      , "fn f() { let y: f32 = sin(return); }" ]
+      `shouldBe`
+      [ Right [u8]
+      , Right [i64]
+      , Right [i16]
+      , Right [f32] ]
+
+  test "a call of a math function whose arguments never finish is accepted when its overload exists" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() -> i32 { min(1i32, return 7) }"
+      , "fn f() { min(return, true); }"
+      , "fn f() { let y: bool = abs(return); }"
+      , "fn f() { let y = abs(return); }"
+      , "fn f() { sin(loop { }); }" ]
+      `shouldBe`
+      [ accepted
+      , rejectedWith (InvalidMathArgument "min" bool (spanAt 1 22))
+      , rejectedWith (InvalidMathArgument "abs" bool (spanAt 1 28))
+      , rejectedWith (CannotInferType (spanAt 1 22))
+      , rejectedWith (CannotInferType (spanAt 1 14)) ]
+
+  test "a missing overload is reported at a first argument of type ! only when the other argument has that type too" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let x: bit = 1; let y = min(return, x); }"
+      , "fn f() { let x = 1; let y = min(return, x); let b: bit = x; }"
+      , "fn f() { let x = 1; let y = max({ return; }, x); let b: bit = x; }"
+      , "fn f() { let x = 1; let y = min(loop { }, x); let b: bit = x; }"
+      , "fn f() { let y: bit = min(return, 1); }"
+      , "fn f() { let x = 1; let y = min(x, return); let b: bit = x; }"
+      , "fn f() { let x = 1; let z = 2; let y = min(z, x); let b: bit = x; }"
+      , "fn f() { let x = 1; let y = min(return, x); let b: i8 = x; }"
+      , "fn f() { let y: bit = min(return, return); }"
+      , "fn f() { let y = min(return, return); }" ]
+      `shouldBe`
+      [ rejectedWith (InvalidMathArgument "min" bit (spanAt 1 46))
+      , rejectedWith (InvalidMathArgument "min" bit (spanAt 1 41))
+      , rejectedWith (InvalidMathArgument "max" bit (spanAt 1 46))
+      , rejectedWith (InvalidMathArgument "min" bit (spanAt 1 43))
+      , rejectedWith (InvalidMathArgument "min" bit (spanAt 1 35))
+      , rejectedWith (InvalidMathArgument "min" bit (spanAt 1 33))
+      , rejectedWith (InvalidMathArgument "min" bit (spanAt 1 44))
+      , accepted
+      , rejectedWith (InvalidMathArgument "min" bit (spanAt 1 35))
+      , rejectedWith (CannotInferType (spanAt 1 30)) ]
+
+  test "the error for an argument that a math function does not take names the function and the type" $
+    ( signaturesAndBodiesOutcome "fn f(x: u8) { abs(x); }"
+    , signaturesAndBodiesOutcome "fn f() { sqrt(2); }"
+    ) `shouldBe`
+      ( Left "Type error at test-fixture.rs:1:19: The function 'abs' cannot be applied to a value of type 'u8'."
+      , Left "Type error at test-fixture.rs:1:15: The function 'sqrt' cannot be applied to a value of type 'i32'."
+      )
+
+  test "the first argument of a math function decides the type of the second" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { min(1, 2.0); }"
+      , "fn f() { min(true, 1); }"
+      , "fn f(x: f32, y: f64) { max(x, y); }"
+      , "fn f(x: i32, y: &i32) { min(x, y); }"
+      , "fn f(c: bool, x: f32) { let y: f32 = min(if c { 1.0 } else { x }, loop { break 2.0; }); }"
+      , "fn f(c: bool, x: f32) { min(x, if c { 1.0 } else { 2 }); }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch i32 f64 (spanAt 1 17))
+      , rejectedWith (InvalidMathArgument "min" bool (spanAt 1 14))
+      , rejectedWith (TypeMismatch f32 f64 (spanAt 1 31))
+      , rejectedWith (TypeMismatch i32 (ref i32) (spanAt 1 32))
+      , accepted
+      , rejectedWith (TypeMismatch f32 i32 (spanAt 1 52)) ]
+
+  test "a math function does not convert its result" $
+    signaturesAndBodiesOutcome "fn f(x: f32) { let y: f64 = sin(x); }"
+      `shouldBe` rejectedWith (TypeMismatch f64 f32 (spanAt 1 29))
+
+  test "a type is expected of an argument of a math function or of turns, so a negated block may not hold a reference" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(r: &f64) { sin(-{ r }); }"
+      , "fn f(r: &i32) { min(1i32, -{ r }); }"
+      , "fn f(r: &i32) { turns(-{ r }, 4); }"
+      , "fn f(r: &i32) { turns(1, -{ r }); }"
+      , "fn f(r: &i32, s: &f64) { sin(-s); min(-r, 1); turns(-r, -{ *r }); }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch f64 (ref f64) (spanAt 1 22))
+      , rejectedWith (TypeMismatch i32 (ref i32) (spanAt 1 28))
+      , rejectedWith (TypeMismatch i32 (ref i32) (spanAt 1 24))
+      , rejectedWith (TypeMismatch i32 (ref i32) (spanAt 1 27))
+      , accepted ]
+
+  test "a call of a math function or of turns has its number of arguments checked before their types" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { sin(); }"
+      , "fn f() { abs(true, 1); }"
+      , "fn f() { min(true); }"
+      , "fn f() { max(1, 2, 3); }"
+      , "fn f() { turns(); }"
+      , "fn f() { turns(true); }"
+      , "fn f() { turns(1, 2, 3); }" ]
+      `shouldBe`
+      [ rejectedWith (WrongArgumentCount 1 0 (spanAt 1 10))
+      , rejectedWith (WrongArgumentCount 1 2 (spanAt 1 10))
+      , rejectedWith (WrongArgumentCount 2 1 (spanAt 1 10))
+      , rejectedWith (WrongArgumentCount 2 3 (spanAt 1 10))
+      , rejectedWith (WrongArgumentCount 2 0 (spanAt 1 10))
+      , rejectedWith (WrongArgumentCount 2 1 (spanAt 1 10))
+      , rejectedWith (WrongArgumentCount 2 3 (spanAt 1 10)) ]
+
+  test "a call of a math function records the type of the selected overload at its callee, and its call resolution" $
+    map (\program => bimap show (\typeTables => (callableTypesOfExpressions typeTables, describeCallResolutions typeTables)) (signaturesAndBodiesTables program))
+      [ "fn f(x: i16) { abs(x); }"
+      , "fn f() { let y: u8 = min(1, 2); }"
+      , "fn f(x: f32) { sqrt(x); }" ]
+      `shouldBe`
+      [ Right ([fnType EffectClassical [i16] i16], ["function abs, arguments [\"by value\"]"])
+      , Right ([fnType EffectClassical [u8, u8] u8], ["function min, arguments [\"by value\", \"by value\"]"])
+      , Right ([fnType EffectClassical [f32] f32], ["function sqrt, arguments [\"by value\"]"]) ]
+
+  test "a declared function or a local that shadows a math function or turns is called as any other" $
+    map signaturesAndBodiesOutcome
+      [ "fn sin(x: bool) -> bool { x } fn f() { sin(true); }"
+      , "fn f(min: fn(x: bool) -> bool) { min(true); }"
+      , "fn turns(x: bool) -> angle32 { 0.5 } fn f() { let a: angle32 = turns(true); }"
+      , "fn turns(x: bool) -> angle32 { 0.5 } fn f() { let a: angle64 = turns(true); }" ]
+      `shouldBe`
+      [ accepted
+      , accepted
+      , accepted
+      , rejectedWith (TypeMismatch angle64 angle32 (spanAt 1 64)) ]
+
+  test "a math function or turns held by a value has the types of one overload" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let g = min; let y: f64 = g(1.0, 2.0); }"
+      , "fn f() { let g = min; g(1, 2); }"
+      , "fn f(x: f32) { let g = sin; g(x); }"
+      , "fn f() { let g = turns; let a: angle32 = g(1, 4); }"
+      , "fn f() { let g = turns; let a: angle64 = g(1, 4); }" ]
+      `shouldBe`
+      [ accepted
+      , rejectedWith (TypeMismatch f64 i32 (spanAt 1 25))
+      , rejectedWith (TypeMismatch f64 f32 (spanAt 1 31))
+      , accepted
+      , rejectedWith (TypeMismatch angle64 angle32 (spanAt 1 42)) ]
+
+  test "the arguments of turns may each have any integer type" $
+    map (\typeName => signaturesAndBodiesOutcome "fn f(n: \{typeName}, d: \{typeName}, k: i32) { turns(n, d); turns(n, k); turns(k, d); }")
+      [ "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128", "usize" ]
+      `shouldBe` replicate 11 accepted
+
+  test "turns takes only integers, and reports any other argument where it is written" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { turns(1.5, 4); }"
+      , "fn f(d: f32) { turns(1, d); }"
+      , "fn f(b: bit) { turns(b, 4); }"
+      , "fn f() { turns(1, true); }"
+      , "fn f(n: &i32) { turns(n, 4); }"
+      , "fn f(a: angle32) { turns(1, a); }"
+      , "fn f() { turns(1.5, true); }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch i64 f64 (spanAt 1 16))
+      , rejectedWith (TypeMismatch i64 f32 (spanAt 1 25))
+      , rejectedWith (TypeMismatch i64 bit (spanAt 1 22))
+      , rejectedWith (TypeMismatch i64 bool (spanAt 1 19))
+      , rejectedWith (TypeMismatch i64 (ref i32) (spanAt 1 23))
+      , rejectedWith (TypeMismatch i64 angle32 (spanAt 1 29))
+      , rejectedWith (TypeMismatch i64 f64 (spanAt 1 16)) ]
+
+  test "an unsuffixed literal argument of turns is an i64, and so is a local that holds one" $
+    map (\program => bimap show (localBindingTypes "n") (signaturesAndBodiesTables program))
+      [ "fn f() { let n = 1; turns(n, 4); }"
+      , "fn f() { let n = 4; turns(1u8, n); }"
+      , "fn f() { let n = 1; turns(1, 4); }" ]
+      `shouldBe`
+      [ Right [i64]
+      , Right [i64]
+      , Right [i32] ]
+
+  test "an unsuffixed denominator of turns may be as large as 2^62" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { turns(1, 4611686018427387904); }"
+      , "fn f() { turns(1, 4611686018427387905); }"
+      , "fn f() { turns(1, 9223372036854775808); }"
+      , "fn f() { let n = 1; turns(n, 4); let m: u8 = n; }" ]
+      `shouldBe`
+      [ accepted
+      , rejectedWith (TurnsDenominatorOutOfRange 4611686018427387905 (spanAt 1 19))
+      , rejectedWith (IntegerLiteralOutOfRange 9223372036854775808 i64 (spanAt 1 19))
+      , rejectedWith (TypeMismatch u8 i64 (spanAt 1 46)) ]
+
+  test "an argument of turns whose type is open waits for it, and one of type ! is an i64" $
+    map (\program => bimap show (\typeTables => (callableTypesOfExpressions typeTables, describeCallResolutions typeTables)) (signaturesAndBodiesTables program))
+      [ "fn f(i: usize) { let v = []; turns(v[i], 4); let w: [u8; 0] = v; }"
+      , "fn f(i: usize) { let v = []; turns(1, v[i]); let w: [u16; 0] = v; }"
+      , "fn f() { turns(return, 4u8); }"
+      , "fn f() { let n = return; turns(n, 4); }" ]
+      `shouldBe`
+      [ Right ([fnType EffectClassical [u8, i64] angle32], ["function turns, arguments [\"by value\", \"by value\"]"])
+      , Right ([fnType EffectClassical [i64, u16] angle32], ["function turns, arguments [\"by value\", \"by value\"]"])
+      , Right ([fnType EffectClassical [i64, u8] angle32], ["function turns, arguments [\"by value\", \"by value\"]"])
+      , Right ([fnType EffectClassical [i64, i64] angle32], ["function turns, arguments [\"by value\", \"by value\"]"]) ]
+
+  test "an open argument of turns must become an integer" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(i: usize) { let v = []; turns(v[i], 4); let w: [f32; 0] = v; }"
+      , "fn f(i: usize) { let v = []; turns(1, v[i]); }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch i64 f32 (spanAt 1 36))
+      , rejectedWith (CannotInferType (spanAt 1 22)) ]
+
+  test "a call of turns records the angle type that is expected of it, also at its callee" $
+    map (\program => bimap show (\typeTables => (callableTypesOfExpressions typeTables, describeCallResolutions typeTables)) (signaturesAndBodiesTables program))
+      [ "fn f() { let a = turns(1, 4); }"
+      , "fn f() { let a: angle32 = turns(1, 4); }"
+      , "fn f(n: u8) { let a: angle64 = turns(n, 4); }" ]
+      `shouldBe`
+      [ Right ([fnType EffectClassical [i64, i64] angle32], ["function turns, arguments [\"by value\", \"by value\"]"])
+      , Right ([fnType EffectClassical [i64, i64] angle32], ["function turns, arguments [\"by value\", \"by value\"]"])
+      , Right ([fnType EffectClassical [u8, i64] angle64], ["function turns, arguments [\"by value\", \"by value\"]"]) ]
+
+  -- The ! and () come from the `return ();` that desugaring appends to the body.
+  test "a turns call has the angle type that is expected of it recorded as its own type" $
+    map (\program => bimap show (\typeTables => values typeTables.expressionTypes) (signaturesAndBodiesTables program))
+      [ "fn f() { let a = turns(1, 4); }"
+      , "fn f() { let a: angle64 = turns(1, 4); }" ]
+      `shouldBe`
+      [ Right [never, unit, fnType EffectClassical [i64, i64] angle32, angle32, i64, i64]
+      , Right [never, unit, fnType EffectClassical [i64, i64] angle64, angle64, i64, i64] ]
+
+  test "an angle64 that is expected of a value reaches the turns call that produces it" $
+    map signaturesAndBodiesOutcome
+      [ "const A: angle64 = turns(1, 4);"
+      , "fn f() -> angle64 { return turns(1, 4); }"
+      , "fn g(a: angle64) {} fn f() { g(turns(1, 4)); }"
+      , "fn f() { let mut a: angle64 = 0.5; a = turns(1, 4); }"
+      , "fn f(x: angle64) { let mut a; a = x; a = turns(1, 4); }"
+      , "fn f() { let a: angle64 = { turns(1, 4) }; }"
+      , "fn f(c: bool) { let a: angle64 = if c { turns(1, 4) } else { turns(1, 8) }; }"
+      , "fn f() { let a: angle64 = loop { break turns(1, 4); }; }"
+      , "fn f() { let a: (angle64, angle32) = (turns(1, 4), turns(1, 4)); }"
+      , "fn f() { let a: [angle64; 2] = [turns(1, 4), turns(1, 8)]; let b: [angle64; 2] = [turns(1, 4); 2]; }" ]
+      `shouldBe` replicate 10 accepted
+
+  test "where no angle64 is expected of the turns call itself, it is an angle32" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let a = turns(1, 4); let b: angle64 = a; }"
+      , "fn f() { let a: angle64 = -turns(1, 4); }"
+      , "fn f() { let a: angle64 = turns(1, 4) + turns(1, 8); }"
+      , "fn f() { let a: &angle64 = &turns(1, 4); }"
+      , "fn f(a: angle64) { a == turns(1, 4); }"
+      , "fn f() { let a = turns(1, 4); let b: angle32 = -turns(1, 4) + a; }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch angle64 angle32 (spanAt 1 48))
+      , rejectedWith (TypeMismatch angle64 angle32 (spanAt 1 27))
+      , rejectedWith (TypeMismatch angle64 angle32 (spanAt 1 27))
+      , rejectedWith (TypeMismatch (ref angle64) (ref angle32) (spanAt 1 28))
+      , rejectedWith (InvalidBinaryOperands "==" angle64 angle32 (spanAt 1 20))
+      , accepted ]
 
 -- Function values and the effect order: a provided effect
 -- satisfies a required one when classical ≤ uncompsafe ≤ unitary ≤
@@ -6890,13 +7394,14 @@ runBodyCheckTests =
     , memberTests
     , arrayLengthTypeTests
     , isolatedConstContextTests
+    , turnsDenominatorTests
+    , mathPreludeTests
     -- The groups below wait for steps 9 to 11; restore them as those steps land.
     -- , qubitAllocationTests
     -- , builtinTests
     -- , controlTests
     -- , gateAliasTests
     -- , contextualInferenceTests
-    -- , mathPreludeTests
     -- , aliasedAngleTests
     -- , usizeTests
     ]

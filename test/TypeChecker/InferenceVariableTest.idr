@@ -59,7 +59,7 @@ emptyTypeTables = MkTypeTables empty empty empty empty empty empty empty empty e
 -- inference state with the result.
 runFromEmptyState : StateT TypeCheckerState (Either CheckFailure) a -> Either String (InferenceState, a)
 runFromEmptyState checkerOperation =
-  case runStateT (MkTypeCheckerState emptyTypeTables emptyInferenceState empty Data.SortedSet.empty empty empty) checkerOperation of
+  case runStateT (MkTypeCheckerState emptyTypeTables emptyInferenceState empty Data.SortedSet.empty empty empty []) checkerOperation of
     Left (Failed typeError) => Left (show typeError)
     Left (Blocked (MkSymbolId symbolNumber)) => Left ("blocked on symbol " ++ show symbolNumber)
     Right (finalCheckerState, operationResult) => Right (finalCheckerState.inferenceState, operationResult)

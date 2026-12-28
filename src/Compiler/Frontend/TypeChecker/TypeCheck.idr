@@ -8,6 +8,7 @@ import Data.SortedSet
 
 import Compiler.Frontend.Resolver.Data
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck                -- pass B
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.MathCallRules
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Phases.EffectsCheck             -- pass E
 import Compiler.Frontend.TypeChecker.Phases.OwnershipCheck           -- pass C
@@ -99,6 +100,7 @@ seedTypeCheckerState resolvedModule resolvedCodeItems =
     empty
     empty
     empty
+    []
 
 --------------------------------------------------------------------------------
 -- Cycles
@@ -202,7 +204,8 @@ runBodyAndSignatureChecks (S remainingRounds) remainingWork = do
     bodyCheckIsBlocked blockedBodyItems pendingItem = any (isSameItem pendingItem . fst) blockedBodyItems
 
 ||| Runs passes A and B to completion and returns the final state: the type tables,
-||| with the set of checked bodies, the evaluated constants and the memoized lengths.
+||| with the set of checked bodies, the evaluated constants and the memoized lengths. The
+||| constant denominators of `turns` are checked last, once every body is.
 export
 inferAndCheckTypes : ResolvedModule -> Either TypeError TypeCheckerState
 inferAndCheckTypes resolvedModule =
@@ -210,7 +213,10 @@ inferAndCheckTypes resolvedModule =
       seededTypeCheckerState = seedTypeCheckerState resolvedModule resolvedCodeItems
       remainingWorkTodo = MkRemainingWorkTodo resolvedCodeItems resolvedCodeItems
       remainingRounds = 2 * length resolvedCodeItems + 1
-  in case execStateT seededTypeCheckerState (runBodyAndSignatureChecks remainingRounds remainingWorkTodo) of
+      checkSignaturesAndBodies = do
+        runBodyAndSignatureChecks remainingRounds remainingWorkTodo
+        checkConstantTurnsDenominators
+  in case execStateT seededTypeCheckerState checkSignaturesAndBodies of
     Right finalTypeCheckerState => Right finalTypeCheckerState
     Left (Failed typeError)     => Left typeError
     Left (Blocked _)            => unreachable __FILE__ {function = "inferAndCheckTypes"} {reason = "runCheckRollingBackIfBlocked catches every block"}

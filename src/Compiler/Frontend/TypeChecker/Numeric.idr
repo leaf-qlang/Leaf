@@ -416,15 +416,22 @@ angleFromFractionOfPi angleType numerator denominator =
           commonDivisor = greatestCommonDivisor numeratorInRange unreducedDenominator
       in (numeratorInRange `div` commonDivisor, unreducedDenominator `div` commonDivisor)
 
-||| The angle turns(n, d), the fraction n / d of 2 pi. It is exact, so the
-||| denominator must be in 1..2^62, or it is TurnsDenominatorOutOfRange at the
-||| denominator's span.
+||| The denominator of turns(n, d) must be in 1..2^62, since a larger one cannot
+||| be stored exactly, or it is TurnsDenominatorOutOfRange at its span.
 export
-angleOfTurns : (angleType : TypPrimName) -> (numerator : Integer) -> (denominator : Integer) -> (denominatorSpan : SourceSpan) -> Either TypeError (Integer, Integer)
-angleOfTurns angleType numerator denominator denominatorSpan =
+checkTurnsDenominatorRange : (denominator : Integer) -> (denominatorSpan : SourceSpan) -> Either TypeError ()
+checkTurnsDenominatorRange denominator denominatorSpan =
   if denominator < 1 || denominator > largestAngleDenominator
     then Left (TurnsDenominatorOutOfRange denominator denominatorSpan)
-    else Right (angleFromFractionOfPi angleType (2 * numerator) denominator)
+    else Right ()
+
+||| The angle turns(n, d), the fraction n / d of 2 pi. It is exact, so its
+||| denominator must be in the range that checkTurnsDenominatorRange allows.
+export
+angleOfTurns : (angleType : TypPrimName) -> (numerator : Integer) -> (denominator : Integer) -> (denominatorSpan : SourceSpan) -> Either TypeError (Integer, Integer)
+angleOfTurns angleType numerator denominator denominatorSpan = do
+  checkTurnsDenominatorRange denominator denominatorSpan
+  Right (angleFromFractionOfPi angleType (2 * numerator) denominator)
 
 ||| The angle of numerator / denominator radians, for a positive denominator,
 ||| rounded once to the nearest step of the angle type. No number of radians but

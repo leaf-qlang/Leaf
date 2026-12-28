@@ -44,6 +44,7 @@ import Compiler.Frontend.TypeChecker.Phases.BodyCheck.JoinRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.CallRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.BuiltinCallRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.GateCallRules
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.MathCallRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ControlFlowRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.BindingRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.PendingOperations
@@ -164,37 +165,88 @@ mutual
       -- A direct call of a prelude function has rules of its own, decided by the function that
       -- the callee's symbol stands for, so a local or an item that shadows a prelude name is
       -- called as any other. A gate's type tells its rule, so a gate is called as any other
-      -- callee too. Of the rest, only the rule of Param is implemented so far. For any other
-      -- prelude function the callee is typed first, which reports `phase` as unsupported.
+      -- callee too. `phase` has no signature, and typing its name reports it as unsupported.
       ExprCall callee arguments =>
         case callee of
           MkAstNode calleeInfo _ (ExprPlace (PlaceName (MkAstNode _ _ calleeName))) => do
             checkerState <- get
             case map (.origin) (lookup calleeName.nameNodeSymbolId checkerState.typeTables.symbols) of
-              -- Param("name") has the type param. The Param symbol has no value type, so its
-              -- callee node is given the function type directly. A param is a compile-time
-              -- symbolic parameter, so its name must be static: any argument other than a direct
-              -- string literal is ParamNameNotStringLiteral at the argument, even one whose type
-              -- would fit, such as an element of an empty array or `loop {}`. The argument is
-              -- inferred first, so the errors inside it come first, a nested string literal
-              -- among them, and no open type is fixed to the internal string literal type.
-              Just (PreludeSymbol PreludeParam) =>
-                case arguments of
-                  [MkAstNode argumentInfo _ (ExprLiteral (MkAstNode _ _ (LiteralStringRaw _)))] => do
-                    recordExpressionType argumentInfo.nodeId TcStringLiteralType
-                    recordExpressionType calleeInfo.nodeId (TcFunctionType EffectClassical [] [TcStringLiteralType] (TcPrimitiveType TypPrimParam))
-                    recordCallResolution expressionInfo.nodeId (MkCallResolution (FunctionCall calleeName.nameNodeSymbolId) [ByValue])
-                    pure (TcPrimitiveType TypPrimParam)
-                  [argument] => do
-                    ignore (inferExpression argument)
-                    liftTypeError (ParamNameNotStringLiteral argument.astInfo.span)
-                  _ => liftTypeError (WrongArgumentCount 1 (length arguments) expressionInfo.span)
               Just (PreludeSymbol preludeFunction) =>
                 case preludeSignature preludeFunction of
                   Just (GateSignature _ _ _) => inferCallType expressionInfo callee arguments
-                  _ => do
-                    calleeType <- inferExpression callee
-                    ?inferCallTypePreludeFunctionCalleeHole
+                  -- As in Rust, where such a function is generic, the type of the first argument of
+                  -- a math function is that of every parameter and of the result, and so selects the
+                  -- overload. Each later argument is checked against it: `min(x, y)` with `x: i32`
+                  -- and `y: i64` is a TypeMismatch at `y`. A first argument that is an unsuffixed
+                  -- literal or has type `!` leaves the type open, for the second one to decide, as in
+                  -- `min(return, 1u8)`, or the type expected of the call, as in `let x: f32 =
+                  -- sin(0.5);`. typeMathArgument checks that the overload exists. When that waits for
+                  -- writeback, the argument whose rule was applied first gets the error, so the rule
+                  -- of a first argument of type `!`, which has no value, is applied last: when `x` in
+                  -- `min(return, x)` turns out to be a `bit`, the error is at `x`.
+                  Just (MathSignature parameterCount overloadTypes) => do
+                    checkArgumentCount expressionInfo.span parameterCount (length arguments)
+                    case arguments of
+                      [] => unreachable __FILE__ {function = "inferExpression"} {reason = "every math function takes at least one argument"}
+                      firstArgument :: laterArguments => do
+                        firstArgumentType <- inferSizedExpression firstArgument
+                        selectedType <- openTypeIfNever firstArgument.astInfo.span firstArgumentType
+                        resolvedFirstArgumentType <- resolveTcTypeThroughFixedVariables firstArgumentType
+                        let firstArgumentNeverFinishes =
+                              case resolvedFirstArgumentType of
+                                TcNeverType => True
+                                _ => False
+                        unless firstArgumentNeverFinishes $
+                          ignore (applyTypingRule (MathArgumentRule firstArgument.astInfo.span calleeName.nameNodeText overloadTypes selectedType))
+                        traverse_
+                          (\laterArgument => do
+                            checkExpression selectedType (assert_smaller arguments laterArgument)
+                            ignore (applyTypingRule (MathArgumentRule laterArgument.astInfo.span calleeName.nameNodeText overloadTypes selectedType)))
+                          laterArguments
+                        when firstArgumentNeverFinishes $
+                          ignore (applyTypingRule (MathArgumentRule firstArgument.astInfo.span calleeName.nameNodeText overloadTypes selectedType))
+                        let parameterTypes = map (\_ => selectedType) arguments
+                        recordExpressionType calleeInfo.nodeId (TcFunctionType EffectClassical [] parameterTypes selectedType)
+                        recordCallResolution expressionInfo.nodeId (MkCallResolution (FunctionCall calleeName.nameNodeSymbolId) (map (\_ => ByValue) arguments))
+                        pure selectedType
+                  -- Each argument of `turns(n, d)` selects the type of its own parameter, as
+                  -- typeTurnsArgument says. The result is an `angle32` unless an `angle64` is expected
+                  -- of the call, which giveTurnsCallItsExpectedAngleType then makes it. The range of the
+                  -- denominator is checked once every body is: see checkConstantTurnsDenominators.
+                  Just (TurnsSignature integerTypes) =>
+                    case arguments of
+                      [numerator, denominator] => do
+                        numeratorType <- inferExpression numerator
+                        checkUnaryOperationsWhereTypeIsExpected False numerator
+                        numeratorParameterType <- applyTypingRule (TurnsArgumentRule numerator.astInfo.span integerTypes numeratorType)
+                        denominatorType <- inferExpression denominator
+                        checkUnaryOperationsWhereTypeIsExpected False denominator
+                        denominatorParameterType <- applyTypingRule (TurnsArgumentRule denominator.astInfo.span integerTypes denominatorType)
+                        recordTurnsDenominator denominator
+                        let resultType = TcPrimitiveType TypPrimAngle32
+                        recordExpressionType calleeInfo.nodeId (TcFunctionType EffectClassical [] [numeratorParameterType, denominatorParameterType] resultType)
+                        recordCallResolution expressionInfo.nodeId (MkCallResolution (FunctionCall calleeName.nameNodeSymbolId) [ByValue, ByValue])
+                        pure resultType
+                      _ => liftTypeError (WrongArgumentCount 2 (length arguments) expressionInfo.span)
+                  -- Param("name") has the type param. The Param symbol has no value type, so its
+                  -- callee node is given the function type directly. A param is a compile-time
+                  -- symbolic parameter, so its name must be static: any argument other than a direct
+                  -- string literal is ParamNameNotStringLiteral at the argument, even one whose type
+                  -- would fit, such as an element of an empty array or `loop {}`. The argument is
+                  -- inferred first, so the errors inside it come first, a nested string literal
+                  -- among them, and no open type is fixed to the internal string literal type.
+                  Just ParamSignature =>
+                    case arguments of
+                      [MkAstNode argumentInfo _ (ExprLiteral (MkAstNode _ _ (LiteralStringRaw _)))] => do
+                        recordExpressionType argumentInfo.nodeId TcStringLiteralType
+                        recordExpressionType calleeInfo.nodeId (TcFunctionType EffectClassical [] [TcStringLiteralType] (TcPrimitiveType TypPrimParam))
+                        recordCallResolution expressionInfo.nodeId (MkCallResolution (FunctionCall calleeName.nameNodeSymbolId) [ByValue])
+                        pure (TcPrimitiveType TypPrimParam)
+                      [argument] => do
+                        ignore (inferExpression argument)
+                        liftTypeError (ParamNameNotStringLiteral argument.astInfo.span)
+                      _ => liftTypeError (WrongArgumentCount 1 (length arguments) expressionInfo.span)
+                  Nothing => inferExpression callee
               Just _ => inferCallType expressionInfo callee arguments
               Nothing => unreachable __FILE__ {function = "inferExpression"} {reason = "the callee name's symbol is not in the symbol table"}
           _ => inferCallType expressionInfo callee arguments
@@ -873,23 +925,23 @@ mutual
   ||| expectedTypeOfBorrowedOperand takes from the expected reference. A `!`, and a `-` on
   ||| anything but a literal, may pass the expected type on to their operand, as
   ||| inferExpressionGivingExpectedTypeToOpenType says, and are then checked, as every
-  ||| other construct is once inferred, with checkAssignabilityAndRecordCoercions. Every
-  ||| caller passes the expected type of a coercion site (such as an argument, an
-  ||| annotated `let`, an assigned value, a constant's initializer, a returned value, a
-  ||| `break` value or the right operand of a comparison) or of a part of one, so, as in
-  ||| Rust, a reference in a place is implicitly reborrowed where a reference is expected,
-  ||| and an exclusive one is recorded as such: `inc(rs[0])` borrows `&mut *rs[0]`. The
-  ||| explicit borrow's rule applies to a `&mut`: with `rs: &[&mut i32]` it is
-  ||| MutableBorrowThroughSharedReference at the place, as `inc(&mut *rs[0])` is. The
-  ||| place's own reference is the `&mut` that the expected type requires, and
-  ||| checkAssignabilityAndRecordCoercions checks any reference inside it, so only the
-  ||| references the place is reached through are checked here. When the expected type or
-  ||| the place's own type is still open, the place is moved instead, as in Rust; a move
-  ||| out of a place behind a reference is pass C's check. A coercion or a join just before
-  ||| may have decided the operand types of earlier operations, so these are completed before
-  ||| the expected type is read: with `a: [&[i32]; 1]`, a `k` whose type is open and `let mut
-  ||| t = (k, a[k]);`, the `u` in `t = (u, if c { &[1] } else { &[1, 2] });` decides the type
-  ||| of `k`, and so the one expected of the `if`.
+  ||| other construct is once inferred, with checkAssignabilityAndRecordCoercions. A direct
+  ||| call of `turns` returns the angle type that is expected of it. Every caller passes the
+  ||| expected type of a coercion site (such as an argument, an annotated `let`, an assigned
+  ||| value, a constant's initializer, a returned value, a `break` value or the right operand
+  ||| of a comparison) or of a part of one, so, as in Rust, a reference in a place is
+  ||| implicitly reborrowed where a reference is expected, and an exclusive one is recorded
+  ||| as such: `inc(rs[0])` borrows `&mut *rs[0]`. The explicit borrow's rule applies to a
+  ||| `&mut`: with `rs: &[&mut i32]` it is MutableBorrowThroughSharedReference at the place,
+  ||| as `inc(&mut *rs[0])` is. The place's own reference is the `&mut` that the expected
+  ||| type requires, and checkAssignabilityAndRecordCoercions checks any reference inside it,
+  ||| so only the references the place is reached through are checked here. When the expected
+  ||| type or the place's own type is still open, the place is moved instead, as in Rust; a
+  ||| move out of a place behind a reference is pass C's check. A coercion or a join just
+  ||| before may have decided the operand types of earlier operations, so these are completed
+  ||| before the expected type is read: with `a: [&[i32]; 1]`, a `k` whose type is open and
+  ||| `let mut t = (k, a[k]);`, the `u` in `t = (u, if c { &[1] } else { &[1, 2] });` decides
+  ||| the type of `k`, and so the one expected of the `if`.
   checkExpression : (expected : TcType) -> ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) ()
   checkExpression expectedType resolvedExpression@(MkAstNode expressionInfo expressionMetadata expressionNode) = do
     completePendingOperations
@@ -1032,7 +1084,8 @@ mutual
       -- is reached through no reference, so the reborrow check accepts it. Both types are
       -- resolved before the assignability check, which may fix an open one.
       _ => do
-        inferredType <- inferExpression resolvedExpression
+        typeWhereNoneIsExpected <- inferExpression resolvedExpression
+        inferredType <- giveTurnsCallItsExpectedAngleType expectedType resolvedExpression typeWhereNoneIsExpected
         resolvedInferredType <- resolveTcTypeThroughFixedVariables inferredType
         resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
         checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType inferredType

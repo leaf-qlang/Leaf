@@ -127,6 +127,17 @@ dereferencedPlace dereferencedReference = do
   referencePlace <- placeOf dereferencedReference
   pure ({ placeSteps $= (++ [DereferenceStep]) } referencePlace)
 
+||| The storage of the local variable or the parameter that a name names. An expression that
+||| is no constant context may name a local declared outside it, as `d` in `turns(1, d)`,
+||| which has no storage here: its value is known only as the program runs, so it is
+||| NotAConstantExpression at the name.
+storagePlaceOfLocal : (nameSpan : SourceSpan) -> (localName : ResolvedNameNode) -> Evaluation MachineResolvedPlace
+storagePlaceOfLocal nameSpan localName = do
+  memory <- get
+  case lookup localName.nameNodeSymbolId memory.currentScope.localStorageLocations of
+    Just _ => pure (localPlace nameSpan localName memory)
+    Nothing => Stop (Failed (NotAConstantExpression nameSpan))
+
 ||| The place that a place node of a local variable or a parameter names. A name's place is
 ||| the local's storage, and `placeSpan` is where a read of a local that holds no value yet
 ||| is reported.
@@ -134,8 +145,8 @@ placeOfNode : TypeTables -> (placeSpan : SourceSpan) -> PlaceNode ResolvedAstPha
 placeOfNode typeTables placeSpan placeNode =
   case placeNode of
     PlaceName (MkAstNode _ _ name) => do
-      memory <- get
-      pure (MkMachinePlace (localPlace placeSpan name memory) [])
+      localStoragePlace <- storagePlaceOfLocal placeSpan name
+      pure (MkMachinePlace localStoragePlace [])
     PlaceIndex indexedObject index => arrayElementPlace typeTables placeSpan indexedObject index
     PlaceTupleIndex indexedTuple tupleIndexRawText => tupleElementPlace typeTables indexedTuple tupleIndexRawText
     PlaceField _ _ => notImplemented __FILE__ {function = "placeOfNode"} {feature = "struct fields in constant evaluation"}
@@ -357,8 +368,9 @@ evaluateBeforeCoercions checkerState expression@(MkAstNode expressionInfo _ expr
             Nothing => Stop (Blocked name.nameNodeSymbolId)
         Just SymbolFunction => pure (MachineFunction name.nameNodeSymbolId)
         _ => do
+          localStoragePlace <- storagePlaceOfLocal expressionInfo.span name
           memory <- get
-          orStop (readPlace (localPlace expressionInfo.span name memory) memory)
+          orStop (readPlace localStoragePlace memory)
     ExprPlace _ => valueAtOwnPlace
     ExprPath _ => notImplemented __FILE__ {function = "evaluateBeforeCoercions"} {feature = "paths in constant evaluation"}
     ExprBuiltin _ => unreachable __FILE__ {function = "evaluateBeforeCoercions"} {reason = "pass B accepts a builtin only as a callee"}

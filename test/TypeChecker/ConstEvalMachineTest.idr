@@ -986,7 +986,7 @@ blockOfUnitStatements statementCount finalExpression =
 ||| The value of a hand-built expression, or the first error, shown.
 handBuiltExpressionOutcome : ResolvedExpr -> Either String TestConstValue
 handBuiltExpressionOutcome expression =
-  let checkerState = MkTypeCheckerState emptyTypeTables emptyInferenceState empty empty empty empty
+  let checkerState = MkTypeCheckerState emptyTypeTables emptyInferenceState empty empty empty empty []
   in case evaluateConstantExpression checkerState expression of
        Left (Failed typeError) => Left (show typeError)
        Left (Blocked (MkSymbolId symbolNumber)) => Left ("blocked on symbol " ++ show symbolNumber)

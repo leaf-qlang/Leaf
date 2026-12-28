@@ -25,7 +25,8 @@ import Compiler.Frontend.TypeChecker.TypeError
 -- Constant evaluation
 --------------------------------------------------------------------------------
 -- Evaluates a checked expression that ConstEligibility finds const-eligible: a
--- constant's initializer, an array length or a repeat count. The interpreter
+-- constant's initializer, an array length or a repeat count, or a part of a body
+-- whose value a check needs, such as the denominator of `turns`. The interpreter
 -- keeps its state apart from TypeCheckerState. A call's scope maps the SymbolId of
 -- each local to a location in storage, where the local's value is read and
 -- written. Calls share storage and fuel, but each gets its own bindings. Blocks
@@ -100,7 +101,10 @@ constEvaluationStepBudget = 1000000
 ||| a value, it stops with an error or on a symbol that is not checked yet, or
 ||| the step budget runs out, which is ConstEvaluationLimitExceeded at the
 ||| expression. The value comes with the memory, whose storage its references
-||| reach, and the fuel left.
+||| reach, and the fuel left. A jump that leaves the expression gives it no
+||| value, so it is NotAConstantExpression at the expression. A constant context
+||| holds no such jump, since it is rejected before evaluation, but a part of a
+||| body may, as in `turns(1, return)`.
 runEvaluation : TypeCheckerState -> (evaluatedExpression : ResolvedExpr) -> Either CheckFailure (MachineValue, MachineMemory, Nat)
 runEvaluation checkerState evaluatedExpression =
   run constEvaluationStepBudget (evaluateExpression checkerState evaluatedExpression) NothingLeft (MkMachineMemory (MkMachineScope empty []) empty 0)
@@ -130,7 +134,10 @@ runEvaluation checkerState evaluatedExpression =
         NothingLeft => Right (result, memory, fuel)
         ContinueWith withResult laterWork => run fuel (withResult result) laterWork memory
         ReleaseBlockStorage enclosingScope laterWork => run fuel (Produce result) laterWork (releaseScopeStorage enclosingScope memory)
-        FinishCall _ _ => unreachable __FILE__ {function = "runEvaluation"} {reason = "the desugarer ends every function body with a return, so a call ends by a return, never with its body's value"}
+        FinishCall _ _ => unreachable
+                            __FILE__
+                            {function = "runEvaluation"}
+                            {reason = "the desugarer ends every function body with a return, so a call ends by a return, never with its body's value"}
         RepeatLoopBody loopBody _ => run fuel loopBody pendingWork memory
     run (S fuel) (JumpOut jump) pendingWork memory =
       case (pendingWork, jump) of
@@ -141,7 +148,7 @@ runEvaluation checkerState evaluatedExpression =
         (RepeatLoopBody _ laterWork, BreakJump breakValue) => run fuel (Produce breakValue) laterWork memory
         (RepeatLoopBody loopBody laterWork, ContinueJump) => run fuel loopBody (RepeatLoopBody loopBody laterWork) memory
         (RepeatLoopBody _ laterWork, ReturnJump _) => run fuel (JumpOut jump) laterWork memory
-        (NothingLeft, _) => unreachable __FILE__ {function = "runEvaluation"} {reason = "a return, break or continue that would leave a constant expression is rejected before evaluation"}
+        (NothingLeft, _) => Left (Failed (NotAConstantExpression evaluatedExpression.astInfo.span))
 
 --------------------------------------------------------------------------------
 -- Publishing the result
@@ -188,7 +195,9 @@ constValueOfMachineValue evaluatedExpressionSpan finishedMemory (S remainingDept
 
 ||| Evaluates a checked expression with fresh local storage and one step budget,
 ||| following the types and coercions pass B recorded. An expression that is not
-||| const-eligible is NotAConstantExpression and is not evaluated. A missing
+||| const-eligible is NotAConstantExpression and is not evaluated. The expression
+||| may also be a part of a body, which is NotAConstantExpression when its value
+||| depends on a local declared outside it or when it jumps out of itself. A missing
 ||| constant value or unchecked callee blocks only when reached. Publishing the
 ||| result takes steps from the same budget.
 export

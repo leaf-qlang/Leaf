@@ -62,6 +62,7 @@ data TypeError
   | RepeatedElementNotCopyable LeafType SourceSpan             -- element type, ex: [q; 3] with q: qbit
   | NotARange TcType SourceSpan                                -- type of a rev operand that is not a range, ex: rev(5)
   | NotAnArrayOrSlice TcType SourceSpan                        -- type of a len operand that is neither an array nor a slice, ex: len(5)
+  | InvalidMathArgument String TcType SourceSpan               -- math function, type of an argument that none of its overloads takes, ex: abs(5u8) or sin(true)
   | MissingRangeEndpoint String SourceSpan                     -- construct needing the endpoint (rev or for), ex: rev(1..)
   | BackwardsRange Integer RangeOperator Integer SourceSpan    -- start, operator, end, ex: &a[3..=1]
   | WrongPatternArity Nat Nat SourceSpan                       -- value's element count, pattern's element count
@@ -167,6 +168,8 @@ showTypeError typeError =
       at sourceSpan $ "Expected a range, but found a value of type '" ++ show operandType ++ "'."
     NotAnArrayOrSlice operandType sourceSpan =>
       at sourceSpan $ "Expected an array or a slice, but found a value of type '" ++ show operandType ++ "'."
+    InvalidMathArgument functionName argumentType sourceSpan =>
+      at sourceSpan $ "The function '" ++ functionName ++ "' cannot be applied to a value of type '" ++ show argumentType ++ "'."
     MissingRangeEndpoint constructName sourceSpan =>
       at sourceSpan $ "The range is missing an endpoint that '" ++ constructName ++ "' needs."
     BackwardsRange rangeStart rangeOperator rangeEnd sourceSpan =>

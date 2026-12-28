@@ -17,6 +17,7 @@ import Compiler.Frontend.Token
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.AggregateRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ControlFlowRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.GateCallRules
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.MathCallRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.OperatorRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ReferenceRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Unification
@@ -47,6 +48,8 @@ answerOfTypingRule typingRule =
     ForIterationRule iterableSpan iterableType => typeForIteration iterableSpan iterableType
     ValueHeldByValueRule valueSpan valueType => typeValueHeldByValue valueSpan valueType
     GateAngleRule argumentSpan argumentType => typeGateAngle argumentSpan argumentType
+    MathArgumentRule argumentSpan functionName overloadTypes argumentType => typeMathArgument argumentSpan functionName overloadTypes argumentType
+    TurnsArgumentRule argumentSpan integerTypes argumentType => typeTurnsArgument argumentSpan integerTypes argumentType
 
 spanOfTypingRule : TypingRule -> SourceSpan
 spanOfTypingRule typingRule =
@@ -62,6 +65,8 @@ spanOfTypingRule typingRule =
     ForIterationRule iterableSpan _ => iterableSpan
     ValueHeldByValueRule valueSpan _ => valueSpan
     GateAngleRule argumentSpan _ => argumentSpan
+    MathArgumentRule argumentSpan _ _ _ => argumentSpan
+    TurnsArgumentRule argumentSpan _ _ => argumentSpan
 
 ||| The type of an operation's result while its rule waits for a type. A comparison is `bool`
 ||| whatever its operands are, and the result of a compound assignment goes into the assigned
