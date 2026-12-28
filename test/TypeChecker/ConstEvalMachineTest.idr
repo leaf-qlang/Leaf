@@ -338,6 +338,44 @@ angleTests = Test.do
         , ("R", ConstReference (ConstAngle 1467945251641000613 2305843009213693952))
         , ("D", ConstAngle 0 1) ])
 
+-- The prelude functions that are const. ConstEvalTest covers their results for ordinary arguments.
+constantMathTests : List TestResult
+constantMathTests = Test.do
+  test "abs of a signed minimum is ArithmeticOverflow at the call" $
+    map constantValuesOutcome
+      [ "const A: i8 = abs(-128);"
+      , "const A: i64 = { let m = -9223372036854775808; abs(m) };" ]
+      `shouldBe`
+      [ Left (show (ArithmeticOverflow i8 (spanAt 1 15)))
+      , Left (show (ArithmeticOverflow i64 (spanAt 1 48))) ]
+
+  test "abs of -0.0 is 0.0" $
+    constantValuesOutcome "const A: f64 = abs(-0.0); const B: f32 = abs(-0.0);"
+      `shouldBe` Right (expectedConstantValues [("A", ConstFloat 0.0), ("B", ConstFloat 0.0)])
+
+  test "min and max of a NaN and a number are the number" $
+    constantValuesOutcome "const NAN: f64 = 0.0 / 0.0; const A: f64 = min(NAN, 1.0); const B: f64 = min(1.0, NAN); const C: f64 = max(NAN, 1.0); const D: f64 = max(1.0, NAN); const E: f32 = min(0.0 / 0.0, 1.0);"
+      `shouldBe` Right (expectedConstantValues
+        [ ("NAN", ConstFloat (0.0 / 0.0))
+        , ("A", ConstFloat 1.0), ("B", ConstFloat 1.0), ("C", ConstFloat 1.0), ("D", ConstFloat 1.0), ("E", ConstFloat 1.0) ])
+
+  test "min and max of 0.0 and -0.0 are the left operand" $
+    constantValuesOutcome "const A: f64 = min(0.0, -0.0); const B: f64 = min(-0.0, 0.0); const C: f64 = max(0.0, -0.0); const D: f64 = max(-0.0, 0.0);"
+      `shouldBe` Right (expectedConstantValues
+        [("A", ConstFloat 0.0), ("B", ConstFloat (negate 0.0)), ("C", ConstFloat 0.0), ("D", ConstFloat (negate 0.0))])
+
+  -- Pass B checks a denominator only when it is constant, which the parameter `d` is not, so
+  -- only the evaluation of a call can report it.
+  test "a turns denominator that a const fn takes as a parameter must be in 1..2^62" $
+    map (\denominator => constantValuesOutcome "const fn slice(d: i64) -> angle64 { turns(1, d) } const A: angle64 = slice(\{denominator});")
+      ["4", "4611686018427387904", "0", "-4", "4611686018427387905"]
+      `shouldBe`
+      [ Right (expectedConstantValues [("A", ConstAngle 1 2)])
+      , Right (expectedConstantValues [("A", ConstAngle 1 2305843009213693952)])
+      , Left (show (TurnsDenominatorOutOfRange 0 (spanAt 1 46)))
+      , Left (show (TurnsDenominatorOutOfRange (-4) (spanAt 1 46)))
+      , Left (show (TurnsDenominatorOutOfRange 4611686018427387905 (spanAt 1 46))) ]
+
 -- An assignment writes a local's storage location, so every later read sees it.
 mutableLocalTests : List TestResult
 mutableLocalTests = Test.do
@@ -794,6 +832,38 @@ sliceAndRangeTests = Test.do
     constantValuesOutcome "const A: i32 = { let s: &[i32] = &[7, 8]; let c = false; let r = [s, if c { &[1] } else { &[2, 3] }]; r[0][1] * 10 + r[1][1] }; const B: i32 = { let s: &[i32] = &[7, 8]; let r = [(s, 1), (&[4, 5, 6], 2)]; r[1].0[2] * 10 + r[1].1 }; const C: i32 = { let s: &[i32] = &[7, 8]; let c = false; let r = loop { if c { break s; } break if c { &[1] } else { &[2, 3] }; }; r[1] };"
       `shouldBe` Right (expectedConstantValues [("A", ConstInteger 83), ("B", ConstInteger 62), ("C", ConstInteger 3)])
 
+-- `len` measures the place that its operand names, so an operand without a value of its own,
+-- such as `a[1..3]`, has a length too.
+lengthTests : List TestResult
+lengthTests = Test.do
+  test "len of a bare slice is the number of elements that the slice covers" $
+    constantValuesOutcome "const A: usize = { let a = [1, 2, 3, 4, 5]; len(a[1..3]) }; const B: usize = { let a = [1, 2, 3, 4, 5]; let s = &a[1..]; len(s[2..]) }; const C: usize = { let a = [1, 2, 3, 4, 5]; len(a[2..2]) };"
+      `shouldBe` Right (expectedConstantValues [("A", ConstInteger 2), ("B", ConstInteger 2), ("C", ConstInteger 0)])
+
+  test "len reaches an array or a slice through any number of references" $
+    constantValuesOutcome "const A: usize = { let a = [1, 2, 3]; let r = &a; len(&r) }; const B: usize = { let a = [1, 2, 3]; let s = &a[1..]; let r = &s; len(&r) }; const R: &[u8; 4] = &[5, 6, 7, 8]; const C: usize = len(&R);"
+      `shouldBe` Right (expectedConstantValues
+        [ ("A", ConstInteger 3), ("B", ConstInteger 2)
+        , ("R", ConstReference (ConstArray (arrayValueOfElements (map ConstInteger [5, 6, 7, 8])))), ("C", ConstInteger 4) ])
+
+  test "len of a local that holds no value is UninitializedPlace at its name" $
+    map constantValuesOutcome
+      [ "const N: usize = { let a: [i32; 3]; len(a) };"
+      , "const N: usize = { let a: [i32; 3]; len(&a) };"
+      , "const N: usize = { let s: &[i32]; len(s) };" ]
+      `shouldBe`
+      [ Left (show (UninitializedPlace "a" (spanAt 1 41)))
+      , Left (show (UninitializedPlace "a" (spanAt 1 42)))
+      , Left (show (UninitializedPlace "s" (spanAt 1 39))) ]
+
+  test "len evaluates its operand, once" $
+    constantValuesOutcome "const A: usize = { let mut i = 0usize; let n = len({ i += 1; [7, 8] }); n * 10 + i }; const B: usize = { let a = [1, 2, 3, 4]; let mut i = 0usize; let n = len(a[{ i += 1; i }..]); n * 10 + i };"
+      `shouldBe` Right (expectedConstantValues [("A", ConstInteger 21), ("B", ConstInteger 31)])
+
+  test "arithmetic on the result of len overflows as usize" $
+    constantValuesOutcome "const N: usize = len([1, 2, 3]) - 4;"
+      `shouldBe` Left (show (ArithmeticOverflow usize (spanAt 1 18)))
+
 -- As in Rust, an element index reads the references on its object's path when
 -- the element is used, after the index is evaluated, while a range index
 -- borrows its object before the range is evaluated. Each index below changes a
@@ -1075,6 +1145,7 @@ runConstEvalMachineTests =
     , castTests
     , floatTests
     , angleTests
+    , constantMathTests
     , mutableLocalTests
     , controlFlowTests
     , aggregateTests
@@ -1082,6 +1153,7 @@ runConstEvalMachineTests =
     , constFunctionTests
     , referenceTests
     , sliceAndRangeTests
+    , lengthTests
     , referenceReadOrderTests
     , publishedReferenceTests
     , stepBudgetTests

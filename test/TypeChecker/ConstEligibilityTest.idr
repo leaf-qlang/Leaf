@@ -12,8 +12,7 @@ import TypeChecker.Helper
 -- Static const eligibility
 --------------------------------------------------------------------------------
 -- Each program runs passes A and B, in which the eligibility walk visits every
--- constant initializer and every const fn body. Builtins and controlled callables
--- cannot be checked by pass B yet, so their eligibility is not tested here.
+-- constant initializer and every const fn body.
 --------------------------------------------------------------------------------
 
 eligibleFormTests : List TestResult
@@ -50,6 +49,24 @@ eligibleCallTests = Test.do
 
   test "a const user function shadowing sin is const" $
     signaturesAndBodiesOutcome "const fn sin(x: u32) -> u32 { x + 1 } const N: u32 = sin(2);" `shouldBe` accepted
+
+  test "min, abs and turns are const, whichever overload the call selects" $
+    map signaturesAndBodiesOutcome
+      [ "const A: i32 = min(3, 4);"
+      , "const A: f32 = min(1.5, 2.5);"
+      , "const A: i64 = abs(-3);"
+      , "const A: f64 = abs(-2.5);"
+      , "const A: angle32 = turns(1, 4);"
+      , "const A: angle64 = turns(1u8, 4u8);" ]
+      `shouldBe` replicate 6 accepted
+
+  test "len is const, for an array, a slice and a parameter" $
+    map signaturesAndBodiesOutcome
+      [ "const N: usize = len([1, 2, 3]);"
+      , "const A: [i32; 3] = [1, 2, 3]; const N: usize = len(A[1..]);"
+      , "const fn f(xs: &[i32]) -> usize { len(xs) }"
+      , "const A: [i32; 3] = [1, 2, 3]; fn f() { let b = [0; len(A)]; }" ]
+      `shouldBe` replicate 4 accepted
 
   -- Whether the call is const depends on the prelude function, not on the types of the arguments.
   test "a const call of a prelude function with an argument that never finishes is const" $
@@ -103,6 +120,33 @@ ineligibleTests = Test.do
     signaturesAndBodiesOutcome "const P: param = Param(\"p\");"
       `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 18))
 
+  test "sqrt, exp, the logarithms and the trigonometric functions are not const" $
+    map (\mathFunction => signaturesAndBodiesOutcome "const S: f64 = \{mathFunction}(1.0);")
+      ["sin", "cos", "tan", "asin", "acos", "atan", "exp", "ln", "log2", "log10", "sqrt"]
+      `shouldBe` replicate 11 (rejectedWith (NotAConstantExpression (spanAt 1 16)))
+
+  test "rev is not const, even when its result is unused, and is reported before its argument" $
+    map signaturesAndBodiesOutcome
+      [ "const fn f() -> u32 { let r = rev(0..3); 1 }"
+      , "const N: u32 = { rev(0..3); 1 };"
+      , "fn g() -> i32 { 1 } const fn f() -> u32 { rev(0..g()); 1 }" ]
+      `shouldBe`
+      [ rejectedWith (NotAConstantExpression (spanAt 1 31))
+      , rejectedWith (NotAConstantExpression (spanAt 1 18))
+      , rejectedWith (NotAConstantExpression (spanAt 1 43)) ]
+
+  test "measr, reset, discard and barrier are not const" $
+    map signaturesAndBodiesOutcome
+      [ "const fn f(q: &qbit) { measr(q); }"
+      , "const fn f(q: &qbit) { reset(q); }"
+      , "const fn f(q: qbit) { discard(q); }"
+      , "const fn f() { barrier(); }" ]
+      `shouldBe`
+      [ rejectedWith (NotAConstantExpression (spanAt 1 24))
+      , rejectedWith (NotAConstantExpression (spanAt 1 24))
+      , rejectedWith (NotAConstantExpression (spanAt 1 23))
+      , rejectedWith (NotAConstantExpression (spanAt 1 16)) ]
+
   test "a gate call is not const, whether the gate is named, held by a value or controlled" $
     map signaturesAndBodiesOutcome
       [ "const fn f(q: &qbit) { H(q); }"
@@ -120,6 +164,18 @@ ineligibleTests = Test.do
   test "a non-const argument of a const call is rejected" $
     signaturesAndBodiesOutcome "const fn g(x: u32) -> u32 { x } fn h() -> u32 { 1 } const N: u32 = g(h());"
       `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 70))
+
+  test "a non-const argument of a const prelude function or of len is rejected" $
+    map signaturesAndBodiesOutcome
+      [ "fn g() -> i32 { 1 } const N: i32 = min(1, g());"
+      , "const A: f64 = abs(sin(1.0));"
+      , "fn g() -> i64 { 1 } const A: angle64 = turns(g(), 4);"
+      , "fn g() -> [i32; 3] { [1, 2, 3] } const N: usize = len(g());" ]
+      `shouldBe`
+      [ rejectedWith (NotAConstantExpression (spanAt 1 43))
+      , rejectedWith (NotAConstantExpression (spanAt 1 20))
+      , rejectedWith (NotAConstantExpression (spanAt 1 46))
+      , rejectedWith (NotAConstantExpression (spanAt 1 55)) ]
 
   test "a non-const call in an argument that never finishes is rejected" $
     map signaturesAndBodiesOutcome

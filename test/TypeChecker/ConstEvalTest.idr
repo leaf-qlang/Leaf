@@ -61,10 +61,9 @@ constantValueTests = Test.do
     signaturesAndBodiesOutcome "const fn second(xs: &[u32]) -> u32 { xs[1] } const A: [u32; 3] = [4, 5, 6]; fn f() { let a: [i32; second(&A) as usize] = [0; 5]; }"
       `shouldBe` accepted
 
-  -- Waits for step 11 (qalloc and discard).
-  -- test "a qalloc count is evaluated" $
-  --   signaturesAndBodiesOutcome "const N: u32 = 1 + 1; fn f() { let qs: [qbit; 2] = qalloc(N as usize); discard(qs); }"
-  --     `shouldBe` accepted
+  test "a qalloc count is evaluated" $
+    signaturesAndBodiesOutcome "const N: u32 = 1 + 1; fn f() { let qs: [qbit; 2] = qalloc(N as usize); discard(qs); }"
+      `shouldBe` accepted
 
 -- Statements and control flow in constants
 constantControlFlowTests : List TestResult
@@ -125,24 +124,21 @@ constantStorageTests = Test.do
     signaturesAndBodiesOutcome "const fn bump(xs: &mut [u32; 1]) { xs[0] += 1; } const fn count() -> u32 { let mut a = [1]; bump(&mut a); bump(&mut a); a[0] } fn f() { let a: [i32; count() as usize] = [0; 3]; }"
       `shouldBe` accepted
 
-  -- Waits for step 11 (len).
-  -- test "constant slicing uses a range value stored in a local" $
-  --   signaturesAndBodiesOutcome "const fn select() -> usize { let a = [1, 4, 8, 16]; let range = 1usize..3usize; let s = &a[range]; s[0] + len(s) } fn f() { let a: [i32; select()] = [0; 6]; }"
-  --     `shouldBe` accepted
+  test "constant slicing uses a range value stored in a local" $
+    signaturesAndBodiesOutcome "const fn select() -> usize { let a = [1, 4, 8, 16]; let range = 1usize..3usize; let s = &a[range]; s[0] + len(s) } fn f() { let a: [i32; select()] = [0; 6]; }"
+      `shouldBe` accepted
 
-  -- Waits for step 11 (len).
-  -- test "an exported constant slice retains its storage and extent" $
-  --   signaturesAndBodiesOutcome "const A: [usize; 3] = [2, 3, 4]; const S: &[usize] = &A[1..]; const N: usize = S[0] + len(S); fn f() { let a: [i32; N] = [0; 5]; }"
-  --     `shouldBe` accepted
+  test "an exported constant slice retains its storage and extent" $
+    signaturesAndBodiesOutcome "const A: [usize; 3] = [2, 3, 4]; const S: &[usize] = &A[1..]; const N: usize = S[0] + len(S); fn f() { let a: [i32; N] = [0; 5]; }"
+      `shouldBe` accepted
 
   test "a reference nested in an exported constant tuple remains usable" $
     signaturesAndBodiesOutcome "const A: [u32; 3] = [2, 3, 4]; const T: (&[u32], usize) = (&A, 1); const N: u32 = T.0[T.1]; fn f() { let a: [i32; N as usize] = [0; 3]; }"
       `shouldBe` accepted
 
-  -- Waits for step 11 (len).
-  -- test "a const function can return a slice borrowed from its argument" $
-  --   signaturesAndBodiesOutcome "const fn tail(xs: &[usize]) -> &[usize] { &xs[1..] } const A: [usize; 3] = [2, 3, 4]; const S: &[usize] = tail(&A); fn f() { let a: [i32; S[0] + len(S)] = [0; 5]; }"
-  --     `shouldBe` accepted
+  test "a const function can return a slice borrowed from its argument" $
+    signaturesAndBodiesOutcome "const fn tail(xs: &[usize]) -> &[usize] { &xs[1..] } const A: [usize; 3] = [2, 3, 4]; const S: &[usize] = tail(&A); fn f() { let a: [i32; S[0] + len(S)] = [0; 5]; }"
+      `shouldBe` accepted
 
   test "a constant can publish a function identity for a runtime call" $
     signaturesAndBodiesOutcome "classical fn inc(x: u32) -> u32 { x + 1 } const F: classical fn(x: u32) -> u32 = inc; fn f(x: u32) -> u32 { F(x) }"
@@ -374,43 +370,35 @@ constantMathValueTests = Test.do
 -- ConstEligibilityTest covers the other rules.
 constEligibilityTests : List TestResult
 constEligibilityTests = Test.do
-  -- Waits for step 11 (qalloc).
-  -- test "a quantum operation is not allowed in a constant" $
-  --   signaturesAndBodiesOutcome "const N: u32 = { let q = qalloc(); 1 };"
-  --     `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 26))
+  test "a quantum operation is not allowed in a constant" $
+    signaturesAndBodiesOutcome "const N: u32 = { let q = qalloc(); 1 };"
+      `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 26))
 
-  -- Waits for step 11 (qalloc and discard).
-  -- test "a quantum operation is not allowed in a const fn" $
-  --   signaturesAndBodiesOutcome "const fn f() -> u32 { let q = qalloc(); discard(q); 1 }"
-  --     `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 31))
+  test "a quantum operation is not allowed in a const fn" $
+    signaturesAndBodiesOutcome "const fn f() -> u32 { let q = qalloc(); discard(q); 1 }"
+      `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 31))
 
-  -- Waits for step 11 (prelude functions).
-  -- test "abs, min, max, floor, ceil and round are const" $
-  --   signaturesAndBodiesOutcome "const A: f64 = abs(-2.0) + min(1.0, 2.0) + max(1.0, 2.0) + floor(1.5) + ceil(1.5) + round(1.5); const N: u32 = max(3, 4) + min(5, 6); fn f() { let a: [i32; N as usize] = [0; 9]; }"
-  --     `shouldBe` accepted
+  test "abs, min, max, floor, ceil and round are const" $
+    signaturesAndBodiesOutcome "const A: f64 = abs(-2.0) + min(1.0, 2.0) + max(1.0, 2.0) + floor(1.5) + ceil(1.5) + round(1.5); const N: u32 = max(3, 4) + min(5, 6); fn f() { let a: [i32; N as usize] = [0; 9]; }"
+      `shouldBe` accepted
 
-  -- Waits for step 11 (prelude functions).
-  -- test "sin is not const" $
-  --   signaturesAndBodiesOutcome "const S: f64 = sin(1.0);"
-  --     `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 16))
+  test "sin is not const" $
+    signaturesAndBodiesOutcome "const S: f64 = sin(1.0);"
+      `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 16))
 
-  -- Waits for step 11 (prelude functions).
-  -- test "sqrt is not const" $
-  --   signaturesAndBodiesOutcome "const S: f64 = sqrt(4.0);"
-  --     `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 16))
+  test "sqrt is not const" $
+    signaturesAndBodiesOutcome "const S: f64 = sqrt(4.0);"
+      `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 16))
 
-  -- Waits for step 11 (prelude functions).
-  -- test "turns is const" $
-  --   signaturesAndBodiesOutcome "const QUARTER: angle64 = turns(1, 4);" `shouldBe` accepted
+  test "turns is const" $
+    signaturesAndBodiesOutcome "const QUARTER: angle64 = turns(1, 4);" `shouldBe` accepted
 
-  -- Waits for step 11 (len).
-  -- test "len is const" $
-  --   signaturesAndBodiesOutcome "const N: usize = len([1, 2, 3]); fn f() { let a: [i32; N] = [0; 3]; }" `shouldBe` accepted
+  test "len is const" $
+    signaturesAndBodiesOutcome "const N: usize = len([1, 2, 3]); fn f() { let a: [i32; N] = [0; 3]; }" `shouldBe` accepted
 
-  -- Waits for step 11 (rev).
-  -- test "rev is excluded from constant evaluation even when its result is unused" $
-  --   signaturesAndBodiesOutcome "const fn f() -> u32 { let r = rev(0..3); 1 }"
-  --     `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 31))
+  test "rev is excluded from constant evaluation even when its result is unused" $
+    signaturesAndBodiesOutcome "const fn f() -> u32 { let r = rev(0..3); 1 }"
+      `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 31))
 
   test "a const user function shadowing sin uses its own const eligibility" $
     signaturesAndBodiesOutcome "const fn sin(x: u32) -> u32 { x + 1 } const N: u32 = sin(2); fn f() { let a: [i32; N as usize] = [0; 3]; }"
@@ -552,7 +540,7 @@ runConstEvalTests =
     , constantEvaluationOrderTests
     , constantArithmeticTests
     , constantCastTests
-    -- , constantMathValueTests  -- waits for step 11 (prelude functions)
+    , constantMathValueTests
     , constEligibilityTests
     , constantLimitTests
     , usizeConstantTests
