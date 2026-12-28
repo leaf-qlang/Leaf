@@ -18,7 +18,7 @@ let bs = measr(qs);
 - Measuring borrowed qubits makes the qubit variable(s) usable later in the program:
 ```leaf
 let b : bit = measr(&q);
-let bs: [bit; 3] = measr(&q1, &q2, &q3);
+let (b1, b2, b3): (bit, bit, bit) = measr(&q1, &q2, &q3);
 let bs = measr(&qs);
 ```
 

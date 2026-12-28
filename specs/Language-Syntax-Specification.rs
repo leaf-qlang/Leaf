@@ -1380,8 +1380,10 @@ let b : bit = measr(&q);
 
 // measuring multiple qubits:
 let (b1, b2, b3): (bit, bit, bit) = measr(q1, q2, q3);
-// measuring multiple qubits wiyh inferred types:
+// measuring multiple qubits with inferred types:
 let (b1, b2, b3) = measr(q1, q2, q3);
+// measuring multiple borrowed qubits, which also returns a tuple of bits and not an array:
+let (b1, b2, b3): (bit, bit, bit) = measr(&q1, &q2, &q3);
 
 let qs: [qbit; 3] = qalloc(3);
 // qubits are consumed permanently
