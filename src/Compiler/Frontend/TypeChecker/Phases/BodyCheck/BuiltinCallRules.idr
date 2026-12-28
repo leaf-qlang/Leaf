@@ -296,6 +296,7 @@ checkTypedQbitArgument parameterType argument argumentType = do
 
 ||| The type of the values that a call returns for its arguments, in order: the value's own
 ||| type for one, and a tuple for several.
+export
 typeOfReturnedValues : (valueTypes : List TcType) -> TcType
 typeOfReturnedValues [] = TcUnitType
 typeOfReturnedValues [valueType] = valueType

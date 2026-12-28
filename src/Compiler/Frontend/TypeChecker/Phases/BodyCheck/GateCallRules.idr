@@ -59,6 +59,37 @@ checkTypedGateQbitArgument qbitPassing (argument, argumentType) = do
   checkTypedQbitArgument parameterType argument argumentType
   pure parameterType
 
+||| The qbit arguments of a gate call that are typed so far, the controls of a controlled gate
+||| included. The first argument whose type is known selects the owned or the borrowed form.
+public export
+data TypedQbitArguments : Type where
+  NoFormSelected : (typedArguments : List (ResolvedExpr, TcType)) -> TypedQbitArguments                    -- arguments to check once the form is known
+  FormSelected : (qbitPassing : ArgumentPassing) -> (parameterTypes : List TcType) -> TypedQbitArguments   -- types of the parameters, which the arguments fit
+
+||| Finds the form that the qbit arguments typed so far select, as
+||| qbitPassingSelectedByArgumentsSoFar says, and checks each of them against it. When none
+||| of them selects a form, they are left to be checked later.
+export
+findFormAndCheckTypedQbitArguments : (typedArguments : List (ResolvedExpr, TcType)) -> StateT TypeCheckerState (Either CheckFailure) TypedQbitArguments
+findFormAndCheckTypedQbitArguments typedArguments = do
+  maybeSelectedPassing <- qbitPassingSelectedByArgumentsSoFar (map snd typedArguments)
+  case maybeSelectedPassing of
+    Nothing => pure (NoFormSelected typedArguments)
+    Just qbitPassing => do
+      parameterTypes <- traverse (checkTypedGateQbitArgument qbitPassing) typedArguments
+      pure (FormSelected qbitPassing parameterTypes)
+
+||| Decides the final form of a call and the types of its qbit parameters, once all its qbit
+||| arguments are typed. When no argument has selected a form, qbitPassingSelectedByArguments
+||| decides it, and the arguments are checked against it.
+export
+decideFinalFormAndQbitParameterTypes : (qbitArguments : TypedQbitArguments) -> StateT TypeCheckerState (Either CheckFailure) (ArgumentPassing, List TcType)
+decideFinalFormAndQbitParameterTypes (FormSelected qbitPassing parameterTypes) = pure (qbitPassing, parameterTypes)
+decideFinalFormAndQbitParameterTypes (NoFormSelected typedArguments) = do
+  qbitPassing <- qbitPassingSelectedByArguments (map snd typedArguments)
+  parameterTypes <- traverse (checkTypedGateQbitArgument qbitPassing) typedArguments
+  pure (qbitPassing, parameterTypes)
+
 ||| The type recorded for the callee of a gate call: the function type of this one call, such
 ||| as `unitary fn(&qbit) -> ()` for the `H` of `H(&q)`. A callee that is a reference to a
 ||| gate keeps its references around that type.

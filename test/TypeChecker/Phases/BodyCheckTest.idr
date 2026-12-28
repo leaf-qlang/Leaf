@@ -5411,6 +5411,392 @@ controlTests = Test.do
     signaturesAndBodiesOutcome "fn f(c: qbit, q: qbit) -> (qbit, qbit) { ctrl(c).apply(RX)(0.5, q) }"
       `shouldBe` accepted
 
+  test "written references and reference-typed values both select the borrowed form" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(a: qbit, b: &qbit, t: qbit) { let u: () = ctrl(&a, b).apply(H)(&t); let u: () = ctrl(b).apply(H)(&t); }"
+      , "fn f(qs: [qbit; 3]) { for i in 0..2 { ctrl(&qs[i]).on(bs\"0\").apply(X)(&qs[2]); } }"
+      , "fn f(qs: &[qbit], t: &qbit) { for q in qs { ctrl(q).apply(X)(t); } }"
+      , "fn f(p: & &qbit, q: &qbit) { ctrl(p).apply(X)(q); ctrl(q).apply(X)(p); }" ]
+      `shouldBe` replicate 4 accepted
+
+  test "the first control selects the form of the later controls and of a gate's targets" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(a: qbit, t: qbit) { ctrl(a).apply(X)(&t); }"
+      , "fn f(a: &qbit, b: qbit, t: &qbit) { ctrl(a, b).apply(X)(t); }"
+      , "fn f(a: qbit, b: &qbit, t: qbit) { ctrl(a, b).apply(X)(t); }"
+      , "fn f(c: &qbit, a: &qbit, b: qbit) { ctrl(c).apply(CX)(a, b); }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch linearQbit qbitRef (spanAt 1 43))
+      , rejectedWith (TypeMismatch qbitRef linearQbit (spanAt 1 45))
+      , rejectedWith (TypeMismatch linearQbit qbitRef (spanAt 1 44))
+      , rejectedWith (TypeMismatch qbitRef linearQbit (spanAt 1 58)) ]
+
+  test "once a control or the function has selected the borrowed form, a later loop's breaks may come in any order" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, p: & &qbit, q: &qbit, r: &qbit, t: &qbit) { ctrl(r, loop { if c { break p; } break q; }).apply(X)(t); }"
+      , "fn f(c: bool, p: & &qbit, q: &qbit, r: &qbit, t: &qbit) { ctrl(r).apply(CX)(loop { if c { break p; } break q; }, t); }"
+      , "fn g(a: &qbit) {} fn f(c: bool, p: & &qbit, q: &qbit, r: &qbit, t: &qbit) { ctrl(r, loop { if c { break p; } break q; }).apply(g)(t); }"
+      , "fn g(a: &qbit) {} fn f(c: bool, p: & &qbit, q: &qbit, r: &qbit, t: &qbit) { ctrl(loop { if c { break p; } break q; }).apply(g)(t); }"
+      , "fn f(c: bool, p: & &qbit, q: &qbit, r: &qbit, t: &qbit) { ctrl(r, loop { if c { break q; } break p; }).apply(X)(t); }"
+      , "fn f(c: bool, p: & &qbit, q: &qbit, r: &qbit, t: &qbit) { ctrl(r).apply(CX)(loop { if c { break q; } break p; }, t); }"
+      , "fn g(a: &qbit) {} fn f(c: bool, p: & &qbit, q: &qbit, r: &qbit, t: &qbit) { ctrl(r, loop { if c { break q; } break p; }).apply(g)(t); }"
+      , "fn g(a: &qbit) {} fn f(c: bool, p: & &qbit, q: &qbit, r: &qbit, t: &qbit) { ctrl(loop { if c { break q; } break p; }).apply(g)(t); }"
+      , "fn f(c: bool, p: & &qbit, q: &qbit, r: &qbit, t: &qbit) { ctrl(return, r, loop { if c { break p; } break q; }).apply(X)(t); }" ]
+      `shouldBe` replicate 9 accepted
+
+  test "the form that a control or the function has selected is expected of each branch of a later control" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, a: qbit, b: qbit, d: &qbit, t: qbit) { ctrl(a, if c { d } else { b }).apply(X)(t); }"
+      , "fn f(c: bool, a: &qbit, b: &qbit, d: qbit, t: &qbit) { ctrl(a, if c { d } else { b }).apply(X)(t); }"
+      , "fn g(q: &qbit) {} fn f(c: bool, b: &qbit, d: qbit, t: &qbit) { ctrl(if c { d } else { b }).apply(g)(t); }"
+      , "fn g(q: qbit) -> qbit { q } fn f(c: bool, b: qbit, d: &qbit, t: qbit) { ctrl(if c { d } else { b }).apply(g)(t); }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch linearQbit qbitRef (spanAt 1 69))
+      , rejectedWith (TypeMismatch qbitRef linearQbit (spanAt 1 71))
+      , rejectedWith (TypeMismatch qbitRef linearQbit (spanAt 1 76))
+      , rejectedWith (TypeMismatch linearQbit qbitRef (spanAt 1 85)) ]
+
+  test "a control is a single qbit" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(b: bit, t: qbit) { ctrl(b).apply(X)(t); }"
+      , "fn f(b: &bit, t: &qbit) { ctrl(b).apply(X)(t); }"
+      , "fn f(qs: [qbit; 2], t: qbit) { ctrl(qs).apply(X)(t); }"
+      , "fn f(qs: &[qbit], t: &qbit) { ctrl(qs).apply(X)(t); }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch linearQbit bit (spanAt 1 30))
+      , rejectedWith (TypeMismatch qbitRef (ref bit) (spanAt 1 32))
+      , rejectedWith (TypeMismatch linearQbit (array linearQbit 2) (spanAt 1 37))
+      , rejectedWith (TypeMismatch qbitRef (ref (slice bareQbit)) (spanAt 1 36)) ]
+
+  test "a negated block that is a control may not hold a reference" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(q: &qbit, r: &i32) { ctrl(-{ r }).apply(X)(q); }"
+      , "fn f(q: &qbit, r: &i32) { ctrl(q, -{ r }).apply(X)(q); }"
+      , "fn g(q: &qbit) {} fn f(q: &qbit, r: &i32) { ctrl(-{ r }).apply(g)(q); }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch i32 (ref i32) (spanAt 1 33))
+      , rejectedWith (TypeMismatch i32 (ref i32) (spanAt 1 36))
+      , rejectedWith (TypeMismatch i32 (ref i32) (spanAt 1 51)) ]
+
+  test "a controlled global phase takes only its angle and gives back the owned controls" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: qbit) -> qbit { let c: qbit = ctrl(c).apply(GPHASE)(0.5); c }"
+      , "fn f(a: qbit, b: qbit) -> (qbit, qbit) { ctrl(a, b).apply(GPHASE)(turns(1, 4)) }"
+      , "fn f(c: &qbit) { let u: () = ctrl(c).apply(GPHASE)(0.5); }" ]
+      `shouldBe` replicate 3 accepted
+
+  test "the qubits that a controlled gate returns can be controls and targets again" $
+    signaturesAndBodiesOutcome "fn f(a: qbit, b: qbit) -> (qbit, qbit) { let (a, b) = ctrl(X(a)).apply(H)(Z(b)); ctrl(a).on(bs\"0\").apply(X)(b) }" `shouldBe` accepted
+
+  test "the arguments of a controlled callable are those of the callable, without the controls" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(a: qbit, t: qbit) { ctrl(a).apply(X)(); }"
+      , "fn f(a: qbit, t: qbit) { ctrl(a).apply(X)(a, t); }"
+      , "fn f(a: &qbit, t: &qbit) { ctrl(a).apply(RX)(t); }"
+      , "fn g(q: &qbit) {} fn f(a: &qbit, t: &qbit) { ctrl(a).apply(g)(a, t); }" ]
+      `shouldBe`
+      [ rejectedWith (WrongArgumentCount 1 0 (spanAt 1 26))
+      , rejectedWith (WrongArgumentCount 1 2 (spanAt 1 26))
+      , rejectedWith (WrongArgumentCount 2 1 (spanAt 1 28))
+      , rejectedWith (WrongArgumentCount 1 2 (spanAt 1 46)) ]
+
+  test "the callable is checked first, then the number of arguments, the controls and the arguments" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(b: bool, q: &qbit) { ctrl(b + b).apply(5)(q, q); }"
+      , "fn f(b: bool, q: &qbit) { ctrl(b + b).apply(X)(b + b, q); }"
+      , "fn f(b: bool, q: &qbit) { ctrl(b + b).apply(X)(!q); }"
+      , "fn f(b: bool, q: &qbit) { ctrl(b).apply(RX)(true, b + b); }"
+      , "fn g(q: &qbit) {} fn f(b: bool, q: &qbit) { ctrl(b).apply(g)(b + b); }"
+      , "fn f(b: bool, q: &qbit) { ctrl(q).apply(X)(b + b); }" ]
+      `shouldBe`
+      [ rejectedWith (NotCallable i32 (spanAt 1 45))
+      , rejectedWith (WrongArgumentCount 1 2 (spanAt 1 27))
+      , rejectedWith (InvalidBinaryOperands "+" bool bool (spanAt 1 32))
+      , rejectedWith (TypeMismatch linearQbit bool (spanAt 1 32))
+      , rejectedWith (TypeMismatch qbitRef bool (spanAt 1 50))
+      , rejectedWith (InvalidBinaryOperands "+" bool bool (spanAt 1 44)) ]
+
+  test "a controlled callable is a function or a gate whose type is known" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(q: &qbit) { ctrl(q).apply((H, X))(q); }"
+      , "fn f(q: &qbit) { ctrl(q).apply(q)(q); }"
+      , "fn f(q: &qbit) { ctrl(q).apply(return)(q); }"
+      , "fn f(q: &qbit) { let g; ctrl(q).apply(g)(q); g = X; }"
+      , "fn f(q: &qbit) { ctrl(q).apply(measr)(q); }"
+      , "fn f(q: &qbit) { ctrl(q).apply(adjoint(S))(q); }" ]
+      `shouldBe`
+      [ rejectedWith (NotCallable (tuple [gateType 0 1 EffectUnitary, gateType 0 1 EffectUncompsafe]) (spanAt 1 32))
+      , rejectedWith (NotCallable qbitRef (spanAt 1 32))
+      , rejectedWith (NotCallable never (spanAt 1 32))
+      , rejectedWith (CannotInferType (spanAt 1 22))
+      , rejectedWith (InvalidBuiltinContext "measr" (spanAt 1 32))
+      , rejectedWith (UnsupportedFeature "adjoint" (spanAt 1 32)) ]
+
+  test "each angle of a controlled gate gives its own parameter type" $
+    map (\program => bimap show callableTypesOfExpressions (signaturesAndBodiesTables program))
+      [ "fn f(c: qbit, q: qbit, p: param, a: angle32) -> (qbit, qbit) { ctrl(c).apply(U3)(0.5, a, p, q) }"
+      , "fn f(c: &qbit, q: &qbit, a: angle32, i: usize) { let mut v = []; ctrl(c).apply(RX)(v[i], q); v = [a; 0]; }" ]
+      `shouldBe`
+      [ Right [fnType EffectUnitary [angle64, angle32, param, linearQbit] (tuple [linearQbit, linearQbit]), gateType 3 1 EffectUnitary]
+      , Right [fnType EffectUnitary [angle32, qbitRef] unit, gateType 1 1 EffectUnitary] ]
+
+  test "each angle of a controlled gate is checked" $
+    signaturesAndBodiesOutcome "fn f(c: &qbit, a: &qbit, b: &qbit) { ctrl(c).apply(CU2)(0.5, true, a, b); }"
+      `shouldBe` rejectedWith (TypeMismatch angle64 bool (spanAt 1 62))
+
+  test "the arguments of a controlled callable are checked against its parameters" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: qbit, q: qbit) { ctrl(c).apply(RX)(true, q); }"
+      , "fn g(n: i32, q: &qbit) {} fn f(c: &qbit, q: &qbit) { ctrl(c).apply(g)(true, q); }"
+      , "fn g(q: &qbit) {} fn f(c: &qbit, q: qbit) { ctrl(c).apply(g)(q); }"
+      , "fn g(q: qbit) -> qbit { q } fn f(c: qbit, q: qbit) { ctrl(c).apply(g)(&q); }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch angle64 bool (spanAt 1 44))
+      , rejectedWith (TypeMismatch i32 bool (spanAt 1 71))
+      , rejectedWith (TypeMismatch qbitRef linearQbit (spanAt 1 62))
+      , rejectedWith (TypeMismatch linearQbit qbitRef (spanAt 1 71)) ]
+
+  test "a controlled function that borrows its qbits gives its own result" $
+    map signaturesAndBodiesOutcome
+      [ "fn g(a: &qbit, b: &qbit) {} fn f(c: &qbit, d: &qbit, a: &qbit, b: &qbit) { let u: () = ctrl(c, d).apply(g)(a, b); }"
+      , "fn g(q: &qbit) -> i32 { 1 } fn f(c: &qbit, q: &qbit) -> i32 { ctrl(c).apply(g)(q) }"
+      , "fn g(q: &qbit) -> (bool, i32) { (true, 1) } fn f(c: &qbit, q: &qbit) -> (bool, i32) { ctrl(c).apply(g)(q) }" ]
+      `shouldBe` replicate 3 accepted
+
+  test "a controlled function that owns its qbits gives the controls and then each of its results" $
+    map signaturesAndBodiesOutcome
+      [ "fn g(q: qbit) -> qbit { q } fn f(c: qbit, q: qbit) -> (qbit, qbit) { ctrl(c).apply(g)(q) }"
+      , "fn g(a: qbit, b: qbit) -> (qbit, qbit) { (a, b) } fn f(c: qbit, d: qbit, a: qbit, b: qbit) -> (qbit, qbit, qbit, qbit) { let (c, d, a, b): (qbit, qbit, qbit, qbit) = ctrl(c, d).apply(g)(a, b); (c, d, a, b) }"
+      , "fn g(q: qbit, n: i32) -> (qbit, i32) { (q, n) } fn f(c: qbit, q: qbit) -> (qbit, qbit, i32) { ctrl(c).apply(g)(q, 1) }"
+      , "fn g(qs: [qbit; 2]) -> [qbit; 2] { qs } fn f(c: qbit, qs: [qbit; 2]) -> (qbit, [qbit; 2]) { ctrl(c).apply(g)(qs) }"
+      , "fn g(a: qbit, b: (qbit, bool)) -> (qbit, (qbit, bool)) { (a, b) } fn f(c: qbit, a: qbit, b: (qbit, bool)) -> (qbit, qbit, (qbit, bool)) { ctrl(c).apply(g)(a, b) }" ]
+      `shouldBe` replicate 5 accepted
+
+  test "each component of a controlled function's result tuple follows the controls, also a () or the only one" $
+    map signaturesAndBodiesOutcome
+      [ "fn g(q: qbit) -> (qbit, ()) { (q, ()) } fn f(c: qbit, q: qbit) -> (qbit, qbit, ()) { ctrl(c).apply(g)(q) }"
+      , "fn g(q: qbit) -> (qbit,) { (q,) } fn f(c: qbit, q: qbit) -> (qbit, qbit) { ctrl(c).apply(g)(q) }" ]
+      `shouldBe` replicate 2 accepted
+
+  test "a controlled function that owns its qbits and returns nothing gives only the controls" $
+    map signaturesAndBodiesOutcome
+      [ "fn g(q: qbit) {} fn f(c: qbit, q: qbit) -> qbit { ctrl(c).apply(g)(q) }"
+      , "fn g(q: qbit) {} fn f(c: qbit, d: qbit, q: qbit) -> (qbit, qbit) { ctrl(c, d).apply(g)(q) }" ]
+      `shouldBe` replicate 2 accepted
+
+  test "the parameters of a controlled function decide the form of its controls" $
+    map signaturesAndBodiesOutcome
+      [ "fn g(q: &qbit) {} fn f(c: qbit, q: &qbit) { ctrl(c).apply(g)(q); }"
+      , "fn g(q: qbit) -> qbit { q } fn f(c: &qbit, q: qbit) { ctrl(c).apply(g)(q); }"
+      , "fn g(q: &qbit) {} fn f(c: &qbit, d: qbit, q: &qbit) { ctrl(c, d).apply(g)(q); }"
+      , "fn g(n: i32, qs: &[qbit]) {} fn f(c: qbit, qs: &[qbit]) { ctrl(c).apply(g)(1, qs); }"
+      , "fn g(p: (&qbit, i32)) {} fn f(c: qbit, q: &qbit) { ctrl(c).apply(g)((q, 1)); }"
+      , "fn g(p: (i32, qbit)) -> qbit { p.1 } fn f(c: &qbit, q: qbit) { ctrl(c).apply(g)((1, q)); }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch qbitRef linearQbit (spanAt 1 50))
+      , rejectedWith (TypeMismatch linearQbit qbitRef (spanAt 1 60))
+      , rejectedWith (TypeMismatch qbitRef linearQbit (spanAt 1 63))
+      , rejectedWith (TypeMismatch qbitRef linearQbit (spanAt 1 64))
+      , rejectedWith (TypeMismatch qbitRef linearQbit (spanAt 1 57))
+      , rejectedWith (TypeMismatch linearQbit qbitRef (spanAt 1 69)) ]
+
+  test "a function takes borrowed or owned qbits also inside arrays, tuples and references" $
+    map signaturesAndBodiesOutcome
+      [ "fn g(rs: [&qbit; 1]) {} fn f(c: qbit, q: &qbit) { ctrl(c).apply(g)([q]); }"
+      , "fn g(qs: &[qbit; 2]) {} fn f(c: qbit, qs: &[qbit; 2]) { ctrl(c).apply(g)(qs); }"
+      , "fn g(p: &(i32, qbit)) {} fn f(c: qbit, p: &(i32, qbit)) { ctrl(c).apply(g)(p); }"
+      , "fn g(p: & &qbit) {} fn f(c: qbit, p: & &qbit) { ctrl(c).apply(g)(p); }"
+      , "fn g(qs: [qbit; 2]) {} fn f(c: &qbit, qs: [qbit; 2]) { ctrl(c).apply(g)(qs); }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch qbitRef linearQbit (spanAt 1 56))
+      , rejectedWith (TypeMismatch qbitRef linearQbit (spanAt 1 62))
+      , rejectedWith (TypeMismatch qbitRef linearQbit (spanAt 1 64))
+      , rejectedWith (TypeMismatch qbitRef linearQbit (spanAt 1 54))
+      , rejectedWith (TypeMismatch linearQbit qbitRef (spanAt 1 61)) ]
+
+  test "a parameter that is a function holds none of the qbits that this function takes" $
+    map signaturesAndBodiesOutcome
+      [ "fn g(h: unitary fn(q: &qbit)) {} fn f(c: qbit) -> qbit { ctrl(c).apply(g)(H) }"
+      , "fn g(h: unitary fn(q: qbit) -> qbit) {} fn f(c: &qbit) { let u: () = ctrl(c).apply(g)(H); }" ]
+      `shouldBe` replicate 2 accepted
+
+  test "a controlled function coerces its arguments as an ordinary call does" $
+    map signaturesAndBodiesOutcome
+      [ "fn g(qs: &[qbit]) {} fn f(c: &qbit, qs: [qbit; 2]) { ctrl(c).apply(g)(&qs); }"
+      , "fn g(p: (&qbit, i32)) {} fn f(c: &qbit, q: &qbit) { ctrl(c).apply(g)((q, 1)); }" ]
+      `shouldBe` replicate 2 accepted
+
+  test "the controls decide their own form when the function takes no qbit" $
+    map signaturesAndBodiesOutcome
+      [ "fn g(n: i32) -> i32 { n } fn f(c: qbit) -> (qbit, i32) { ctrl(c).apply(g)(1) }"
+      , "fn g(n: &mut i32) {} fn f(c: qbit, n: &mut i32) -> qbit { ctrl(c).apply(g)(n) }"
+      , "fn g(n: i32) -> i32 { n } fn f(c: &qbit) -> i32 { ctrl(c).apply(g)(1) }"
+      , "fn g() {} fn f(c: qbit) -> qbit { ctrl(c).apply(g)() }" ]
+      `shouldBe` replicate 4 accepted
+
+  test "the first control selects the form of the later ones when the function takes no qbit" $
+    map signaturesAndBodiesOutcome
+      [ "fn g() {} fn f(c: qbit, d: &qbit) { ctrl(c, d).apply(g)(); }"
+      , "fn g() {} fn f(c: &qbit, d: qbit) { ctrl(c, d).apply(g)(); }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch linearQbit qbitRef (spanAt 1 45))
+      , rejectedWith (TypeMismatch qbitRef linearQbit (spanAt 1 45)) ]
+
+  test "a controlled function takes its qbits all owned or all borrowed" $
+    map signaturesAndBodiesOutcome
+      [ "fn g(a: &qbit, b: qbit) -> qbit { b } fn f(c: &qbit, a: &qbit, b: qbit) { ctrl(c).apply(g)(a, b); }"
+      , "fn g(a: qbit, b: &qbit) -> qbit { a } fn f(c: qbit, a: qbit, b: &qbit) { ctrl(c).apply(g)(a, b); }"
+      , "fn g(p: (&qbit, qbit)) -> qbit { p.1 } fn f(c: qbit, a: &qbit, b: qbit) { ctrl(c).apply(g)((a, b)); }" ]
+      `shouldBe`
+      [ rejectedWith (UnsupportedFeature "controlled callable with owned and borrowed qbits" (spanAt 1 89))
+      , rejectedWith (UnsupportedFeature "controlled callable with owned and borrowed qbits" (spanAt 1 88))
+      , rejectedWith (UnsupportedFeature "controlled callable with owned and borrowed qbits" (spanAt 1 89)) ]
+
+  test "a value that holds a gate or a function, and a reference to one, can be controlled" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: qbit, t: qbit) -> (qbit, qbit) { let h = H; ctrl(&c).apply(h)(&t); ctrl(c).apply(h)(t) }"
+      , "fn f(g: unitary fn(q: &qbit), c: &qbit, t: &qbit) { ctrl(c).apply(g)(t); ctrl(c).apply(&g)(t); }"
+      , "fn f(c: &qbit, t: &qbit) { ctrl(c).apply(&H)(t); for g in [H, Y] { ctrl(c).apply(g)(t); } }"
+      , "fn f(b: bool, c: &qbit, t: &qbit) { ctrl(c).apply(if b { H } else { Y })(t); }"
+      , "fn g(q: &qbit) {} fn f(c: &qbit, t: &qbit) { let r = &g; ctrl(c).apply(r)(t); }" ]
+      `shouldBe` replicate 5 accepted
+
+  test "a control whose type is open takes the form that a later operand selects" $
+    map (\program => bimap show (localBindingTypes "v") (signaturesAndBodiesTables program))
+      [ "fn f(q: &qbit, i: usize) { let v = []; ctrl(v[i]).apply(X)(q); }"
+      , "fn f(q: qbit, i: usize) { let v = []; ctrl(v[i]).apply(X)(q); }"
+      , "fn f(q: &qbit, i: usize) { let v = []; ctrl(v[i], q).apply(GPHASE)(0.5); }"
+      , "fn g(q: &qbit) {} fn f(q: &qbit, i: usize) { let v = []; ctrl(v[i]).apply(g)(q); }"
+      , "fn g(q: qbit) -> qbit { q } fn f(q: qbit, i: usize) { let v = []; ctrl(v[i]).apply(g)(q); }"
+      , "fn g() {} fn f(q: &qbit, i: usize) { let v = []; ctrl(v[i], q).apply(g)(); }" ]
+      `shouldBe`
+      [ Right [array qbitRef 0]
+      , Right [array linearQbit 0]
+      , Right [array qbitRef 0]
+      , Right [array qbitRef 0]
+      , Right [array linearQbit 0]
+      , Right [array qbitRef 0] ]
+
+  test "a controlled call needs a qbit operand whose type is known" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(r: &qbit) { let q; ctrl(q).apply(GPHASE)(0.5); q = r; }"
+      , "fn g() {} fn f(r: &qbit) { let q; ctrl(q).apply(g)(); q = r; }"
+      , "fn f(r: &qbit) { let q; ctrl(q).apply(X)(return); q = r; }" ]
+      `shouldBe`
+      [ rejectedWith (CannotInferType (spanAt 1 22))
+      , rejectedWith (CannotInferType (spanAt 1 32))
+      , rejectedWith (CannotInferType (spanAt 1 22)) ]
+
+  test "a control of type ! selects no form" $
+    map (\program => bimap show callableTypesOfExpressions (signaturesAndBodiesTables program))
+      [ "fn f(q: &qbit) { ctrl(return).apply(X)(q); }"
+      , "fn f(q: qbit) { ctrl(return).apply(X)(q); }"
+      , "fn f() { ctrl(return).apply(GPHASE)(0.5); }" ]
+      `shouldBe`
+      [ Right [fnType EffectUncompsafe [qbitRef] unit, gateType 0 1 EffectUncompsafe]
+      , Right [fnType EffectUncompsafe [linearQbit] (tuple [linearQbit, linearQbit]), gateType 0 1 EffectUncompsafe]
+      , Right [fnType EffectUnitary [angle64] linearQbit, gateType 1 0 EffectUnitary] ]
+
+  test "a control of type ! takes the form of a function's parameters, and is owned when the function takes no qbit" $
+    map (\program => bimap show callableTypesOfExpressions (signaturesAndBodiesTables program))
+      [ "fn g(q: &qbit) {} fn f(q: &qbit) { ctrl(return).apply(g)(q); }"
+      , "fn g(q: qbit) -> qbit { q } fn f(q: qbit) { ctrl(return).apply(g)(q); }"
+      , "fn g(n: i32) -> i32 { n } fn f() { ctrl(return).apply(g)(1); }" ]
+      `shouldBe`
+      [ Right [fnType EffectGeneral [qbitRef] unit, fnType EffectGeneral [qbitRef] unit]
+      , Right [fnType EffectGeneral [linearQbit] (tuple [linearQbit, linearQbit]), fnType EffectGeneral [linearQbit] linearQbit]
+      , Right [fnType EffectGeneral [i32] (tuple [linearQbit, i32]), fnType EffectGeneral [i32] i32] ]
+
+  test "a controlled callable has the function type of its call, and the callable keeps its own type" $
+    map (\program => bimap show callableTypesOfExpressions (signaturesAndBodiesTables program))
+      [ "fn f(c: &qbit, q: &qbit) { ctrl(c).apply(H)(q); }"
+      , "fn f(c: qbit, a: qbit, b: qbit) -> (qbit, qbit, qbit) { ctrl(c).apply(CX)(a, b) }"
+      , "fn f(c: qbit, q: qbit, a: angle32) -> (qbit, qbit) { ctrl(c).apply(RX)(a, q) }"
+      , "fn f(c: &qbit, q: &qbit) { ctrl(c).apply(&H)(q); }"
+      , "unitary fn g(q: qbit) -> qbit { q } fn f(c: qbit, q: qbit) -> (qbit, qbit) { ctrl(c).apply(g)(q) }" ]
+      `shouldBe`
+      [ Right [fnType EffectUnitary [qbitRef] unit, gateType 0 1 EffectUnitary]
+      , Right [fnType EffectUncompsafe [linearQbit, linearQbit] (tuple [linearQbit, linearQbit, linearQbit]), gateType 0 2 EffectUncompsafe]
+      , Right [fnType EffectUnitary [angle32, linearQbit] (tuple [linearQbit, linearQbit]), gateType 1 1 EffectUnitary]
+      , Right [fnType EffectUnitary [qbitRef] unit, ref (gateType 0 1 EffectUnitary), gateType 0 1 EffectUnitary]
+      , Right [fnType EffectUnitary [linearQbit] (tuple [linearQbit, linearQbit]), fnType EffectUnitary [linearQbit] linearQbit] ]
+
+  test "the function type of a controlled callable leaves out every control" $
+    map (\program => bimap show callableTypesOfExpressions (signaturesAndBodiesTables program))
+      [ "fn f(a: &qbit, b: &qbit, c: &qbit, q: &qbit) { ctrl(a, b, c).apply(H)(q); }"
+      , "fn f(a: qbit, b: qbit, s: qbit, t: qbit) -> (qbit, qbit, qbit, qbit) { ctrl(a, b).apply(CU2)(0.5, 0.25, s, t) }"
+      , "fn g(q: qbit) -> qbit { q } fn f(a: qbit, b: qbit, q: qbit) -> (qbit, qbit, qbit) { ctrl(a, b).apply(g)(q) }" ]
+      `shouldBe`
+      [ Right [fnType EffectUnitary [qbitRef] unit, gateType 0 1 EffectUnitary]
+      , Right [fnType EffectUnitary [angle64, angle64, linearQbit, linearQbit] (tuple [linearQbit, linearQbit, linearQbit, linearQbit]), gateType 2 2 EffectUnitary]
+      , Right [fnType EffectGeneral [linearQbit] (tuple [linearQbit, linearQbit, linearQbit]), fnType EffectGeneral [linearQbit] linearQbit] ]
+
+  test "the call of a controlled callable records how each argument of the callable is passed" $
+    map (\program => bimap show describeCallResolutions (signaturesAndBodiesTables program))
+      [ "fn f(c: qbit, q: qbit) -> (qbit, qbit) { ctrl(c).apply(H)(q) }"
+      , "fn f(c: &qbit, q: &qbit) { ctrl(c).apply(RX)(0.5, q); }"
+      , "fn g(n: i32, q: &qbit) {} fn f(c: &qbit, q: &qbit) { ctrl(c).apply(g)(1, q); }" ]
+      `shouldBe`
+      [ Right ["function value, arguments [\"by value\"]"]
+      , Right ["function value, arguments [\"by value\", \"threaded\"]"]
+      , Right ["function value, arguments [\"by value\", \"threaded\"]"] ]
+
+  test "borrowed controls and targets are reborrowed, also inside a block or an if" $
+    map (\program => bimap show namesOfReborrowedReferences (signaturesAndBodiesTables program))
+      [ "fn f(c: &qbit, d: &qbit, q: &qbit) { ctrl(c, { d }).apply(X)({ q }); }"
+      , "fn f(b: bool, c: &qbit, d: &qbit, q: &qbit) { ctrl(if b { c } else { d }).apply(X)(q); }"
+      , "fn g(q: &qbit) {} fn f(c: &qbit, d: &qbit, q: &qbit) { ctrl(c, { d }).apply(g)(q); }"
+      , "fn f(b: bool, c: &qbit, d: &qbit, q: &qbit) { ctrl(c, loop { if b { break d; } break q; }).apply(X)(return); }"
+      , "fn f(c: qbit, q: qbit) { ctrl({ c }).apply(X)({ q }); }" ]
+      `shouldBe`
+      [ Right ["c", "d", "q"]
+      , Right ["c", "d", "q"]
+      , Right ["c", "d", "q"]
+      , Right ["c", "d", "q"]
+      , Right [] ]
+
+  test "a break inside a controlled call gives its loop a reference that is reborrowed" $
+    map (\program => bimap show namesOfReborrowedReferences (signaturesAndBodiesTables program))
+      [ "fn f(b: bool, c: &qbit, q: &qbit, t: &qbit) { H(loop { ctrl(if b { break q; } else { c }).apply(X)(t); }); }"
+      , "fn f(b: bool, c: &qbit, d: &qbit, q: &qbit, t: &qbit) { H(loop { ctrl(c, if b { break q; } else { d }).apply(X)(t); }); }"
+      , "fn f(b: bool, c: &qbit, q: &qbit, t: &qbit) { H(loop { ctrl(c).apply(if b { break q; } else { X })(t); }); }" ]
+      `shouldBe`
+      [ Right ["c", "q", "t"]
+      , Right ["c", "d", "q", "t"]
+      , Right ["c", "q", "t"] ]
+
+  test "each control and target is reborrowed once" $
+    map (\program => bimap show numberOfReborrows (signaturesAndBodiesTables program))
+      [ "fn f(c: &qbit, d: &qbit, q: &qbit) { ctrl(c, d).apply(X)(q); }"
+      , "fn g(q: &qbit) {} fn f(c: &qbit, d: &qbit, q: &qbit) { ctrl(c, d).apply(g)(q); }"
+      , "fn g() {} fn f(c: &qbit, d: &qbit) { ctrl(c, d).apply(g)(); }" ]
+      `shouldBe`
+      [ Right 3
+      , Right 3
+      , Right 2 ]
+
+  -- The limit is reported before the controls and the callable are checked.
+  test "a controlled callable that is not called at once is an implementation limit" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(q0: &qbit, q1: &qbit) { let g = ctrl(q0).apply(X); g(q1); }"
+      , "fn f(c: &qbit) { ctrl(c).apply(X); }"
+      , "fn g(h: unitary fn(q: &qbit)) {} fn f(c: &qbit) { g(ctrl(c).apply(H)); }"
+      , "fn f(c: &qbit) -> unitary fn(q: &qbit) { ctrl(c).apply(H) }"
+      , "fn f(c: &qbit, q: &qbit) { { ctrl(c).apply(H) }(q); }"
+      , "fn f(c: &qbit, d: &qbit, q: &qbit) { ctrl(c).apply(ctrl(d).apply(X))(q); }"
+      , "fn f(b: bool) { let g = ctrl(b + b).apply(5); }" ]
+      `shouldBe`
+      [ rejectedWith (UnsupportedFeature "stored controlled callable" (spanAt 1 38))
+      , rejectedWith (UnsupportedFeature "stored controlled callable" (spanAt 1 18))
+      , rejectedWith (UnsupportedFeature "stored controlled callable" (spanAt 1 53))
+      , rejectedWith (UnsupportedFeature "stored controlled callable" (spanAt 1 42))
+      , rejectedWith (UnsupportedFeature "stored controlled callable" (spanAt 1 30))
+      , rejectedWith (UnsupportedFeature "stored controlled callable" (spanAt 1 52))
+      , rejectedWith (UnsupportedFeature "stored controlled callable" (spanAt 1 25)) ]
+
+  test "a controlled callable in parentheses is called at once" $
+    signaturesAndBodiesOutcome "fn f(c: &qbit, q: &qbit) { (ctrl(c).apply(H))(q); }" `shouldBe` accepted
+
 -- A gate held by a value: it keeps both of its forms until a function type is expected or
 -- joined, and has only the form of that function from then on.
 gateAliasTests : List TestResult
@@ -7573,9 +7959,9 @@ runBodyCheckTests =
     , gateAliasTests
     , contextualInferenceTests
     , aliasedAngleTests
+    , controlTests
     -- The groups below wait for step 11; restore them as its items land.
     -- , qubitAllocationTests
     -- , builtinTests
-    -- , controlTests
     -- , usizeTests
     ]

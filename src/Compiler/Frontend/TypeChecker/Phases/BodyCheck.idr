@@ -45,6 +45,7 @@ import Compiler.Frontend.TypeChecker.Phases.BodyCheck.CallRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.BuiltinCallRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.GateCallRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.MathCallRules
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ControlAndAdjointRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ControlFlowRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.BindingRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.PendingOperations
@@ -356,7 +357,8 @@ mutual
       ExprCtrl control =>
         case control of
           ControlledBlock controlQbits onBasisRaw controlledBlock => liftTypeError (UnsupportedFeature "ctrl block" expressionInfo.span)
-          ControlledCallable controlQbits onBasisRaw controlledCallable => ?inferExpressionControlledCallableHole
+          -- A call handles the controlled callable that it calls, so this one is stored or passed on.
+          ControlledCallable controlQbits onBasisRaw controlledCallable => liftTypeError (UnsupportedFeature "stored controlled callable" expressionInfo.span)
       ExprAdjoint adjoint => liftTypeError (UnsupportedFeature "adjoint" expressionInfo.span)
 
   ||| Infers an expression whose value is held by value: a tuple or array element, a repeated
@@ -616,22 +618,65 @@ mutual
   ||| reference parameters: it has no implicit borrowed form. A gate, called by its name or
   ||| held by a value, takes the form that its arguments select, and its callee is recorded
   ||| with the function type of this one call. The call has the function's result type, and its
-  ||| CallResolution records the callee and how each argument is passed. The call rules of a
-  ||| builtin callee are not implemented yet. A direct call of any other prelude function does
-  ||| not reach this function: inferExpressionNodeType applies its rules.
+  ||| CallResolution records the callee and how each argument is passed.
+  |||
+  ||| The callee `ctrl(c0, c1).apply(f)` takes the arguments of `f`, which is typed first, as
+  ||| any callee is. The controls are qbit arguments of the same call, before those of `f`, so
+  ||| the controls and the targets are either all owned or all borrowed. The callee is recorded
+  ||| with the function type of this one call, whose effect is that of `f`: the effect that the
+  ||| control's selector adds is left to pass E. `f` keeps its own type, which tells pass E
+  ||| whether `f` supports `ctrl`.
+  |||
+  ||| The call rules of a builtin callee are not implemented yet. A direct call of any other
+  ||| prelude function does not reach this function: inferExpressionNodeType applies its rules.
   inferCallType : (callInfo : AstInfo) -> (callee : ResolvedExpr) -> (callArguments : List ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
   inferCallType callInfo callee callArguments =
     case callee of
       MkAstNode builtinInfo _ (ExprBuiltin builtin) => do
         checkBuiltinCanBeCalledDirectly builtinInfo.span builtin
         ?inferCallTypeBuiltinCalleeHole
+      MkAstNode controlInfo _ (ExprCtrl (ControlledCallable controlQbits _ controlledCallable)) => do
+        controlledCallableType <- inferExpression controlledCallable
+        resolvedCallableType <- resolveTcTypeThroughFixedVariables controlledCallableType
+        (callableEffect, parameterTypes, resultType) <-
+          case typeBehindAllReferences resolvedCallableType of
+            TcGateType angleCount qbitCount gateEffect => do
+              checkArgumentCount callInfo.span (angleCount + qbitCount) (length callArguments)
+              typedControls <-
+                foldlM
+                  (\controlsTypedSoFar, controlQbit => typeNextQbitArgument controlsTypedSoFar (assert_smaller controlQbits controlQbit))
+                  (NoFormSelected [])
+                  controlQbits
+              (angleParameterTypes, controlAndTargetTypes) <- checkGateArguments typedControls angleCount callArguments
+              let targetParameterTypes = drop (length controlQbits) controlAndTargetTypes
+              pure (gateEffect, angleParameterTypes ++ targetParameterTypes, gateResultType controlAndTargetTypes)
+            TcFunctionType functionEffect _ functionParameterTypes functionResultType => do
+              checkArgumentCount callInfo.span (length functionParameterTypes) (length callArguments)
+              formOfControls <- formOfControlsForFunctionParameters controlledCallable.astInfo.span functionParameterTypes
+              typedControls <-
+                foldlM
+                  (\controlsTypedSoFar, controlQbit => typeNextQbitArgument controlsTypedSoFar (assert_smaller controlQbits controlQbit))
+                  formOfControls
+                  controlQbits
+              (controlPassing, controlTypes) <- decideFinalFormAndQbitParameterTypes typedControls
+              traverse_
+                (\(parameterType, argument) => checkExpression parameterType (assert_smaller callArguments argument))
+                (zip functionParameterTypes callArguments)
+              pure (functionEffect, functionParameterTypes, resultTypeOfControlledFunction controlPassing controlTypes functionResultType)
+            _ => do
+              ignore (calledFunctionParameterAndResultTypes controlledCallable.astInfo.span controlledCallableType)
+              unreachable __FILE__ {function = "inferCallType"} {reason = "a callable that is neither a gate nor a function is reported"}
+        recordExpressionType controlInfo.nodeId (TcFunctionType callableEffect [] parameterTypes resultType)
+        callResolution <- callResolutionOfUserFunctionOrValueCall callee parameterTypes
+        recordCallResolution callInfo.nodeId callResolution
+        pure resultType
       _ => do
         calleeType <- inferExpression callee
         resolvedCalleeType <- resolveTcTypeThroughFixedVariables calleeType
         case typeBehindAllReferences resolvedCalleeType of
           TcGateType angleCount qbitCount gateEffect => do
             checkArgumentCount callInfo.span (angleCount + qbitCount) (length callArguments)
-            (angleParameterTypes, qbitParameterTypes) <- checkGateArguments angleCount callArguments
+            (angleParameterTypes, qbitParameterTypes) <- checkGateArguments (NoFormSelected []) angleCount callArguments
             recordExpressionType callee.astInfo.nodeId (calleeTypeOfGateCall resolvedCalleeType gateEffect angleParameterTypes qbitParameterTypes)
             callResolution <- callResolutionOfUserFunctionOrValueCall callee (angleParameterTypes ++ qbitParameterTypes)
             recordCallResolution callInfo.nodeId callResolution
@@ -649,46 +694,39 @@ mutual
   ||| Types the arguments of a gate call, whose number inferCallType has checked, and gives
   ||| the types of their parameters: those of the angles, which come first, and those of the
   ||| qbits. The type of an angle argument decides that of its parameter, which stays open
-  ||| while the argument's type is.
-  checkGateArguments : (angleCount : Nat) -> (gateArguments : List ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) (List TcType, List TcType)
-  checkGateArguments (S laterAngleCount) (angleArgument :: laterArguments) = do
+  ||| while the argument's type is. The controls of a controlled gate, typed before its
+  ||| arguments, count as qbit arguments before the others.
+  checkGateArguments : (typedControls : TypedQbitArguments) -> (angleCount : Nat) -> (gateArguments : List ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) (List TcType, List TcType)
+  checkGateArguments typedControls (S laterAngleCount) (angleArgument :: laterArguments) = do
     angleArgumentType <- inferExpression angleArgument
     checkUnaryOperationsWhereTypeIsExpected False angleArgument
     angleParameterType <- applyTypingRule (GateAngleRule angleArgument.astInfo.span angleArgumentType)
-    (laterAngleParameterTypes, qbitParameterTypes) <- checkGateArguments laterAngleCount laterArguments
+    (laterAngleParameterTypes, qbitParameterTypes) <- checkGateArguments typedControls laterAngleCount laterArguments
     pure (angleParameterType :: laterAngleParameterTypes, qbitParameterTypes)
-  checkGateArguments _ qbitArguments = do
-    qbitParameterTypes <- checkGateQbitArguments [] qbitArguments
+  checkGateArguments typedControls _ qbitArguments = do
+    typedQbitArguments <-
+      foldlM
+        (\argumentsTypedSoFar, qbitArgument => typeNextQbitArgument argumentsTypedSoFar (assert_smaller qbitArguments qbitArgument))
+        typedControls
+        qbitArguments
+    (_, qbitParameterTypes) <- decideFinalFormAndQbitParameterTypes typedQbitArguments
     pure ([], qbitParameterTypes)
 
-  ||| Types the qbit arguments of a gate call, after those in `argumentsTypedSoFar`, and gives
-  ||| the types of their parameters. The arguments are typed in order until one selects the
-  ||| owned or the borrowed form, as qbitPassingSelectedByArgumentsSoFar says. The types of all
-  ||| the parameters are known from then on: the arguments typed so far are checked against
-  ||| them, and each later one goes through checkExpression, as an argument of a user function
-  ||| does. An owned qbit beside a borrowed one is thus a TypeMismatch at the argument that
-  ||| differs from the one that selected the form.
-  checkGateQbitArguments : (argumentsTypedSoFar : List (ResolvedExpr, TcType)) -> (remainingArguments : List ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) (List TcType)
-  checkGateQbitArguments argumentsTypedSoFar [] = do
-    qbitPassing <- qbitPassingSelectedByArguments (map snd argumentsTypedSoFar)
-    traverse (checkTypedGateQbitArgument qbitPassing) argumentsTypedSoFar
-  checkGateQbitArguments argumentsTypedSoFar (argument :: laterArguments) = do
-    argumentType <- inferExpression argument
-    checkUnaryOperationsWhereTypeIsExpected False argument
-    let typedArguments = argumentsTypedSoFar ++ [(argument, argumentType)]
-    maybeSelectedPassing <- qbitPassingSelectedByArgumentsSoFar (map snd typedArguments)
-    case maybeSelectedPassing of
-      Nothing => checkGateQbitArguments typedArguments laterArguments
-      Just qbitPassing => do
-        typedParameterTypes <- traverse (checkTypedGateQbitArgument qbitPassing) typedArguments
-        laterParameterTypes <-
-          traverse
-            (\laterArgument => do
-              laterParameterType <- gateQbitParameterType qbitPassing
-              checkExpression laterParameterType (assert_smaller laterArguments laterArgument)
-              pure laterParameterType)
-            laterArguments
-        pure (typedParameterTypes ++ laterParameterTypes)
+  ||| Types the next qbit argument of a gate call, or the next control of a controlled one. The
+  ||| arguments are inferred in order until one selects the owned or the borrowed form, and
+  ||| those typed so far are then checked against the form's parameter type. Each later one goes
+  ||| through checkExpression, as an argument of a user function does. An owned qbit beside a
+  ||| borrowed one is thus a TypeMismatch at the argument that differs from the one that
+  ||| selected the form.
+  typeNextQbitArgument : (argumentsTypedSoFar : TypedQbitArguments) -> (qbitArgument : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TypedQbitArguments
+  typeNextQbitArgument (FormSelected qbitPassing parameterTypes) qbitArgument = do
+    parameterType <- gateQbitParameterType qbitPassing
+    checkExpression parameterType qbitArgument
+    pure (FormSelected qbitPassing (parameterTypes ++ [parameterType]))
+  typeNextQbitArgument (NoFormSelected typedArguments) qbitArgument = do
+    argumentType <- inferExpression qbitArgument
+    checkUnaryOperationsWhereTypeIsExpected False qbitArgument
+    findFormAndCheckTypedQbitArguments (typedArguments ++ [(qbitArgument, argumentType)])
 
   ||| As in Rust, a block with a tail has the tail's type, even when the tail is unreachable,
   ||| but the type of a tail that never finishes is left open, as openTypeIfNever says.

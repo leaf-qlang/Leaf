@@ -494,6 +494,11 @@ runASTDebugPrinterTests = runTests $ Test.do
       (typedAstDebugDump "fn f(r: fn(n: i32) -> i32) -> i32 { r(1) }")
       `shouldBe` Right []
 
+  test "the typed dump shows a call of a controlled gate with its controls in order" $
+    map (missingLines ["`ctrl(c, d).on(bs\"10\").apply(H)(q);`", "ExprCall callee=ValueCall passing=[Threaded]", "ExprCtrl callable"])
+      (typedAstDebugDump "fn f(c: &qbit, d: &qbit, q: &qbit) { ctrl(c, d).on(bs\"10\").apply(H)(q); }")
+      `shouldBe` Right []
+
   test "the typed dump shows no argument passing for a call without arguments" $
     map (\debugDump => (missingLines ["ExprCall callee=FunctionCall " ++ symbolOfName "g" debugDump] debugDump,
                         filter (isInfixOf "passing=") (debugNodeHeaders debugDump)))

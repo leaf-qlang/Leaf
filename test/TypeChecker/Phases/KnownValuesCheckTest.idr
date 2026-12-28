@@ -381,6 +381,28 @@ codeThatMayRunTests = Test.do
     knownValuesOutcome "const I: usize = 5; fn f(mut a: [i32; 3]) { a[I] = 1 / 0; }"
       `shouldBe` rejectedWith (DivisionByZeroInConstant (spanAt 1 52))
 
+  test "the controls, the callable and the arguments of a controlled call are checked" $
+    map knownValuesOutcome
+      [ "const I: usize = 5; fn f(qs: [qbit; 2], t: &qbit) { ctrl(&qs[I]).apply(X)(t); }"
+      , "const I: usize = 5; fn f(qs: [qbit; 2], t: &qbit) { ctrl(t, &qs[I]).apply(X)(t); }"
+      , "const I: usize = 5; fn f(c: &qbit, t: &qbit) { ctrl(c).apply([X, X][I])(t); }"
+      , "const I: usize = 5; fn f(qs: [qbit; 2], c: &qbit) { ctrl(c).apply(X)(&qs[I]); }" ]
+      `shouldBe`
+      [ rejectedWith (IndexOutOfBounds 5 2 (spanAt 1 59)), rejectedWith (IndexOutOfBounds 5 2 (spanAt 1 62))
+      , rejectedWith (IndexOutOfBounds 5 2 (spanAt 1 62)), rejectedWith (IndexOutOfBounds 5 2 (spanAt 1 71)) ]
+
+  test "the first error in a controlled call is that of the controls, then the callable, then the arguments" $
+    map knownValuesOutcome
+      [ "const I: usize = 5; fn f(qs: [qbit; 2]) { ctrl(&qs[I], &qs[I + 1]).apply([X, X][I + 2])(&qs[I + 3]); }"
+      , "const I: usize = 5; fn f(qs: [qbit; 2], c: &qbit) { ctrl(c, &qs[I + 1]).apply([X, X][I + 2])(&qs[I + 3]); }"
+      , "const I: usize = 5; fn f(qs: [qbit; 2], c: &qbit) { ctrl(c).apply([X, X][I + 2])(&qs[I + 3]); }" ]
+      `shouldBe`
+      [ rejectedWith (IndexOutOfBounds 5 2 (spanAt 1 49)), rejectedWith (IndexOutOfBounds 6 2 (spanAt 1 62)), rejectedWith (IndexOutOfBounds 7 2 (spanAt 1 67)) ]
+
+  test "nothing after a control that returns is checked" $
+    knownValuesOutcome "const I: usize = 5; fn f(qs: [qbit; 2]) { ctrl(return, &qs[I]).apply([X, X][I])(&qs[I]); }"
+      `shouldBe` accepted
+
   test "the body of a const fn is checked" $
     knownValuesOutcome "const fn f(n: i32) -> i32 { n / 0 }"
       `shouldBe` rejectedWith (DivisionByZeroInConstant (spanAt 1 29))

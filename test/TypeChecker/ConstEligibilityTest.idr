@@ -103,13 +103,15 @@ ineligibleTests = Test.do
     signaturesAndBodiesOutcome "const P: param = Param(\"p\");"
       `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 18))
 
-  test "a gate call is not const, whether the gate is named or held by a value" $
+  test "a gate call is not const, whether the gate is named, held by a value or controlled" $
     map signaturesAndBodiesOutcome
       [ "const fn f(q: &qbit) { H(q); }"
       , "const fn f(q: &qbit) { let h = H; h(q); }"
-      , "const U: () = GPHASE(1.0);" ]
+      , "const U: () = GPHASE(1.0);"
+      , "const fn f(c: &qbit, q: &qbit) { ctrl(c).apply(H)(q); }" ]
       `shouldBe`
-      [ rejectedWith (NotAConstantExpression (spanAt 1 24)), rejectedWith (NotAConstantExpression (spanAt 1 35)), rejectedWith (NotAConstantExpression (spanAt 1 15)) ]
+      [ rejectedWith (NotAConstantExpression (spanAt 1 24)), rejectedWith (NotAConstantExpression (spanAt 1 35)), rejectedWith (NotAConstantExpression (spanAt 1 15))
+      , rejectedWith (NotAConstantExpression (spanAt 1 34)) ]
 
   test "a non-const call is reported before a non-const argument" $
     signaturesAndBodiesOutcome "fn g(x: u32) -> u32 { x } fn h() -> u32 { 1 } const N: u32 = g(h());"
