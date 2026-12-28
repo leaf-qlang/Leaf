@@ -15,7 +15,7 @@ import Compiler.Frontend.Resolver.Validate
 import Compiler.Frontend.TypeChecker.ArrayValue
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.InferenceVariables
-import Compiler.Frontend.TypeChecker.Phases.BodyCheck
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ExpressionsAndStatements
 import Compiler.Frontend.TypeChecker.Phases.KnownValuesCheck
 import Compiler.Frontend.TypeChecker.Phases.TypedAstTranslation
 import Compiler.Frontend.TypeChecker.State

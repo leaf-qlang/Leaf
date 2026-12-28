@@ -3,7 +3,11 @@ module Compiler.Frontend.TypeChecker.WrittenTypes
 import Compiler.Helper
 import Data.List1
 
+import Control.Monad.State
+import Compiler.Frontend.TypeChecker.State
+import Compiler.Frontend.TypeChecker.TcType
 import Compiler.Frontend.TypeChecker.Type
+import Compiler.Frontend.TypeChecker.TypeError
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.Syntax.AST
@@ -68,3 +72,49 @@ countReferencesInWrittenType typeAstNode@(MkAstNode _ _ typeNode) =
   where
     recur : Ty astPhase (Expr astPhase) -> Nat
     recur nestedType = countReferencesInWrittenType (assert_smaller typeAstNode nestedType)
+
+||| Checks a written type, such as that of a parameter, a result, a constant, a `let`
+||| annotation or a cast's target, with every type inside it. A slice type `[T]` has no
+||| length known at compile time, so it is UnsizedValue anywhere but behind a reference:
+||| `&[T]` carries both a pointer to its first element and its length. Only the annotation
+||| of a `let _` may be one, which checkLetStatement allows. `affine` is
+||| UnsupportedFeature, and a function type whose result holds a reference is
+||| AmbiguousReturnedReference when its parameter types hold two or more references.
+||| `resolveLength` gives the array lengths in the slice type that an UnsizedValue shows; no
+||| other length is evaluated.
+export
+checkWrittenTypeIsSizedAndSupported : (resolveLength : ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) Nat) -> ResolvedTy -> StateT TypeCheckerState (Either CheckFailure) ()
+checkWrittenTypeIsSizedAndSupported resolveLength writtenType = walk False writtenType
+  where
+    walk : (unsizedAllowed : Bool) -> ResolvedTy -> StateT TypeCheckerState (Either CheckFailure) ()
+    walk unsizedAllowed typeAstNode@(MkAstNode astInfo metadata typeNode) =
+      case typeNode of
+        TyPrimitive primitiveName => pure ()
+        TyPath typePath => notImplemented __FILE__ {function = "checkWrittenTypeIsSizedAndSupported"} {feature = "structs, enums or qenums"}
+        TyUnit => pure ()
+        TyTuple elementTypes => traverse_ (\element => walk False (assert_smaller typeNode element)) elementTypes
+        TyArray elementType sizeExpression => walk False (assert_smaller typeNode elementType)
+        TySlice elementType =>
+          if unsizedAllowed
+            then walk False (assert_smaller typeNode elementType)
+            else do
+              leafType <- writtenLeafTypeM resolveLength typeAstNode
+              liftTypeError (UnsizedValue (leafTypeToTcType leafType) astInfo.span)
+        TyReference borrowKind referencedType => walk True (assert_smaller typeNode referencedType)
+        TyQualified (MkAstNode qualifierInfo _ quantumUsageQualifier) qualifiedType =>
+          case quantumUsageQualifier of
+            QuantumUsageAffine => liftTypeError (UnsupportedFeature "affine" qualifierInfo.span)
+            QuantumUsageLinear => walk unsizedAllowed (assert_smaller typeNode qualifiedType)
+        -- A result holding a reference borrows from a parameter, chosen by elision as in
+        -- Rust; with two or more references in the parameter types, none can be chosen.
+        -- With none in them, where Rust rejects the result, it must reach something that
+        -- outlives the call, such as a constant: that is pass C's check.
+        TyFunction functionEffect functionParameters returnType => do
+          traverse_ (\parameter => walk False (assert_smaller typeNode parameter.nodeValue.parameterType)) functionParameters
+          traverse_ (\result => walk False (assert_smaller typeNode result)) returnType
+          case returnType of
+            Nothing => pure ()
+            Just writtenResultType =>
+              when (countReferencesInWrittenType writtenResultType > 0 &&
+                    sum (map (\parameter => countReferencesInWrittenType parameter.nodeValue.parameterType) functionParameters) >= 2) $
+                liftTypeError (AmbiguousReturnedReference writtenResultType.astInfo.span)

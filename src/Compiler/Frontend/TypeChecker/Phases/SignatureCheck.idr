@@ -8,7 +8,7 @@ import Data.SortedSet
 import Control.Monad.State
 import Compiler.Frontend.Resolver.Data
 import Compiler.Frontend.TypeChecker.Data
-import Compiler.Frontend.TypeChecker.Phases.BodyCheck
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ExpressionsAndStatements
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.TypeChecker.TypeError
@@ -59,10 +59,10 @@ checkFunctionDeclaration
       traverse_
         (\parameter =>
           case parameter.nodeValue of
-            NormalParameter _ _ _ parameterType => checkWrittenTypeIsSizedAndSupported parameterType
+            NormalParameter _ _ _ parameterType => checkWrittenTypeIsSizedAndSupported evalConstExprNat parameterType
             ReceiverParameter _ _ => notImplemented __FILE__ {function = "checkFunctionDeclaration"} {feature = "receiver parameters"}
         ) functionParameters
-      checkWrittenTypeIsSizedAndSupported returnType
+      checkWrittenTypeIsSizedAndSupported evalConstExprNat returnType
       -- A result holding a reference borrows from a parameter, chosen by elision as in
       -- Rust; with two or more references in the parameter types, none can be chosen.
       -- With none in them, where Rust rejects the result, it must reach something that
@@ -101,7 +101,7 @@ checkFunctionDeclaration
 
 checkConstDeclaration : ConstDeclarationNode ResolvedAstPhase ->  StateT TypeCheckerState (Either CheckFailure) ()
 checkConstDeclaration (MkConstDeclarationNode constDocs constVisibility constName constType constValue) = do
-      checkWrittenTypeIsSizedAndSupported constType
+      checkWrittenTypeIsSizedAndSupported evalConstExprNat constType
       let constSymbolId = constName.nodeValue.nameNodeSymbolId
       constLeafType <- writtenLeafTypeM evalConstExprNat constType
       recordSymbolType constSymbolId constLeafType

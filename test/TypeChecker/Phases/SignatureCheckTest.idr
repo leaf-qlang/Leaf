@@ -385,9 +385,21 @@ signatureLengthTests = Test.do
     signaturesAndBodiesOutcome "fn f(a: [i32; { for i in 0..3 {} 3 }]) {}"
       `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 17))
 
-  test "an unsized type is reported with the lengths inside it evaluated" $
-    signaturesAndBodiesOutcome "fn f(a: [[i32; 1 + 1]]) {}"
-      `shouldBe` rejectedWith (UnsizedValue (slice (array i32 2)) (spanAt 1 9))
+  test "an unsized type is reported with the lengths inside it evaluated, wherever it is written" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(a: [[i32; 1 + 1]]) {}"
+      , "fn f() -> [[i32; 1 + 1]] { loop {} }"
+      , "const A: [[i32; 1 + 1]] = [];"
+      , "fn f() { let x: [[i32; 1 + 1]]; }"
+      , "fn f() { let _: [[[i32; 1 + 1]]]; }"
+      , "fn f() { 0 as [[i32; 1 + 1]]; }" ]
+      `shouldBe`
+      [ rejectedWith (UnsizedValue (slice (array i32 2)) (spanAt 1 9))
+      , rejectedWith (UnsizedValue (slice (array i32 2)) (spanAt 1 11))
+      , rejectedWith (UnsizedValue (slice (array i32 2)) (spanAt 1 10))
+      , rejectedWith (UnsizedValue (slice (array i32 2)) (spanAt 1 17))
+      , rejectedWith (UnsizedValue (slice (array i32 2)) (spanAt 1 18))
+      , rejectedWith (UnsizedValue (slice (array i32 2)) (spanAt 1 15)) ]
 
   test "a returned array's length must equal the declared result's" $
     signaturesAndBodiesOutcome "fn f() -> [i32; 2] { [1, 2, 3] }"

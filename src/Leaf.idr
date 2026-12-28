@@ -36,6 +36,7 @@ import Compiler.Frontend.TypeChecker.Phases.BodyCheck.CallRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.CastRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ControlAndAdjointRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ControlFlowRules
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ExpressionsAndStatements
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.GateCallRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.JoinRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.LiteralAndNameRules
