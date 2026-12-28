@@ -4881,6 +4881,10 @@ gateTests = Test.do
     signaturesAndBodiesOutcome "fn f(q: &qbit, a32: angle32, a64: angle64, x: f32, y: f64) { RX(a32, q); RX(a64, q); RX(0.5, q); RX(-a64, q); RX(x as angle32, q); RX(y as angle64, q); RX(turns(1, 4), q); let theta = Param(\"theta\"); U1(theta, q); }"
       `shouldBe` accepted
 
+  test "a turns call that is a gate angle is an angle32" $
+    bimap show callableTypesOfExpressions (signaturesAndBodiesTables "fn f(q: &qbit) { RX(turns(1, 4), q); }")
+      `shouldBe` Right [fnType EffectUnitary [angle32, qbitRef] unit, fnType EffectClassical [i64, i64] angle32]
+
   test "a gate does not convert an f32 or f64 value to an angle" $
     map signaturesAndBodiesOutcome
       [ "fn f(q: &qbit, x: f32) { RX(x, q); }"
@@ -5407,7 +5411,8 @@ controlTests = Test.do
     signaturesAndBodiesOutcome "fn f(c: qbit, q: qbit) -> (qbit, qbit) { ctrl(c).apply(RX)(0.5, q) }"
       `shouldBe` accepted
 
--- Gate aliases
+-- A gate held by a value: it keeps both of its forms until a function type is expected or
+-- joined, and has only the form of that function from then on.
 gateAliasTests : List TestResult
 gateAliasTests = Test.do
   test "a gate alias keeps both forms" $
@@ -5415,6 +5420,47 @@ gateAliasTests = Test.do
 
   test "a mutable gate alias can be reassigned" $
     signaturesAndBodiesOutcome "fn f(q: &qbit) { let mut h = H; h = X; h(q); }" `shouldBe` accepted
+
+  -- The gate types are those of H, of the target h and of X.
+  test "a reassigned gate alias is called as a value with the effect of the gate that initialized it" $
+    bimap show (\typeTables => (localBindingTypes "h" typeTables, callableTypesOfExpressions typeTables, describeCallResolutions typeTables))
+      (signaturesAndBodiesTables "fn f(q: &qbit) { let mut h = H; h = X; h(q); }")
+      `shouldBe` Right
+        ( [gateType 0 1 EffectUnitary]
+        , [gateType 0 1 EffectUnitary, gateType 0 1 EffectUnitary, gateType 0 1 EffectUncompsafe, fnType EffectUnitary [qbitRef] unit]
+        , ["function value, arguments [\"threaded\"]"] )
+
+  test "a gate keeps both forms wherever a value can hold it" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(q: qbit) -> qbit { let h; h = H; h(&q); h(q) }"
+      , "fn f(q: qbit) -> qbit { let t = (H, 1); t.0(&q); t.0(q) }"
+      , "fn f(q: qbit) -> qbit { let (h, n) = (H, 1); h(&q); h(q) }"
+      , "fn f(q: qbit) -> qbit { let hs = [H, X]; hs[0](&q); hs[0](q) }"
+      , "fn f(q: qbit) -> qbit { let r = &H; r(&q); r(q) }"
+      , "fn f(q: qbit) -> qbit { let mut h = H; let r = &mut h; *r = X; r(&q); r(q) }"
+      , "fn f(q: qbit) -> qbit { let h = loop { break H; }; h(&q); h(q) }"
+      , "fn f(b: bool, q: qbit) -> qbit { let h = if b { H } else { X }; h(&q); h(q) }" ]
+      `shouldBe` replicate 8 accepted
+
+  test "a gate joined with a function has only the form of that function" $
+    map signaturesAndBodiesOutcome
+      [ "unitary fn owned(q: qbit) -> qbit { q } fn f(b: bool, q: qbit) -> qbit { let g = if b { H } else { owned }; g(q) }"
+      , "unitary fn owned(q: qbit) -> qbit { q } fn f(b: bool, q: &qbit) { let g = if b { H } else { owned }; g(q); }"
+      , "unitary fn borrowed(q: &qbit) {} fn f(b: bool, q: &qbit) { let g = if b { H } else { borrowed }; g(q); }"
+      , "unitary fn borrowed(q: &qbit) {} fn f(b: bool, q: qbit) { let g = if b { H } else { borrowed }; g(q); }" ]
+      `shouldBe`
+      [ accepted, rejectedWith (TypeMismatch linearQbit qbitRef (spanAt 1 104))
+      , accepted, rejectedWith (TypeMismatch qbitRef linearQbit (spanAt 1 99)) ]
+
+  test "a gate held as a function type has only the form of that type" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(q: &qbit) { let g: unitary fn(q: qbit) -> qbit = H; g(q); }"
+      , "fn f(q: qbit) { let g: unitary fn(q: &qbit) = H; g(q); }"
+      , "fn f(a: angle32, q: &qbit) { let g: unitary fn(t: param, q: &qbit) = RX; g(a, q); }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch linearQbit qbitRef (spanAt 1 60))
+      , rejectedWith (TypeMismatch qbitRef linearQbit (spanAt 1 52))
+      , rejectedWith (TypeMismatch param angle32 (spanAt 1 76)) ]
 
 -- Context propagation and delayed writeback (spec §6, §7, §48)
 contextualInferenceTests : List TestResult
@@ -5518,6 +5564,8 @@ gateTypeTests = Test.do
       [ "fn f() { let g: unitary fn(q: qbit) -> qbit = CH; }"
       , "fn f() { let g: unitary fn(q: qbit) -> qbit = RX; }"
       , "fn f() { let g: unitary fn(a: param, q: &qbit) = H; }"
+      , "fn f() { let g: unitary fn(a: param, q: &qbit) = U2; }"
+      , "fn f() { let g: unitary fn(a: param, q: &qbit) = CU1; }"
       , "fn f() { let g: unitary fn(a: &qbit, b: &qbit) = H; }"
       , "fn f() { let g: unitary fn() = H; }"
       , "fn f() { let g: unitary fn() = GPHASE; }" ]
@@ -5525,6 +5573,8 @@ gateTypeTests = Test.do
       [ rejectedWith (TypeMismatch (fnType EffectUnitary [linearQbit] linearQbit) (gateType 0 2 EffectUnitary) (spanAt 1 47))
       , rejectedWith (TypeMismatch (fnType EffectUnitary [linearQbit] linearQbit) (gateType 1 1 EffectUnitary) (spanAt 1 47))
       , rejectedWith (TypeMismatch (fnType EffectUnitary [param, qbitRef] unit) (gateType 0 1 EffectUnitary) (spanAt 1 50))
+      , rejectedWith (TypeMismatch (fnType EffectUnitary [param, qbitRef] unit) (gateType 2 1 EffectUnitary) (spanAt 1 50))
+      , rejectedWith (TypeMismatch (fnType EffectUnitary [param, qbitRef] unit) (gateType 1 2 EffectUnitary) (spanAt 1 50))
       , rejectedWith (TypeMismatch (fnType EffectUnitary [qbitRef, qbitRef] unit) (gateType 0 1 EffectUnitary) (spanAt 1 50))
       , rejectedWith (TypeMismatch (fnType EffectUnitary [] unit) (gateType 0 1 EffectUnitary) (spanAt 1 32))
       , rejectedWith (TypeMismatch (fnType EffectUnitary [] unit) (gateType 1 0 EffectUnitary) (spanAt 1 32)) ]
@@ -6289,6 +6339,77 @@ mathPreludeTests = Test.do
       , "fn f() { loop { turns(1, { if true { break; } 0 }); } }" ]
       `shouldBe` replicate 4 accepted
 
+  test "a turns denominator of any integer type must be in 1..2^62" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { turns(1, -4); }"
+      , "fn f() { turns(1, 0u8); }"
+      , "fn f() { turns(1, 170141183460469231731687303715884105728u128); }"
+      , "fn f() { turns(1, 4611686018427387904u128); }" ]
+      `shouldBe`
+      [ rejectedWith (TurnsDenominatorOutOfRange (-4) (spanAt 1 19))
+      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 19))
+      , rejectedWith (TurnsDenominatorOutOfRange 170141183460469231731687303715884105728 (spanAt 1 19))
+      , accepted ]
+
+  test "a turns denominator may name a constant or a const function that is declared later" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { turns(1, D); } const D: i32 = 0;"
+      , "fn f() { turns(1, none()); } const fn none() -> i32 { 0 }"
+      , "fn f() { turns(1, D); } const D: i32 = 4;" ]
+      `shouldBe`
+      [ rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 19))
+      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 19))
+      , accepted ]
+
+  test "a constant turns denominator is checked wherever the call is written" $
+    map signaturesAndBodiesOutcome
+      [ "const A: angle32 = turns(1, 0);"
+      , "fn f() { let a: angle64 = turns(1, 0); }"
+      , "fn f() -> angle64 { turns(1, 0) }"
+      , "fn f(q: &qbit) { RX(turns(1, 0), q); }"
+      , "fn f() { let a = [turns(1, 0); 2]; }"
+      , "fn f() { turns(return, 0); }" ]
+      `shouldBe`
+      [ rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 29))
+      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 36))
+      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 30))
+      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 30))
+      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 28))
+      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 24)) ]
+
+  -- Evaluating these lengths never reaches the call of turns, so the check of all denominators reports it.
+  test "a constant turns denominator inside an array length or a repeat count is checked" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let a = [0; { if false { turns(1, 0); } 3 }]; }"
+      , "fn f() { let a: [i32; { if false { turns(1, 0); } 3 }] = [0; 3]; }"
+      , "fn f(a: [i32; { if false { turns(1, 0); } 3 }]) { }" ]
+      `shouldBe`
+      [ rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 44))
+      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 45))
+      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 37)) ]
+
+  test "the turns denominators of a body that waits for a constant are checked" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { turns(1, 0); let a: [i32; N] = [0; 1]; } const N: usize = 1;"
+      , "fn f() { let a: [i32; N] = [0; 1]; turns(1, 0); } const N: usize = 1;"
+      , "fn f() { let a = [0; { if false { turns(1, 0); } N }]; } const N: usize = 3;" ]
+      `shouldBe`
+      [ rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 19))
+      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 45))
+      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 44)) ]
+
+  test "the other errors of all bodies are reported before a turns denominator out of range" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { turns(1, 0); let v = []; }"
+      , "fn f() { turns(1, 0); } fn g() { let x: bool = 1; }" ]
+      `shouldBe`
+      [ rejectedWith (CannotInferType (spanAt 1 27))
+      , rejectedWith (TypeMismatch bool i32 (spanAt 1 48)) ]
+
+  test "the error for a turns denominator out of range names the range and the value" $
+    signaturesAndBodiesOutcome "fn f() { turns(1, -4); }"
+      `shouldBe` Left "Type error at test-fixture.rs:1:19: The denominator of 'turns' must be between 1 and 2^62, but is -4."
+
   test "of several turns denominators the first one that is checked is reported" $
     signaturesAndBodiesOutcome "fn f() { turns(1, { turns(1, 0); 5 }); turns(1, -1); }"
       `shouldBe` rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 30))
@@ -6337,9 +6458,9 @@ mathPreludeTests = Test.do
       `shouldBe` replicate 14 (Right ([f32], [f64]))
 
   test "every other math function takes no integer" $
-    map (\functionName => rejected (signaturesAndBodiesOutcome "fn f(x: i32) { \{functionName}(x); }"))
-      [ "acos", "asin", "atan", "ceil", "cos", "exp", "floor", "ln", "log2", "log10", "round", "sin", "sqrt", "tan" ]
-      `shouldBe` replicate 14 True
+    let floatFunctionNames = [ "acos", "asin", "atan", "ceil", "cos", "exp", "floor", "ln", "log2", "log10", "round", "sin", "sqrt", "tan" ]
+    in map (\functionName => signaturesAndBodiesOutcome "fn f(x: i32) { \{functionName}(x); }") floatFunctionNames
+         `shouldBe` map (\functionName => rejectedWith (InvalidMathArgument functionName i32 (spanAt 1 (length functionName + 17)))) floatFunctionNames
 
   test "a math function rejects an argument that is not a number, at the argument" $
     map signaturesAndBodiesOutcome
@@ -6351,6 +6472,7 @@ mathPreludeTests = Test.do
       , "fn f(x: (f64, f64)) { cos(x); }"
       , "fn f() { exp(0.5 as angle64); }"
       , "fn f(q: &qbit) { sin(q); }"
+      , "fn f(p: param) { max(p, p); }"
       , "fn f(xs: &[f64]) { sin(xs[0..1]); }" ]
       `shouldBe`
       [ rejectedWith (InvalidMathArgument "sin" i32 (spanAt 1 20))
@@ -6361,6 +6483,7 @@ mathPreludeTests = Test.do
       , rejectedWith (InvalidMathArgument "cos" (tuple [f64, f64]) (spanAt 1 27))
       , rejectedWith (InvalidMathArgument "exp" angle64 (spanAt 1 14))
       , rejectedWith (InvalidMathArgument "sin" qbitRef (spanAt 1 22))
+      , rejectedWith (InvalidMathArgument "max" param (spanAt 1 22))
       , rejectedWith (UnsizedValue (slice f64) (spanAt 1 24)) ]
 
   test "a literal that no overload can take is reported before a later error" $
@@ -6489,6 +6612,7 @@ mathPreludeTests = Test.do
       , "fn f() { min(true, 1); }"
       , "fn f(x: f32, y: f64) { max(x, y); }"
       , "fn f(x: i32, y: &i32) { min(x, y); }"
+      , "fn f(x: i32, ys: &[i32]) { min(x, ys[0..1]); }"
       , "fn f(c: bool, x: f32) { let y: f32 = min(if c { 1.0 } else { x }, loop { break 2.0; }); }"
       , "fn f(c: bool, x: f32) { min(x, if c { 1.0 } else { 2 }); }" ]
       `shouldBe`
@@ -6496,8 +6620,25 @@ mathPreludeTests = Test.do
       , rejectedWith (InvalidMathArgument "min" bool (spanAt 1 14))
       , rejectedWith (TypeMismatch f32 f64 (spanAt 1 31))
       , rejectedWith (TypeMismatch i32 (ref i32) (spanAt 1 32))
+      , rejectedWith (TypeMismatch i32 (slice i32) (spanAt 1 35))
       , accepted
       , rejectedWith (TypeMismatch f32 i32 (spanAt 1 52)) ]
+
+  test "the arguments and the result of a math function share one type, so any of them decides the others" $
+    map (\program => bimap show (\typeTables => (localBindingTypes "x" typeTables, localBindingTypes "y" typeTables)) (signaturesAndBodiesTables program))
+      [ "fn f() { let x = 1; let y: i64 = abs(x); }"
+      , "fn f() { let x = 1; let y = abs(x) + 1i64; }"
+      , "fn f() { let x = 1; let y = 2; min(x, y); let z: u8 = y; }"
+      , "fn f() { let x = 0.5; let y = 0.25; let z: f32 = max(x, y); }" ]
+      `shouldBe`
+      [ Right ([i64], [i64])
+      , Right ([i64], [i64])
+      , Right ([u8], [u8])
+      , Right ([f32], [f32]) ]
+
+  test "a math function that has joined two open types makes a later difference between them a mismatch" $
+    signaturesAndBodiesOutcome "fn f() { let x = 1; let y = 2; min(x, y); let z: u8 = y; let w: u16 = x; }"
+      `shouldBe` rejectedWith (TypeMismatch u16 u8 (spanAt 1 71))
 
   test "a math function does not convert its result" $
     signaturesAndBodiesOutcome "fn f(x: f32) { let y: f64 = sin(x); }"
@@ -6571,6 +6712,22 @@ mathPreludeTests = Test.do
       , accepted
       , rejectedWith (TypeMismatch angle64 angle32 (spanAt 1 42)) ]
 
+  test "a math function or turns can be called through a reference, a tuple, a join and a parameter" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(x: f64) { let y: f64 = (&sin)(x); let a: angle32 = (&turns)(1, 4); }"
+      , "fn f(x: f64) { let g = (sin, turns); let y: f64 = g.0(x); let a: angle32 = g.1(1, 4); }"
+      , "fn f(c: bool, x: f64) { let g = if c { sin } else { cos }; let y: f64 = g(x); }"
+      , "fn run(g: classical fn(x: f64) -> f64) {} fn f() { run(sin); run(abs); }"
+      , "fn run(g: classical fn(n: i64, d: i64) -> angle32) {} fn f() { run(turns); }"
+      , "fn run(g: classical fn(x: f32) -> f32) {} fn f() { run(sin); }" ]
+      `shouldBe`
+      [ accepted
+      , accepted
+      , accepted
+      , accepted
+      , accepted
+      , rejectedWith (TypeMismatch (fnType EffectClassical [f32] f32) (fnType EffectClassical [f64] f64) (spanAt 1 56)) ]
+
   test "the arguments of turns may each have any integer type" $
     map (\typeName => signaturesAndBodiesOutcome "fn f(n: \{typeName}, d: \{typeName}, k: i32) { turns(n, d); turns(n, k); turns(k, d); }")
       [ "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128", "usize" ]
@@ -6584,6 +6741,7 @@ mathPreludeTests = Test.do
       , "fn f() { turns(1, true); }"
       , "fn f(n: &i32) { turns(n, 4); }"
       , "fn f(a: angle32) { turns(1, a); }"
+      , "fn f(ns: &[i32]) { turns(ns[0..1], 4); }"
       , "fn f() { turns(1.5, true); }" ]
       `shouldBe`
       [ rejectedWith (TypeMismatch i64 f64 (spanAt 1 16))
@@ -6592,6 +6750,7 @@ mathPreludeTests = Test.do
       , rejectedWith (TypeMismatch i64 bool (spanAt 1 19))
       , rejectedWith (TypeMismatch i64 (ref i32) (spanAt 1 23))
       , rejectedWith (TypeMismatch i64 angle32 (spanAt 1 29))
+      , rejectedWith (TypeMismatch i64 (slice i32) (spanAt 1 26))
       , rejectedWith (TypeMismatch i64 f64 (spanAt 1 16)) ]
 
   test "an unsuffixed literal argument of turns is an i64, and so is a local that holds one" $
@@ -6603,6 +6762,14 @@ mathPreludeTests = Test.do
       [ Right [i64]
       , Right [i64]
       , Right [i32] ]
+
+  test "an operation on literals in an argument of turns has the type of a suffixed one, or else is an i64" $
+    map (\program => bimap show callableTypesOfExpressions (signaturesAndBodiesTables program))
+      [ "fn f() { turns(1 + 2, 2 * 4); }"
+      , "fn f() { turns(1u8 + 2, 2 * 4u16); }" ]
+      `shouldBe`
+      [ Right [fnType EffectClassical [i64, i64] angle32]
+      , Right [fnType EffectClassical [u8, u16] angle32] ]
 
   test "an unsuffixed denominator of turns may be as large as 2^62" $
     map signaturesAndBodiesOutcome
@@ -6662,16 +6829,20 @@ mathPreludeTests = Test.do
       , "fn g(a: angle64) {} fn f() { g(turns(1, 4)); }"
       , "fn f() { let mut a: angle64 = 0.5; a = turns(1, 4); }"
       , "fn f(x: angle64) { let mut a; a = x; a = turns(1, 4); }"
+      , "fn f(c: bool) -> angle64 { if c { return turns(1, 4); } turns(1, 8) }"
       , "fn f() { let a: angle64 = { turns(1, 4) }; }"
       , "fn f(c: bool) { let a: angle64 = if c { turns(1, 4) } else { turns(1, 8) }; }"
       , "fn f() { let a: angle64 = loop { break turns(1, 4); }; }"
       , "fn f() { let a: (angle64, angle32) = (turns(1, 4), turns(1, 4)); }"
       , "fn f() { let a: [angle64; 2] = [turns(1, 4), turns(1, 8)]; let b: [angle64; 2] = [turns(1, 4); 2]; }" ]
-      `shouldBe` replicate 10 accepted
+      `shouldBe` replicate 11 accepted
 
   test "where no angle64 is expected of the turns call itself, it is an angle32" $
     map signaturesAndBodiesOutcome
       [ "fn f() { let a = turns(1, 4); let b: angle64 = a; }"
+      , "fn f() { let a; a = turns(1, 4); let b: angle64 = a; }"
+      , "fn f() { let a: angle64 = { let b = turns(1, 4); b }; }"
+      , "fn f() { let p: param = turns(1, 4); }"
       , "fn f() { let a: angle64 = -turns(1, 4); }"
       , "fn f() { let a: angle64 = turns(1, 4) + turns(1, 8); }"
       , "fn f() { let a: &angle64 = &turns(1, 4); }"
@@ -6679,6 +6850,9 @@ mathPreludeTests = Test.do
       , "fn f() { let a = turns(1, 4); let b: angle32 = -turns(1, 4) + a; }" ]
       `shouldBe`
       [ rejectedWith (TypeMismatch angle64 angle32 (spanAt 1 48))
+      , rejectedWith (TypeMismatch angle64 angle32 (spanAt 1 51))
+      , rejectedWith (TypeMismatch angle64 angle32 (spanAt 1 50))
+      , rejectedWith (TypeMismatch param angle32 (spanAt 1 25))
       , rejectedWith (TypeMismatch angle64 angle32 (spanAt 1 27))
       , rejectedWith (TypeMismatch angle64 angle32 (spanAt 1 27))
       , rejectedWith (TypeMismatch (ref angle64) (ref angle32) (spanAt 1 28))
@@ -6827,8 +7001,8 @@ callableComponentTests = Test.do
     signaturesAndBodiesOutcome "fn f(c: bool, a: classical fn(x: i32) -> i32, b: fn(x: i32) -> i32) { let r = if c { &a } else { &b }; }"
       `shouldBe` rejectedWith (TypeMismatch (ref (fnType EffectClassical [i32] i32)) (ref (fnType EffectGeneral [i32] i32)) (spanAt 1 98))
 
--- Gate aliases preserve schemes; angle arguments specialize independently at
--- each call and at each parameter position (spec §14, §16).
+-- Each call of a gate held by a value chooses the type of each of its angle parameters
+-- anew, independently of the other parameters.
 aliasedAngleTests : List TestResult
 aliasedAngleTests = Test.do
   test "a rotation alias independently accepts angle32 and angle64 calls" $
@@ -7396,12 +7570,12 @@ runBodyCheckTests =
     , isolatedConstContextTests
     , turnsDenominatorTests
     , mathPreludeTests
-    -- The groups below wait for steps 9 to 11; restore them as those steps land.
+    , gateAliasTests
+    , contextualInferenceTests
+    , aliasedAngleTests
+    -- The groups below wait for step 11; restore them as its items land.
     -- , qubitAllocationTests
     -- , builtinTests
     -- , controlTests
-    -- , gateAliasTests
-    -- , contextualInferenceTests
-    -- , aliasedAngleTests
     -- , usizeTests
     ]

@@ -1,5 +1,6 @@
 module TypeChecker.ConstEligibilityTest
 
+import Data.List
 import TestFramework
 
 import Compiler.Frontend.TypeChecker.TypeError
@@ -11,9 +12,8 @@ import TypeChecker.Helper
 -- Static const eligibility
 --------------------------------------------------------------------------------
 -- Each program runs passes A and B, in which the eligibility walk visits every
--- constant initializer and every const fn body. Prelude functions other than
--- Param and the gates, builtins and controlled callables cannot be checked by
--- pass B yet, so their eligibility is not tested here.
+-- constant initializer and every const fn body. Builtins and controlled callables
+-- cannot be checked by pass B yet, so their eligibility is not tested here.
 --------------------------------------------------------------------------------
 
 eligibleFormTests : List TestResult
@@ -50,6 +50,17 @@ eligibleCallTests = Test.do
 
   test "a const user function shadowing sin is const" $
     signaturesAndBodiesOutcome "const fn sin(x: u32) -> u32 { x + 1 } const N: u32 = sin(2);" `shouldBe` accepted
+
+  -- Whether the call is const depends on the prelude function, not on the types of the arguments.
+  test "a const call of a prelude function with an argument that never finishes is const" $
+    map signaturesAndBodiesOutcome
+      [ "const fn f() -> i32 { min(1i32, return 7) }"
+      , "const fn f() -> i32 { max(return 7, 1i32) }"
+      , "const fn f() -> i32 { abs(return 7) }"
+      , "const fn f() -> angle32 { turns(1, return turns(1, 8)) }"
+      , "const fn f() -> angle32 { turns(return turns(1, 8), 4) }"
+      , "const fn f() -> angle32 { turns(1, loop { }) }" ]
+      `shouldBe` replicate 6 accepted
 
   test "a non-const function that no constant uses is not walked" $
     signaturesAndBodiesOutcome "fn g() -> u32 { let mut s = 0; for i in 0..3 { s += i; } s }" `shouldBe` accepted
@@ -107,6 +118,14 @@ ineligibleTests = Test.do
   test "a non-const argument of a const call is rejected" $
     signaturesAndBodiesOutcome "const fn g(x: u32) -> u32 { x } fn h() -> u32 { 1 } const N: u32 = g(h());"
       `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 70))
+
+  test "a non-const call in an argument that never finishes is rejected" $
+    map signaturesAndBodiesOutcome
+      [ "fn g() -> i32 { 1 } const fn f() -> i32 { min(1i32, return g()) }"
+      , "fn g() -> i64 { 1 } const fn f() -> angle32 { turns(1, return turns(g(), 4)) }" ]
+      `shouldBe`
+      [ rejectedWith (NotAConstantExpression (spanAt 1 60))
+      , rejectedWith (NotAConstantExpression (spanAt 1 69)) ]
 
   test "of two non-const sibling calls the first in source order is reported" $
     signaturesAndBodiesOutcome "fn g() -> u32 { 1 } fn h() -> u32 { 2 } const N: u32 = g() + h();"
