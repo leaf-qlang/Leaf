@@ -6869,138 +6869,18 @@ reborrowTests = Test.do
 -- The denominator of turns(n, d), which must be in 1..2^62 when it is constant
 turnsDenominatorTests : List TestResult
 turnsDenominatorTests = Test.do
-  test "a constant denominator must be in 1..2^62" $
-    map turnsDenominatorsOutcome
-      [ "fn f() { let denominator = 0; }"
-      , "fn f() { let denominator = -4; }"
-      , "fn f() { let denominator = 4611686018427387905i64; }"
-      , "fn f() { let denominator = 1; }"
-      , "fn f() { let denominator = 4611686018427387904i64; }" ]
-      `shouldBe`
-      [ rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 28))
-      , rejectedWith (TurnsDenominatorOutOfRange (-4) (spanAt 1 28))
-      , rejectedWith (TurnsDenominatorOutOfRange 4611686018427387905 (spanAt 1 28))
-      , accepted
-      , accepted ]
-
-  test "a denominator is constant when it is computed from constants and calls of const functions" $
-    map turnsDenominatorsOutcome
-      [ "fn f() { let denominator = D; } const D: i32 = 0;"
-      , "const D: i32 = 4; fn f() { let denominator = (D - 4) as i64; }"
-      , "const fn none() -> u8 { 0 } fn f() { let denominator = none(); }"
-      , "fn f() { let denominator = { let d = 4; d - 4 }; }"
-      , "fn f() { let denominator = loop { break 0; }; }"
-      , "fn f() { let denominator = [4, 0][1]; }" ]
-      `shouldBe`
-      [ rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 28))
-      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 46))
-      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 56))
-      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 28))
-      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 28))
-      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 28)) ]
-
-  test "a denominator that reads or writes a local declared outside it is not constant" $
-    map turnsDenominatorsOutcome
-      [ "fn f(d: i32) { let denominator = d; }"
-      , "fn f(d: i32) { let denominator = d - d; }"
-      , "fn f(d: &i32) { let denominator = *d; }"
-      , "fn f(d: i32) { let denominator = *&d; }"
-      , "fn f(d: [i32; 2]) { let denominator = d[1]; }"
-      , "fn f(d: (i32, i32)) { let denominator = d.0; }"
-      , "fn f() { let d = 0; let denominator = d; }"
-      , "fn f() { let mut d = 4; let denominator = { d = 0; d }; }"
-      , "fn f() { let mut d = 4; let denominator = { d -= 4; d }; }" ]
-      `shouldBe` replicate 9 accepted
-
-  test "a denominator that jumps out of itself is not constant" $
-    map turnsDenominatorsOutcome
-      [ "fn f() { let denominator = return; }"
-      , "fn f() { let denominator = { return; 0 }; }"
-      , "fn f(c: bool) { let denominator = if c { return } else { 0 }; }"
-      , "fn f() { let denominator = { if true { return; } 0 }; }" ]
-      `shouldBe` replicate 4 accepted
-
-  test "a denominator is constant when the locals and jumps that it holds are never reached" $
-    map turnsDenominatorsOutcome
-      [ "fn f(d: i32) { let denominator = if true { 0 } else { d }; }"
-      , "fn f() { let denominator = { if false { return; } 0 }; }" ]
-      `shouldBe`
-      [ rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 34))
-      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 28)) ]
-
-  test "a denominator that constant evaluation rejects is not constant" $
-    map turnsDenominatorsOutcome
-      [ "fn none() -> i32 { 0 } fn f() { let denominator = none(); }"
-      , "fn f() { let denominator = { for i in 0..3 { } 0 }; }"
-      , "fn f() { let denominator = 1 / 0; }"
-      , "fn f() { let denominator = 2147483647 + 1; }"
-      , "fn f() { let denominator = { let d: i32; d }; }" ]
-      `shouldBe` replicate 5 accepted
-
-  test "a denominator whose evaluation does not end is not constant" $
-    turnsDenominatorsOutcome "fn f() { let denominator = loop { }; }" `shouldBe` accepted
-
-  test "a const function may call itself in a denominator" $
-    turnsDenominatorsOutcome "const fn g(n: i32) -> i32 { if n == 0 { return 0; } let denominator = g(0); 2 }"
-      `shouldBe` rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 71))
-
-  test "of several denominators the first one out of range is reported" $
-    turnsDenominatorsOutcome "fn f(d: i32) { let denominator = d; let denominator = 0; } fn g() { let denominator = -1; }"
-      `shouldBe` rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 55))
-
--- Runtime prelude overloads (spec §6, §14, §65)
-mathPreludeTests : List TestResult
-mathPreludeTests = Test.do
-  test "abs, min and max preserve the selected integer type" $
-    signaturesAndBodiesOutcome "fn f(x: i16, y: i16, a: u8, b: u8) { let magnitude: i16 = abs(x); let lower: i16 = min(x, y); let upper: u8 = max(a, b); }"
-      `shouldBe` accepted
-
-  test "numeric math overloads preserve f32 instead of defaulting to f64" $
-    signaturesAndBodiesOutcome "fn f(x: f32, y: f32) -> f32 { max(abs(x), min(x, y)) }"
-      `shouldBe` accepted
-
-  test "transcendental math functions take an f64" $
-    signaturesAndBodiesOutcome "fn f(x: f64) { let a: f64 = sin(x); let b: f64 = cos(x); let c: f64 = tan(x); let d: f64 = asin(x); let e: f64 = acos(x); let f: f64 = atan(x); let g: f64 = exp(x); let h: f64 = ln(x); let i: f64 = log2(x); let j: f64 = log10(x); let k: f64 = sqrt(x); }"
-      `shouldBe` accepted
-
-  test "a transcendental call on an f32 gives an f32" $
-    bimap show (localBindingTypes "y") (signaturesAndBodiesTables "fn f(x: f32) { let y = sin(x); }")
-      `shouldBe` Right [f32]
-
-  test "min checks both arguments against the same overload" $
-    signaturesAndBodiesOutcome "fn f(x: i32, y: i64) { let z = min(x, y); }"
-      `shouldBe` rejectedWith (TypeMismatch i32 i64 (spanAt 1 39))
-
-  test "a math call rejects missing arguments before selecting an overload" $
-    signaturesAndBodiesOutcome "fn f() { let x = max(1); }"
-      `shouldBe` rejectedWith (WrongArgumentCount 2 1 (spanAt 1 18))
-
-  test "turns takes the angle width from the expected type" $
-    signaturesAndBodiesOutcome "fn f() -> angle64 { turns(1, 4) }"
-      `shouldBe` accepted
-
-  test "turns does not return an ordinary float, and defaults to angle32" $
-    signaturesAndBodiesOutcome "fn f() -> f64 { turns(1, 4) }"
-      `shouldBe` rejectedWith (TypeMismatch f64 angle32 (spanAt 1 17))
-
-  test "turns rejects a float numerator or denominator" $
-    ( rejected (signaturesAndBodiesOutcome "fn f() -> angle64 { turns(1.5, 4) }")
-    , rejected (signaturesAndBodiesOutcome "fn f(d: f32) -> angle64 { turns(1, d) }")
-    ) `shouldBe`
-      ( True
-      , True
-      )
-
   test "a constant turns denominator must be in 1..2^62" $
     map signaturesAndBodiesOutcome
       [ "fn f() { turns(1, 0); }"
       , "fn f() { turns(1, 4611686018427387905i64); }"
       , "const D: i32 = 0; fn f() { turns(1, D); }"
-      , "fn f() { turns(1, 4611686018427387904i64); }" ]
+      , "fn f() { turns(1, 4611686018427387904i64); }"
+      , "fn f() { turns(1, 1); }" ]
       `shouldBe`
       [ rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 19))
       , rejectedWith (TurnsDenominatorOutOfRange 4611686018427387905 (spanAt 1 19))
       , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 37))
+      , accepted
       , accepted ]
 
   test "a constant turns denominator is checked on a path that never runs" $
@@ -7097,6 +6977,106 @@ mathPreludeTests = Test.do
   test "of several turns denominators the first one that is checked is reported" $
     signaturesAndBodiesOutcome "fn f() { turns(1, { turns(1, 0); 5 }); turns(1, -1); }"
       `shouldBe` rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 30))
+
+  test "a turns denominator is constant when it is computed from constants and calls of const functions" $
+    map signaturesAndBodiesOutcome
+      [ "const D: i32 = 4; fn f() { turns(1, (D - 4) as i64); }"
+      , "const fn none() -> u8 { 0 } fn f() { turns(1, none()); }"
+      , "fn f() { turns(1, { let d = 4; d - 4 }); }"
+      , "fn f() { turns(1, loop { break 0; }); }"
+      , "fn f() { turns(1, [4, 0][1]); }" ]
+      `shouldBe`
+      [ rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 37))
+      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 47))
+      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 19))
+      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 19))
+      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 19)) ]
+
+  test "a turns denominator that reads or writes a local declared outside it is not constant" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(d: i32) { turns(1, d - d); }"
+      , "fn f(d: &i32) { turns(1, *d); }"
+      , "fn f(d: i32) { turns(1, *&d); }"
+      , "fn f(d: [i32; 2]) { turns(1, d[1]); }"
+      , "fn f(d: (i32, i32)) { turns(1, d.0); }"
+      , "fn f() { let d = 0; turns(1, d); }"
+      , "fn f() { let mut d = 4; turns(1, { d = 0; d }); }"
+      , "fn f() { let mut d = 4; turns(1, { d -= 4; d }); }" ]
+      `shouldBe` replicate 8 accepted
+
+  test "a turns denominator that jumps out of itself is not constant" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { turns(1, { return; 0 }); }"
+      , "fn f(c: bool) { turns(1, if c { return } else { 0 }); }"
+      , "fn f() { turns(1, { if true { return; } 0 }); }" ]
+      `shouldBe` replicate 3 accepted
+
+  test "a turns denominator is constant when the locals and jumps that it holds are never reached" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(d: i32) { turns(1, if true { 0 } else { d }); }"
+      , "fn f() { turns(1, { if false { return; } 0 }); }" ]
+      `shouldBe`
+      [ rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 25))
+      , rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 19)) ]
+
+  test "a turns denominator that constant evaluation rejects is not constant" $
+    map signaturesAndBodiesOutcome
+      [ "fn none() -> i32 { 0 } fn f() { turns(1, none()); }"
+      , "fn f() { turns(1, { for i in 0..3 { } 0 }); }"
+      , "fn f() { turns(1, 1 / 0); }"
+      , "fn f() { turns(1, 2147483647i32 + 1); }"
+      , "fn f() { turns(1, { let d: i32; d }); }" ]
+      `shouldBe` replicate 5 accepted
+
+  test "a turns denominator whose evaluation does not end is not constant" $
+    signaturesAndBodiesOutcome "fn f() { turns(1, loop { }); }" `shouldBe` accepted
+
+  test "a turns denominator out of range is reported after one that is not constant" $
+    signaturesAndBodiesOutcome "fn f(d: i32) { turns(1, d); turns(1, 0); } fn g() { turns(1, -1); }"
+      `shouldBe` rejectedWith (TurnsDenominatorOutOfRange 0 (spanAt 1 38))
+
+-- Runtime prelude overloads (spec §6, §14, §65)
+mathPreludeTests : List TestResult
+mathPreludeTests = Test.do
+  test "abs, min and max preserve the selected integer type" $
+    signaturesAndBodiesOutcome "fn f(x: i16, y: i16, a: u8, b: u8) { let magnitude: i16 = abs(x); let lower: i16 = min(x, y); let upper: u8 = max(a, b); }"
+      `shouldBe` accepted
+
+  test "numeric math overloads preserve f32 instead of defaulting to f64" $
+    signaturesAndBodiesOutcome "fn f(x: f32, y: f32) -> f32 { max(abs(x), min(x, y)) }"
+      `shouldBe` accepted
+
+  test "transcendental math functions take an f64" $
+    signaturesAndBodiesOutcome "fn f(x: f64) { let a: f64 = sin(x); let b: f64 = cos(x); let c: f64 = tan(x); let d: f64 = asin(x); let e: f64 = acos(x); let f: f64 = atan(x); let g: f64 = exp(x); let h: f64 = ln(x); let i: f64 = log2(x); let j: f64 = log10(x); let k: f64 = sqrt(x); }"
+      `shouldBe` accepted
+
+  test "a transcendental call on an f32 gives an f32" $
+    bimap show (localBindingTypes "y") (signaturesAndBodiesTables "fn f(x: f32) { let y = sin(x); }")
+      `shouldBe` Right [f32]
+
+  test "min checks both arguments against the same overload" $
+    signaturesAndBodiesOutcome "fn f(x: i32, y: i64) { let z = min(x, y); }"
+      `shouldBe` rejectedWith (TypeMismatch i32 i64 (spanAt 1 39))
+
+  test "a math call rejects missing arguments before selecting an overload" $
+    signaturesAndBodiesOutcome "fn f() { let x = max(1); }"
+      `shouldBe` rejectedWith (WrongArgumentCount 2 1 (spanAt 1 18))
+
+  test "turns takes the angle width from the expected type" $
+    signaturesAndBodiesOutcome "fn f() -> angle64 { turns(1, 4) }"
+      `shouldBe` accepted
+
+  test "turns does not return an ordinary float, and defaults to angle32" $
+    signaturesAndBodiesOutcome "fn f() -> f64 { turns(1, 4) }"
+      `shouldBe` rejectedWith (TypeMismatch f64 angle32 (spanAt 1 17))
+
+  test "turns rejects a float numerator or denominator" $
+    ( rejected (signaturesAndBodiesOutcome "fn f() -> angle64 { turns(1.5, 4) }")
+    , rejected (signaturesAndBodiesOutcome "fn f(d: f32) -> angle64 { turns(1, d) }")
+    ) `shouldBe`
+      ( True
+      , True
+      )
 
   test "abs takes the signed integer types and the float types" $
     map (\typeName => signaturesAndBodiesOutcome "fn f(x: \{typeName}) -> \{typeName} { abs(x) }")

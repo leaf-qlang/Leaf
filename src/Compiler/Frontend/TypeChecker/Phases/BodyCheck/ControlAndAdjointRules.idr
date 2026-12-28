@@ -1,6 +1,5 @@
 module Compiler.Frontend.TypeChecker.Phases.BodyCheck.ControlAndAdjointRules
 
-import Data.List
 import Data.List1
 
 import Control.Monad.State
@@ -8,11 +7,9 @@ import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.TcType
 import Compiler.Frontend.TypeChecker.TypeError
-import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.Source
 import Compiler.Frontend.Syntax.AST
-import Compiler.Frontend.TypeChecker.Phases.BodyCheck.BuiltinCallRules
-import Compiler.Frontend.TypeChecker.Phases.BodyCheck.GateCallRules
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.QbitArgumentRules
 
 %default total
 

@@ -12,7 +12,7 @@ import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.TypeChecker.ConstEval.Values
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.InferenceVariables
-import Compiler.Frontend.TypeChecker.Phases.BodyCheck.GateCallRules
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.QbitArgumentRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Unification
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.TcType
@@ -59,10 +59,19 @@ emptyTypeTables = MkTypeTables empty empty empty empty empty empty empty empty e
 -- inference state with the result.
 runFromEmptyState : StateT TypeCheckerState (Either CheckFailure) a -> Either String (InferenceState, a)
 runFromEmptyState checkerOperation =
-  case runStateT (MkTypeCheckerState emptyTypeTables emptyInferenceState empty Data.SortedSet.empty empty empty []) checkerOperation of
-    Left (Failed typeError) => Left (show typeError)
-    Left (Blocked (MkSymbolId symbolNumber)) => Left ("blocked on symbol " ++ show symbolNumber)
-    Right (finalCheckerState, operationResult) => Right (finalCheckerState.inferenceState, operationResult)
+  let emptyCheckerState =
+        MkTypeCheckerState
+          {typeTables = emptyTypeTables}
+          {inferenceState = emptyInferenceState}
+          {topLevelItems = empty}
+          {checkedBodies = empty}
+          {constExprs = empty}
+          {evaluatedConstants = empty}
+          {turnsDenominators = []}
+  in case runStateT emptyCheckerState checkerOperation of
+       Left (Failed typeError) => Left (show typeError)
+       Left (Blocked (MkSymbolId symbolNumber)) => Left ("blocked on symbol " ++ show symbolNumber)
+       Right (finalCheckerState, operationResult) => Right (finalCheckerState.inferenceState, operationResult)
 
 resultFromEmptyState : StateT TypeCheckerState (Either CheckFailure) a -> Either String a
 resultFromEmptyState checkerOperation = snd <$> runFromEmptyState checkerOperation
@@ -410,15 +419,10 @@ runInferenceVariableTests = runTests $ Test.do
       , gateFunctionType EffectUnitary [TcPrimitiveType TypPrimAngle64] [linearQbitType, linearQbitType] ]
       `shouldBe` [Right True, Right False, Right False, Right False, Right False]
 
-  test "a gate takes each qubit with the quantum usage that the function type states" $
-    map (\qbitTypes => show (gateTypeInFormOfFunctionType (TcFunctionType EffectGeneral [] qbitTypes TcUnitType) (TcGateType 0 2 EffectUnitary)))
-      [ [affineQbitType, linearQbitType], [TcReferenceType SharedBorrow (TcPrimitiveType TypPrimQbit), linearQbitType] ]
-      `shouldBe` ["unitary fn(affine qbit, qbit) -> (affine qbit, qbit) supports adjoint, ctrl", "unitary gate(qbit, qbit)"]
-
   test "an owned qubit parameter of a gate takes the quantum usage of its argument" $
     map (\argumentType =>
           resultFromEmptyState (do
-            parameterType <- gateQbitParameterType ByValue
+            parameterType <- qbitParameterTypeForPassing ByValue
             unify inferenceTestSpan parameterType argumentType
             tcTypeToLeafType parameterType))
       [linearQbitType, affineQbitType]

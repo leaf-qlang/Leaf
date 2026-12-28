@@ -166,6 +166,11 @@ runTcTypeTests = runTests $ Test.do
       [ "unitary fn(param) -> () supports adjoint, ctrl", "unitary fn(qbit) -> qbit supports adjoint, ctrl"
       , "unitary fn(angle32, affine qbit, qbit) -> (affine qbit, qbit) supports adjoint, ctrl", "uncompsafe fn(&qbit, &qbit) -> () supports adjoint, ctrl" ]
 
+  test "a gate takes each qubit with the quantum usage that the function type states" $
+    map (\qbitTypes => show (gateTypeInFormOfFunctionType (fnType EffectGeneral qbitTypes unit) (TcGateType 0 2 EffectUnitary)))
+      [ [affineQbit, linearQbit], [qbitRef, linearQbit] ]
+      `shouldBe` ["unitary fn(affine qbit, qbit) -> (affine qbit, qbit) supports adjoint, ctrl", "unitary gate(qbit, qbit)"]
+
   test "a reference to a shared reference is shown with a space, since `&&` is an operator" $
     map show (the (List TcType) [ref i32, ref (ref i32), ref (refMut i32), refMut i32, refMut (ref i32)])
       `shouldBe` ["&i32", "& &i32", "& &mut i32", "&mut i32", "&mut &i32"]

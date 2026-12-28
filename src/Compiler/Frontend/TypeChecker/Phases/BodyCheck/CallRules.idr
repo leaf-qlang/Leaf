@@ -68,8 +68,8 @@ argumentPassingForParameterType resolvedParameterType =
 ||| ValueCall. A callee that is a reference has a reference type recorded, and lowering
 ||| reaches the function through it. Each argument is passed as its parameter's type selects.
 export
-callResolutionOfUserFunctionOrValueCall : (callee : ResolvedExpr) -> (resolvedParameterTypes : List TcType) -> StateT TypeCheckerState (Either CheckFailure) CallResolution
-callResolutionOfUserFunctionOrValueCall callee resolvedParameterTypes = do
+callResolutionOfFunctionOrValueCall : (callee : ResolvedExpr) -> (resolvedParameterTypes : List TcType) -> StateT TypeCheckerState (Either CheckFailure) CallResolution
+callResolutionOfFunctionOrValueCall callee resolvedParameterTypes = do
   let argumentPassing = map argumentPassingForParameterType resolvedParameterTypes
   case callee of
     MkAstNode _ _ (ExprPlace (PlaceName (MkAstNode _ _ calleeName))) => do
@@ -77,5 +77,5 @@ callResolutionOfUserFunctionOrValueCall callee resolvedParameterTypes = do
       case map (.symbolKind) (lookup calleeName.nameNodeSymbolId checkerState.typeTables.symbols) of
         Just SymbolFunction => pure (MkCallResolution (FunctionCall calleeName.nameNodeSymbolId) argumentPassing)
         Just _ => pure (MkCallResolution ValueCall argumentPassing)
-        Nothing => unreachable __FILE__ {function = "callResolutionOfUserFunctionOrValueCall"} {reason = "the callee name's symbol is not in the symbol table"}
+        Nothing => unreachable __FILE__ {function = "callResolutionOfFunctionOrValueCall"} {reason = "the callee name's symbol is not in the symbol table"}
     _ => pure (MkCallResolution ValueCall argumentPassing)

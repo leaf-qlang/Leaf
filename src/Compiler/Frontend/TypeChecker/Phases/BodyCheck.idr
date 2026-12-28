@@ -42,6 +42,7 @@ import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ReferenceRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.AssignmentRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.JoinRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.CallRules
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.QbitArgumentRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.BuiltinCallRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.GateCallRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.MathCallRules
@@ -140,17 +141,17 @@ mutual
           -- A direct Param("name") argument is typed by the ExprCall arm without
           -- reaching this point, so any string literal here is used in another context.
           LiteralStringRaw rawSpelling => liftTypeError (UnsupportedFeature "string literal" literalInfo.span)
-          LiteralByteRaw rawSpelling => notImplemented __FILE__ {function = "inferExpression"} {feature = "byte literals"}
-          LiteralByteStringRaw rawSpelling => notImplemented __FILE__ {function = "inferExpression"} {feature = "byte string literals"}
+          LiteralByteRaw rawSpelling => notImplemented __FILE__ {function = "inferExpressionNodeType"} {feature = "byte literals"}
+          LiteralByteStringRaw rawSpelling => notImplemented __FILE__ {function = "inferExpressionNodeType"} {feature = "byte string literals"}
           LiteralBasisStringRaw rawSpelling => liftTypeError (UnsupportedFeature "basis-string value" literalInfo.span)
           LiteralBoolean value => pure (TcPrimitiveType TypPrimBool)
           LiteralUnit => pure TcUnitType
-          LiteralQuantumState basisStateName => notImplemented __FILE__ {function = "inferExpression"} {feature = "quantum state literals"}
+          LiteralQuantumState basisStateName => notImplemented __FILE__ {function = "inferExpressionNodeType"} {feature = "quantum state literals"}
       ExprPlace placeNode => inferPlaceType expressionInfo.span placeNode
-      ExprPath path => notImplemented __FILE__ {function = "inferExpression"} {feature = "expression paths"}
+      ExprPath path => notImplemented __FILE__ {function = "inferExpressionNodeType"} {feature = "expression paths"}
       -- A builtin callee is handled by the call, so this is a builtin in any other position.
       ExprBuiltin builtin => reportBuiltinOutsideCalleePosition expressionInfo.span builtin
-      ExprSelf selfReceiver => notImplemented __FILE__ {function = "inferExpression"} {feature = "self"}
+      ExprSelf selfReceiver => notImplemented __FILE__ {function = "inferExpressionNodeType"} {feature = "self"}
       ExprTuple elements => do
         elementTypes <- traverse (\element => inferSizedExpression (assert_smaller elements element)) elements
         openedElementTypes <- traverse (\(element, elementType) => openTypeIfNever element.astInfo.span elementType) (zip elements elementTypes)
@@ -162,7 +163,7 @@ mutual
         repeatCount <- evalConstExprNat count
         recordDeferredTypeRuleCheck (DeferredRepeatedElementCheck element.astInfo.span repeatCount elementType)
         pure (TcArrayType elementType repeatCount)
-      ExprStructLiteral path fields => notImplemented __FILE__ {function = "inferExpression"} {feature = "struct literals"}
+      ExprStructLiteral path fields => notImplemented __FILE__ {function = "inferExpressionNodeType"} {feature = "struct literals"}
       -- A direct call of a prelude function has rules of its own, decided by the function that
       -- the callee's symbol stands for, so a local or an item that shadows a prelude name is
       -- called as any other. A gate's type tells its rule, so a gate is called as any other
@@ -188,7 +189,7 @@ mutual
                   Just (MathSignature parameterCount overloadTypes) => do
                     checkArgumentCount expressionInfo.span parameterCount (length arguments)
                     case arguments of
-                      [] => unreachable __FILE__ {function = "inferExpression"} {reason = "every math function takes at least one argument"}
+                      [] => unreachable __FILE__ {function = "inferExpressionNodeType"} {reason = "every math function takes at least one argument"}
                       firstArgument :: laterArguments => do
                         firstArgumentType <- inferSizedExpression firstArgument
                         selectedType <- openTypeIfNever firstArgument.astInfo.span firstArgumentType
@@ -249,7 +250,7 @@ mutual
                       _ => liftTypeError (WrongArgumentCount 1 (length arguments) expressionInfo.span)
                   Nothing => inferExpression callee
               Just _ => inferCallType expressionInfo callee arguments
-              Nothing => unreachable __FILE__ {function = "inferExpression"} {reason = "the callee name's symbol is not in the symbol table"}
+              Nothing => unreachable __FILE__ {function = "inferExpressionNodeType"} {reason = "the callee name's symbol is not in the symbol table"}
           _ => inferCallType expressionInfo callee arguments
       -- No supported type has methods, so a method is always unknown; the receiver and the
       -- arguments are checked first, so their own errors come before it.
@@ -295,11 +296,11 @@ mutual
       ExprIf ifNode => do
         joinedBranches <- inferClassicalIfType ifNode
         openTypeIfNever expressionInfo.span joinedBranches.commonType
-      ExprQIf ifNode => notImplemented __FILE__ {function = "inferExpression"} {feature = "qif"}
-      ExprSIf ifNode => notImplemented __FILE__ {function = "inferExpression"} {feature = "sif"}
-      ExprMatch matchNode => notImplemented __FILE__ {function = "inferExpression"} {feature = "match"}
-      ExprQMatch matchNode => notImplemented __FILE__ {function = "inferExpression"} {feature = "qmatch"}
-      ExprSMatch matchNode => notImplemented __FILE__ {function = "inferExpression"} {feature = "smatch"}
+      ExprQIf ifNode => notImplemented __FILE__ {function = "inferExpressionNodeType"} {feature = "qif"}
+      ExprSIf ifNode => notImplemented __FILE__ {function = "inferExpressionNodeType"} {feature = "sif"}
+      ExprMatch matchNode => notImplemented __FILE__ {function = "inferExpressionNodeType"} {feature = "match"}
+      ExprQMatch matchNode => notImplemented __FILE__ {function = "inferExpressionNodeType"} {feature = "qmatch"}
+      ExprSMatch matchNode => notImplemented __FILE__ {function = "inferExpressionNodeType"} {feature = "smatch"}
       ExprLoop loopBody => inferLoopType expressionInfo.span loopBody
       -- As in Rust, a `while` never makes the path after it diverge, not even when its
       -- condition diverges: `fn f() -> i32 { while return 1 { }; }` is rejected. Its body must
@@ -334,7 +335,7 @@ mutual
         checkerState <- get
         case (checkerState.inferenceState.enclosingLoops, checkerState.inferenceState.enclosingFunctionReturnType) of
           ([], Nothing) => liftTypeError (InvalidConstantControlFlow "continue" expressionInfo.span)
-          ([], Just _) => unreachable __FILE__ {function = "inferExpression"} {reason = "post-parse validation rejects a continue outside a loop"}
+          ([], Just _) => unreachable __FILE__ {function = "inferExpressionNodeType"} {reason = "post-parse validation rejects a continue outside a loop"}
           _ => pure TcNeverType
       ExprReturn returnValue => do
         checkerState <- get
@@ -700,11 +701,13 @@ mutual
                 (\(parameterType, argument) => checkExpression parameterType (assert_smaller callArguments argument))
                 (zip functionParameterTypes callArguments)
               pure (functionEffect, functionParameterTypes, resultTypeOfControlledFunction controlPassing controlTypes functionResultType)
+            -- Any other type is reported as calledFunctionParameterAndResultTypes reports it, at the callable.
+            TcVariable AnyTypeDomain variableId => reportCouldNotInferOperandType variableId
             _ => do
-              ignore (calledFunctionParameterAndResultTypes controlledCallable.astInfo.span controlledCallableType)
-              unreachable __FILE__ {function = "inferCallType"} {reason = "a callable that is neither a gate nor a function is reported"}
+              shownCallableType <- typeToShowInError resolvedCallableType
+              liftTypeError (NotCallable shownCallableType controlledCallable.astInfo.span)
         recordExpressionType controlInfo.nodeId (TcFunctionType callableEffect [] parameterTypes resultType)
-        callResolution <- callResolutionOfUserFunctionOrValueCall callee parameterTypes
+        callResolution <- callResolutionOfFunctionOrValueCall callee parameterTypes
         recordCallResolution callInfo.nodeId callResolution
         pure resultType
       _ => do
@@ -715,7 +718,7 @@ mutual
             checkArgumentCount callInfo.span (angleCount + qbitCount) (length callArguments)
             (angleParameterTypes, qbitParameterTypes) <- checkGateArguments (NoFormSelected []) angleCount callArguments
             recordExpressionType callee.astInfo.nodeId (calleeTypeOfGateCall resolvedCalleeType gateEffect angleParameterTypes qbitParameterTypes)
-            callResolution <- callResolutionOfUserFunctionOrValueCall callee (angleParameterTypes ++ qbitParameterTypes)
+            callResolution <- callResolutionOfFunctionOrValueCall callee (angleParameterTypes ++ qbitParameterTypes)
             recordCallResolution callInfo.nodeId callResolution
             pure (gateResultType qbitParameterTypes)
           _ => do
@@ -724,7 +727,7 @@ mutual
             traverse_
               (\(parameterType, argument) => checkExpression parameterType (assert_smaller callArguments argument))
               (zip parameterTypes callArguments)
-            callResolution <- callResolutionOfUserFunctionOrValueCall callee parameterTypes
+            callResolution <- callResolutionOfFunctionOrValueCall callee parameterTypes
             recordCallResolution callInfo.nodeId callResolution
             pure resultType
 
@@ -757,7 +760,7 @@ mutual
   ||| TypeMismatch at the argument that differs from the one that selected the form.
   typeNextQbitArgument : (argumentsTypedSoFar : TypedQbitArguments) -> (qbitArgument : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TypedQbitArguments
   typeNextQbitArgument (FormSelected qbitPassing parameterTypes) qbitArgument = do
-    parameterType <- gateQbitParameterType qbitPassing
+    parameterType <- qbitParameterTypeForPassing qbitPassing
     checkExpression parameterType qbitArgument
     pure (FormSelected qbitPassing (parameterTypes ++ [parameterType]))
   typeNextQbitArgument (NoFormSelected typedArguments) qbitArgument = do

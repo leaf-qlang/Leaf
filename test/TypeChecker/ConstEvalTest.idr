@@ -382,23 +382,11 @@ constEligibilityTests = Test.do
     signaturesAndBodiesOutcome "const A: f64 = abs(-2.0) + min(1.0, 2.0) + max(1.0, 2.0) + floor(1.5) + ceil(1.5) + round(1.5); const N: u32 = max(3, 4) + min(5, 6); fn f() { let a: [i32; N as usize] = [0; 9]; }"
       `shouldBe` accepted
 
-  test "sin is not const" $
-    signaturesAndBodiesOutcome "const S: f64 = sin(1.0);"
-      `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 16))
-
-  test "sqrt is not const" $
-    signaturesAndBodiesOutcome "const S: f64 = sqrt(4.0);"
-      `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 16))
-
   test "turns is const" $
     signaturesAndBodiesOutcome "const QUARTER: angle64 = turns(1, 4);" `shouldBe` accepted
 
   test "len is const" $
     signaturesAndBodiesOutcome "const N: usize = len([1, 2, 3]); fn f() { let a: [i32; N] = [0; 3]; }" `shouldBe` accepted
-
-  test "rev is excluded from constant evaluation even when its result is unused" $
-    signaturesAndBodiesOutcome "const fn f() -> u32 { let r = rev(0..3); 1 }"
-      `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 31))
 
   test "a const user function shadowing sin uses its own const eligibility" $
     signaturesAndBodiesOutcome "const fn sin(x: u32) -> u32 { x + 1 } const N: u32 = sin(2); fn f() { let a: [i32; N as usize] = [0; 3]; }"

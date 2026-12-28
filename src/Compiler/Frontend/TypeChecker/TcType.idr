@@ -1,6 +1,7 @@
 module Compiler.Frontend.TypeChecker.TcType
 
 import Compiler.Helper
+import Data.List
 import Data.List1
 import Data.String
 
@@ -275,6 +276,43 @@ export
 gateFunctionType : (gateEffect : FunctionEffect) -> (angleParameterTypes : List TcType) -> (qbitParameterTypes : List TcType) -> TcType
 gateFunctionType gateEffect angleParameterTypes qbitParameterTypes =
   TcFunctionType gateEffect [SupportAdjoint, SupportCtrl] (angleParameterTypes ++ qbitParameterTypes) (gateResultType qbitParameterTypes)
+
+||| The type that a gate takes where a function type is expected of it, or where it joins a
+||| function: the function type of its form with the same parameters. The qbits are all owned
+||| or all borrowed, and each angle is the `angle32`, `angle64` or `param` that its parameter
+||| states. A gate that has no such form keeps its gate type, which matches no function type.
+||| The value's type is also returned as it is when it is no gate type, or when the other
+||| type is no function type.
+export
+gateTypeInFormOfFunctionType : (resolvedFunctionType : TcType) -> (resolvedValueType : TcType) -> TcType
+gateTypeInFormOfFunctionType resolvedFunctionType resolvedValueType =
+  case (resolvedValueType, resolvedFunctionType) of
+    (TcGateType angleCount qbitCount gateEffect, TcFunctionType _ _ parameterTypes _) =>
+      let (angleParameterTypes, qbitParameterTypes) = splitAt angleCount parameterTypes
+          gateTakesTheAngles = length angleParameterTypes == angleCount && all isAngleType angleParameterTypes
+          gateTakesTheQbits = length qbitParameterTypes == qbitCount && (all isOwnedQbitType qbitParameterTypes || all isBorrowedQbitType qbitParameterTypes)
+      in if gateTakesTheAngles && gateTakesTheQbits
+           then gateFunctionType gateEffect angleParameterTypes qbitParameterTypes
+           else resolvedValueType
+    _ => resolvedValueType
+  where
+    isAngleType : (parameterType : TcType) -> Bool
+    isAngleType parameterType =
+      case parameterType of
+        TcPrimitiveType primitiveName => primitiveName `elem` [TypPrimAngle32, TypPrimAngle64, TypPrimParam]
+        _ => False
+
+    isOwnedQbitType : (parameterType : TcType) -> Bool
+    isOwnedQbitType parameterType =
+      case parameterType of
+        TcQuantumQualifiedType _ (TcPrimitiveType TypPrimQbit) => True
+        _ => False
+
+    isBorrowedQbitType : (parameterType : TcType) -> Bool
+    isBorrowedQbitType parameterType =
+      case parameterType of
+        TcReferenceType SharedBorrow (TcPrimitiveType TypPrimQbit) => True
+        _ => False
 
 --------------------------------------------------------------------------------
 -- Checker-internal types and LeafTypes

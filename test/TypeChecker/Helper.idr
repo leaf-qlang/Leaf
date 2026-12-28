@@ -16,7 +16,6 @@ import Compiler.Frontend.TypeChecker.ArrayValue
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.InferenceVariables
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck
-import Compiler.Frontend.TypeChecker.Phases.BodyCheck.MathCallRules
 import Compiler.Frontend.TypeChecker.Phases.KnownValuesCheck
 import Compiler.Frontend.TypeChecker.Phases.TypedAstTranslation
 import Compiler.Frontend.TypeChecker.State
@@ -38,7 +37,6 @@ import Compiler.Frontend.Syntax.Common
 import Compiler.Frontend.Syntax.Doc
 import Compiler.Frontend.Syntax.Name
 import Compiler.Frontend.Syntax.Operator
-import Compiler.Frontend.Syntax.Pattern
 import Compiler.Frontend.Token
 import Compiler.Frontend.Tooling.ASTDebugPrinter
 import Compiler.Frontend.Tooling.ASTPrettyPrinter
@@ -212,37 +210,6 @@ knownValuesOutcome inputProgram = mapFst show (checkResolvedFixture checkTransla
     checkTranslated resolvedModule = do
       typeTables <- typeCheckSignaturesAndBodies resolvedModule
       checkKnownValues typeTables (translateAst typeTables resolvedModule.ast)
-
-||| Run passes A and B, and then the check of the constant denominators of `turns` on the
-||| value of every `let denominator = value;` directly in a function's body, in source order.
-||| The denominators stand in a `let`, not in a call of `turns`, so that the check is tested
-||| apart from the typing of the call.
-export
-turnsDenominatorsOutcome : String -> Either String ()
-turnsDenominatorsOutcome inputProgram = mapFst show (checkResolvedFixture checkDenominators "test-fixture.rs" inputProgram)
-  where
-    denominatorInLetStatement : ResolvedStatement -> Maybe ResolvedExpr
-    denominatorInLetStatement (MkAstNode _ _ (StatementLet (MkLetBindingNode _ (MkAstNode _ _ (PatternName _ (MkAstNode _ _ localName))) _ (Just letInitializer)))) =
-      if localName.nameNodeText == "denominator" then Just letInitializer.initializerValue else Nothing
-    denominatorInLetStatement _ = Nothing
-
-    denominatorsInItem : ResolvedItem -> List ResolvedExpr
-    denominatorsInItem (MkAstNode _ _ (ItemFunction declaration)) =
-      let MkAstNode _ _ (MkBlockNode _ blockStatements _) = declaration.functionBody
-      in mapMaybe denominatorInLetStatement blockStatements
-    denominatorsInItem _ = []
-
-    checkDenominators : ResolvedModule -> Either TypeError ()
-    checkDenominators resolvedModule = do
-      let MkAstNode _ _ (MkSourceFileNode _ resolvedItems) = resolvedModule.ast
-      checkedState <- inferAndCheckTypes resolvedModule
-      case concatMap denominatorsInItem resolvedItems of
-        [] => assert_total $ idris_crash "Invalid turns denominator fixture: it has no `let denominator = value;`"
-        denominators =>
-          case evalStateT checkedState (traverse_ recordTurnsDenominator denominators >> checkConstantTurnsDenominators) of
-            Right () => Right ()
-            Left (Failed typeError) => Left typeError
-            Left (Blocked _) => unreachable __FILE__ {function = "turnsDenominatorsOutcome"} {reason = "passes A and B have finished every item a denominator can name"}
 
 ||| Check only signatures and bodies, and return the tables passes A and B built,
 ||| so a test can assert their contents.

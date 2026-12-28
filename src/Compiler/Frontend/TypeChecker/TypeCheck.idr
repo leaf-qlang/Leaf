@@ -94,13 +94,13 @@ seedPresetSymbolTypes typeTables = { symbols := map seedPresetSymbolType typeTab
 seedTypeCheckerState : ResolvedModule -> List ResolvedItem -> TypeCheckerState
 seedTypeCheckerState resolvedModule resolvedCodeItems =
   MkTypeCheckerState
-    (seedPresetSymbolTypes (seedTypeTables resolvedModule.scopeTables))
-    emptyInferenceState
-    (fromList (map (\sourceFileItem => (getItemSymbolId sourceFileItem, sourceFileItem)) resolvedCodeItems))
-    empty
-    empty
-    empty
-    []
+    {typeTables = seedPresetSymbolTypes (seedTypeTables resolvedModule.scopeTables)}
+    {inferenceState = emptyInferenceState}
+    {topLevelItems = fromList (map (\sourceFileItem => (getItemSymbolId sourceFileItem, sourceFileItem)) resolvedCodeItems)}
+    {checkedBodies = empty}
+    {constExprs = empty}
+    {evaluatedConstants = empty}
+    {turnsDenominators = []}
 
 --------------------------------------------------------------------------------
 -- Cycles

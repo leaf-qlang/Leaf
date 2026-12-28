@@ -154,7 +154,9 @@ ineligibleTests = Test.do
       , "const U: () = GPHASE(1.0);"
       , "const fn f(c: &qbit, q: &qbit) { ctrl(c).apply(H)(q); }" ]
       `shouldBe`
-      [ rejectedWith (NotAConstantExpression (spanAt 1 24)), rejectedWith (NotAConstantExpression (spanAt 1 35)), rejectedWith (NotAConstantExpression (spanAt 1 15))
+      [ rejectedWith (NotAConstantExpression (spanAt 1 24))
+      , rejectedWith (NotAConstantExpression (spanAt 1 35))
+      , rejectedWith (NotAConstantExpression (spanAt 1 15))
       , rejectedWith (NotAConstantExpression (spanAt 1 34)) ]
 
   test "a non-const call is reported before a non-const argument" $

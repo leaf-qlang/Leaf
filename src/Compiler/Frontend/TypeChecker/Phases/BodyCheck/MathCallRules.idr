@@ -14,7 +14,6 @@ import Compiler.Frontend.TypeChecker.TypeError
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.Prelude
-import Compiler.Frontend.Resolver.Data
 import Compiler.Frontend.Source
 import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.Syntax.Name

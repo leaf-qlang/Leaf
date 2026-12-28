@@ -42,6 +42,7 @@ import Compiler.Frontend.TypeChecker.Phases.BodyCheck.LiteralAndNameRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.MathCallRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.OperatorRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.PendingOperations
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.QbitArgumentRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ReferenceRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Unification
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Writeback
