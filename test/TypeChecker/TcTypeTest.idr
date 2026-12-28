@@ -104,6 +104,14 @@ runTcTypeTests = runTests $ Test.do
     typesWithWrongAnswer resolvedTypeHoldsFunctionValue False (typesThatHoldBehindReference (fnType EffectClassical [i32] bool) ++ plainTypes)
       `shouldBe` []
 
+  test "a gate counts as a function value and contains no other value" $
+    ( map show (partsHeldByValue (gateType 1 2 EffectUnitary))
+    , typesWithWrongAnswer resolvedTypeHoldsFunctionValue True (gateType 1 2 EffectUnitary :: typesThatHoldByValue (gateType 1 2 EffectUnitary))
+    , map (\question => question (gateType 1 2 EffectUnitary))
+        [ resolvedTypeHoldsOwnedQbit, resolvedTypeHoldsQbitEvenBehindReferences, resolvedTypeHoldsReference
+        , resolvedTypeHoldsExclusiveReference, isJust . firstSliceTypeHeldByValue ] )
+      `shouldBe` ([], [], [False, False, False, False, False])
+
   -- Slices
 
   test "the first slice held by value is the outermost one of the first part that has one" $
@@ -128,6 +136,9 @@ runTcTypeTests = runTests $ Test.do
       (openIntegerLiteral :: openFloatLiteral :: typesThatHoldByValue openIntegerLiteral ++ typesThatHoldBehindReference i32 ++ typesOfFunctionsOver i32)
       `shouldBe` []
 
+  test "a gate type has no unknown types in it" $
+    resolvedTypeHoldsOpenGeneralVariable (gateType 1 2 EffectUnitary) `shouldBe` False
+
   -- How an error shows a type
 
   test "a type is shown as it is written, with `_`, `{integer}` and `{float}` for its open parts" $
@@ -137,6 +148,23 @@ runTcTypeTests = runTests $ Test.do
       `shouldBe`
       [ "(i32,)", "(i32, bool)", "[u8; 3]", "[u8]", "_", "({integer}, {float})", "!", "()"
       , "unitary fn(i32, bool) -> () supports adjoint, ctrl" ]
+
+  test "a gate type is shown with the angles and qubits that a call takes, before and after writeback" $
+    ( map show (the (List TcType) [gateType 0 1 EffectUnitary, gateType 1 2 EffectUnitary, gateType 0 2 EffectUncompsafe, gateType 1 0 EffectUnitary])
+    , map show (the (List LeafType) [gateType 0 1 EffectUnitary, gateType 1 2 EffectUnitary, gateType 0 2 EffectUncompsafe, gateType 1 0 EffectUnitary]) )
+      `shouldBe`
+      ( ["unitary gate(qbit)", "unitary gate(angle, qbit, qbit)", "uncompsafe gate(qbit, qbit)", "unitary gate(angle)"]
+      , ["unitary gate(qbit)", "unitary gate(angle, qbit, qbit)", "uncompsafe gate(qbit, qbit)", "unitary gate(angle)"] )
+
+  -- The function types of a gate
+
+  test "a gate that owns its qubits gives them back, and one that borrows them gives unit" $
+    map show
+      [ gateFunctionType EffectUnitary [param] [], gateFunctionType EffectUnitary [] [linearQbit], gateFunctionType EffectUnitary [angle32] [affineQbit, linearQbit]
+      , gateFunctionType EffectUncompsafe [] [qbitRef, qbitRef] ]
+      `shouldBe`
+      [ "unitary fn(param) -> () supports adjoint, ctrl", "unitary fn(qbit) -> qbit supports adjoint, ctrl"
+      , "unitary fn(angle32, affine qbit, qbit) -> (affine qbit, qbit) supports adjoint, ctrl", "uncompsafe fn(&qbit, &qbit) -> () supports adjoint, ctrl" ]
 
   test "a reference to a shared reference is shown with a space, since `&&` is an operator" $
     map show (the (List TcType) [ref i32, ref (ref i32), ref (refMut i32), refMut i32, refMut (ref i32)])

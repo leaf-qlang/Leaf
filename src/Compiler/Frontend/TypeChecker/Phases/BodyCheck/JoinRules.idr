@@ -37,7 +37,10 @@ joinTypesWithFuel fuel sourceSpan firstAlternativeType secondAlternativeType = d
           resolvedSecondAlternativeType <- resolveTcTypeThroughFixedVariables secondAlternativeType
           joinTypesWithFuel remainingFuel sourceSpan resolvedFirstAlternativeType resolvedSecondAlternativeType
     else
-      case (firstAlternativeType, secondAlternativeType) of
+      -- A gate that joins a function takes the function's form, so the two join as functions
+      -- and the result has only that form.
+      case ( gateTypeInFormOfFunctionType secondAlternativeType firstAlternativeType
+           , gateTypeInFormOfFunctionType firstAlternativeType secondAlternativeType ) of
         -- As in Rust, an open general type that joins a `!` defaults to `!`.
         (TcNeverType, TcVariable AnyTypeDomain secondVariableId) => do
           recordVariableDefaultsToNever secondVariableId
@@ -61,11 +64,16 @@ joinTypesWithFuel fuel sourceSpan firstAlternativeType secondAlternativeType = d
           -- function the first one's effect and support kinds, which are joined separately.
           parameterAndResultTypesMatch <-
             unifyAndReturnWhetherTypesMatch sourceSpan False
-              firstAlternativeType
+              (TcFunctionType firstEffect firstSupportKinds firstParameterTypes firstResultType)
               (TcFunctionType firstEffect firstSupportKinds secondParameterTypes secondResultType)
           let supportKindsOfBothFunctions = filter (`elem` secondSupportKinds) firstSupportKinds
           pure $ if parameterAndResultTypesMatch
             then Just (TcFunctionType (joinEffects firstEffect secondEffect) supportKindsOfBothFunctions firstParameterTypes firstResultType)
+            else Nothing
+        -- Two gates that take as many angles and qbits join to a gate, which keeps both forms.
+        (TcGateType firstAngleCount firstQbitCount firstEffect, TcGateType secondAngleCount secondQbitCount secondEffect) =>
+          pure $ if firstAngleCount == secondAngleCount && firstQbitCount == secondQbitCount
+            then Just (TcGateType firstAngleCount firstQbitCount (joinEffects firstEffect secondEffect))
             else Nothing
         _ => do
           alternativesMatch <- unifyAndReturnWhetherTypesMatch sourceSpan False firstAlternativeType secondAlternativeType

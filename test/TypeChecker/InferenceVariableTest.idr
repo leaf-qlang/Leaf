@@ -12,6 +12,7 @@ import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.TypeChecker.ConstEval.Values
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.InferenceVariables
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.GateCallRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Unification
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.TcType
@@ -402,6 +403,32 @@ runInferenceVariableTests = runTests $ Test.do
       , (TcFunctionType EffectClassical [] [linearQbitType] TcUnitType, TcFunctionType EffectClassical [] [affineQbitType] TcUnitType)
       , (TcFunctionType EffectClassical [] [] linearQbitType, TcFunctionType EffectClassical [] [] affineQbitType) ]
       `shouldBe` [Right True, Right True, Right True, Right True, Right False, Right False]
+
+  test "two gate types are the same when their counts and effects are, and no gate type is a function type" $
+    map (\actualType => resultFromEmptyState (unifyAndReturnWhetherTypesMatch inferenceTestSpan False (TcGateType 1 2 EffectUnitary) actualType))
+      [ TcGateType 1 2 EffectUnitary, TcGateType 0 2 EffectUnitary, TcGateType 1 1 EffectUnitary, TcGateType 1 2 EffectUncompsafe
+      , gateFunctionType EffectUnitary [TcPrimitiveType TypPrimAngle64] [linearQbitType, linearQbitType] ]
+      `shouldBe` [Right True, Right False, Right False, Right False, Right False]
+
+  test "a gate takes each qubit with the quantum usage that the function type states" $
+    map (\qbitTypes => show (gateTypeInFormOfFunctionType (TcFunctionType EffectGeneral [] qbitTypes TcUnitType) (TcGateType 0 2 EffectUnitary)))
+      [ [affineQbitType, linearQbitType], [TcReferenceType SharedBorrow (TcPrimitiveType TypPrimQbit), linearQbitType] ]
+      `shouldBe` ["unitary fn(affine qbit, qbit) -> (affine qbit, qbit) supports adjoint, ctrl", "unitary gate(qbit, qbit)"]
+
+  test "an owned qubit parameter of a gate takes the quantum usage of its argument" $
+    map (\argumentType =>
+          resultFromEmptyState (do
+            parameterType <- gateQbitParameterType ByValue
+            unify inferenceTestSpan parameterType argumentType
+            tcTypeToLeafType parameterType))
+      [linearQbitType, affineQbitType]
+      `shouldBe`
+      [ Right (LeafQuantumQualifiedType QuantumUsageLinear (LeafPrimitiveType TypPrimQbit))
+      , Right (LeafQuantumQualifiedType QuantumUsageAffine (LeafPrimitiveType TypPrimQbit)) ]
+
+  test "writeback keeps the counts and the effect of a gate type" $
+    resultFromEmptyState (tcTypeToLeafType (leafTypeToTcType (LeafGateType 1 2 EffectUncompsafe)))
+      `shouldBe` Right (LeafGateType 1 2 EffectUncompsafe)
 
   test "a variable fixed behind a reference gives each qubit its value holds a quantum usage of its own to decide" $
     map (\typeAroundQbit =>

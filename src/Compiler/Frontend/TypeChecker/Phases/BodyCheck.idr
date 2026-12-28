@@ -14,6 +14,7 @@ import Compiler.Frontend.TypeChecker.ConstEval
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.InferenceVariables
 import Compiler.Frontend.TypeChecker.Numeric
+import Compiler.Frontend.TypeChecker.PreludeSignatures
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.ASTData
@@ -42,6 +43,7 @@ import Compiler.Frontend.TypeChecker.Phases.BodyCheck.AssignmentRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.JoinRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.CallRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.BuiltinCallRules
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.GateCallRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ControlFlowRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.BindingRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.PendingOperations
@@ -161,8 +163,9 @@ mutual
       ExprStructLiteral path fields => notImplemented __FILE__ {function = "inferExpression"} {feature = "struct literals"}
       -- A direct call of a prelude function has rules of its own, decided by the function that
       -- the callee's symbol stands for, so a local or an item that shadows a prelude name is
-      -- called as any other. Only the rule of Param is implemented so far. For any other prelude
-      -- function the callee is typed first, which reports `phase` as unsupported.
+      -- called as any other. A gate's type tells its rule, so a gate is called as any other
+      -- callee too. Of the rest, only the rule of Param is implemented so far. For any other
+      -- prelude function the callee is typed first, which reports `phase` as unsupported.
       ExprCall callee arguments =>
         case callee of
           MkAstNode calleeInfo _ (ExprPlace (PlaceName (MkAstNode _ _ calleeName))) => do
@@ -186,9 +189,12 @@ mutual
                     ignore (inferExpression argument)
                     liftTypeError (ParamNameNotStringLiteral argument.astInfo.span)
                   _ => liftTypeError (WrongArgumentCount 1 (length arguments) expressionInfo.span)
-              Just (PreludeSymbol preludeFunction) => do
-                calleeType <- inferExpression callee
-                ?inferCallTypePreludeFunctionCalleeHole
+              Just (PreludeSymbol preludeFunction) =>
+                case preludeSignature preludeFunction of
+                  Just (GateSignature _ _ _) => inferCallType expressionInfo callee arguments
+                  _ => do
+                    calleeType <- inferExpression callee
+                    ?inferCallTypePreludeFunctionCalleeHole
               Just _ => inferCallType expressionInfo callee arguments
               Nothing => unreachable __FILE__ {function = "inferExpression"} {reason = "the callee name's symbol is not in the symbol table"}
           _ => inferCallType expressionInfo callee arguments
@@ -551,14 +557,16 @@ mutual
     checkUnaryOperationsWhereTypeIsExpected expectedTypeIsKnown expression
     pure expressionType
 
-  ||| A call of a declared function or of a function-typed value. The callee is typed first,
-  ||| so a callee that cannot be called is reported before the argument count, and the
+  ||| A call of a declared function, a gate or a function-typed value. The callee is typed
+  ||| first, so a callee that cannot be called is reported before the argument count, and the
   ||| argument count before the arguments. Each argument is then checked against its
   ||| parameter's type, which may coerce it. A user function follows its declared owned and
-  ||| reference parameters: it has no implicit borrowed form. The call has the function's
-  ||| result type, and its CallResolution records the callee and how each argument is passed.
-  ||| The call rules of a builtin callee are not implemented yet. A direct call of a prelude
-  ||| function does not reach this function: inferExpressionNodeType applies its rules.
+  ||| reference parameters: it has no implicit borrowed form. A gate, called by its name or
+  ||| held by a value, takes the form that its arguments select, and its callee is recorded
+  ||| with the function type of this one call. The call has the function's result type, and its
+  ||| CallResolution records the callee and how each argument is passed. The call rules of a
+  ||| builtin callee are not implemented yet. A direct call of any other prelude function does
+  ||| not reach this function: inferExpressionNodeType applies its rules.
   inferCallType : (callInfo : AstInfo) -> (callee : ResolvedExpr) -> (callArguments : List ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
   inferCallType callInfo callee callArguments =
     case callee of
@@ -567,14 +575,68 @@ mutual
         ?inferCallTypeBuiltinCalleeHole
       _ => do
         calleeType <- inferExpression callee
-        (parameterTypes, resultType) <- calledFunctionParameterAndResultTypes callInfo.span calleeType
-        checkArgumentCount callInfo.span (length parameterTypes) (length callArguments)
-        traverse_
-          (\(parameterType, argument) => checkExpression parameterType (assert_smaller callArguments argument))
-          (zip parameterTypes callArguments)
-        callResolution <- callResolutionOfUserFunctionOrValueCall callee parameterTypes
-        recordCallResolution callInfo.nodeId callResolution
-        pure resultType
+        resolvedCalleeType <- resolveTcTypeThroughFixedVariables calleeType
+        case typeBehindAllReferences resolvedCalleeType of
+          TcGateType angleCount qbitCount gateEffect => do
+            checkArgumentCount callInfo.span (angleCount + qbitCount) (length callArguments)
+            (angleParameterTypes, qbitParameterTypes) <- checkGateArguments angleCount callArguments
+            recordExpressionType callee.astInfo.nodeId (calleeTypeOfGateCall resolvedCalleeType gateEffect angleParameterTypes qbitParameterTypes)
+            callResolution <- callResolutionOfUserFunctionOrValueCall callee (angleParameterTypes ++ qbitParameterTypes)
+            recordCallResolution callInfo.nodeId callResolution
+            pure (gateResultType qbitParameterTypes)
+          _ => do
+            (parameterTypes, resultType) <- calledFunctionParameterAndResultTypes callInfo.span calleeType
+            checkArgumentCount callInfo.span (length parameterTypes) (length callArguments)
+            traverse_
+              (\(parameterType, argument) => checkExpression parameterType (assert_smaller callArguments argument))
+              (zip parameterTypes callArguments)
+            callResolution <- callResolutionOfUserFunctionOrValueCall callee parameterTypes
+            recordCallResolution callInfo.nodeId callResolution
+            pure resultType
+
+  ||| Types the arguments of a gate call, whose number inferCallType has checked, and gives
+  ||| the types of their parameters: those of the angles, which come first, and those of the
+  ||| qbits. The type of an angle argument decides that of its parameter, which stays open
+  ||| while the argument's type is.
+  checkGateArguments : (angleCount : Nat) -> (gateArguments : List ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) (List TcType, List TcType)
+  checkGateArguments (S laterAngleCount) (angleArgument :: laterArguments) = do
+    angleArgumentType <- inferExpression angleArgument
+    checkUnaryOperationsWhereTypeIsExpected False angleArgument
+    angleParameterType <- applyTypingRule (GateAngleRule angleArgument.astInfo.span angleArgumentType)
+    (laterAngleParameterTypes, qbitParameterTypes) <- checkGateArguments laterAngleCount laterArguments
+    pure (angleParameterType :: laterAngleParameterTypes, qbitParameterTypes)
+  checkGateArguments _ qbitArguments = do
+    qbitParameterTypes <- checkGateQbitArguments [] qbitArguments
+    pure ([], qbitParameterTypes)
+
+  ||| Types the qbit arguments of a gate call, after those in `argumentsTypedSoFar`, and gives
+  ||| the types of their parameters. The arguments are typed in order until one selects the
+  ||| owned or the borrowed form, as qbitPassingSelectedByArgumentsSoFar says. The types of all
+  ||| the parameters are known from then on: the arguments typed so far are checked against
+  ||| them, and each later one goes through checkExpression, as an argument of a user function
+  ||| does. An owned qbit beside a borrowed one is thus a TypeMismatch at the argument that
+  ||| differs from the one that selected the form.
+  checkGateQbitArguments : (argumentsTypedSoFar : List (ResolvedExpr, TcType)) -> (remainingArguments : List ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) (List TcType)
+  checkGateQbitArguments argumentsTypedSoFar [] = do
+    qbitPassing <- qbitPassingSelectedByArguments (map snd argumentsTypedSoFar)
+    traverse (checkTypedGateQbitArgument qbitPassing) argumentsTypedSoFar
+  checkGateQbitArguments argumentsTypedSoFar (argument :: laterArguments) = do
+    argumentType <- inferExpression argument
+    checkUnaryOperationsWhereTypeIsExpected False argument
+    let typedArguments = argumentsTypedSoFar ++ [(argument, argumentType)]
+    maybeSelectedPassing <- qbitPassingSelectedByArgumentsSoFar (map snd typedArguments)
+    case maybeSelectedPassing of
+      Nothing => checkGateQbitArguments typedArguments laterArguments
+      Just qbitPassing => do
+        typedParameterTypes <- traverse (checkTypedGateQbitArgument qbitPassing) typedArguments
+        laterParameterTypes <-
+          traverse
+            (\laterArgument => do
+              laterParameterType <- gateQbitParameterType qbitPassing
+              checkExpression laterParameterType (assert_smaller laterArguments laterArgument)
+              pure laterParameterType)
+            laterArguments
+        pure (typedParameterTypes ++ laterParameterTypes)
 
   ||| As in Rust, a block with a tail has the tail's type, even when the tail is unreachable,
   ||| but the type of a tail that never finishes is left open, as openTypeIfNever says.

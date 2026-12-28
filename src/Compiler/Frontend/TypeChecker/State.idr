@@ -92,10 +92,12 @@ data TypingRule
   | ConditionRule String SourceSpan NodeId TcType                          -- construct name (if, while), condition span, condition node, condition type
   | ForIterationRule SourceSpan TcType                                     -- iterable span, iterable type
   | ValueHeldByValueRule SourceSpan TcType                                 -- value span, the value's type
+  | GateAngleRule SourceSpan TcType                                        -- span of an angle argument of a gate, argument type
 
 ||| What a typing rule answers. A rule that rejects its operation reports an error instead. The
 ||| type is that of the operation's result: the type of the elements that a `for` loop takes,
-||| `bool` for a condition, and a value's own type for the rule of values held by value.
+||| `bool` for a condition, a value's own type for the rule of values held by value, and the
+||| type of the parameter for an angle argument of a gate.
 public export
 data TypingRuleAnswer
   = WaitsForAType              -- the type of an operand is still open, and the result's type depends on it
@@ -119,9 +121,9 @@ data AccessThroughReferencesCheck
   = WriteThroughReferencesCheck SourceSpan (List TcType)          -- assignment target span, the reference types the write goes through
   | MutableBorrowThroughReferencesCheck SourceSpan (List TcType)  -- borrow span, the reference types the mutably borrowed place is reached through
 
-||| An operation whose rule answered WaitsForAType: the type of an operand, an index or an
-||| iterable, or the type that an operand or an iterable refers to when it is a reference, is a
-||| general variable that is still open. A comparison also waits while any part of an operand
+||| An operation whose rule answered WaitsForAType: the type of an operand, an index, an
+||| iterable or a gate's angle, or the type that an operand or an iterable refers to when it is
+||| a reference, is a general variable that is still open. A comparison also waits while any part of an operand
 ||| type is one. A `-` or a `!` waits only while its operand is a reference to one, or a shared
 ||| reference to an unsuffixed literal whose type is open: an operand whose own type is open is
 ||| CannotInferType at once. As in Rust, later code may still decide the type: after `let v =

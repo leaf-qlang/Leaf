@@ -114,20 +114,17 @@ checkBuiltinArgumentCount callSpan builtin argumentCount =
     Just (RangeReversalSignature _) => checkArgumentCount callSpan 1 argumentCount
     Nothing => unreachable __FILE__ {function = "checkBuiltinArgumentCount"} {reason = "checkBuiltinCanBeCalledDirectly rejects a builtin without a signature"}
 
-||| Whether a call of a builtin that takes owned and borrowed qbits takes them owned
-||| (`ByValue`) or borrowed (`Threaded`). The types of the arguments decide, never the way
-||| they are written: `measr(q)` with `q: &qbit` borrows. The first argument whose type is
-||| known selects: a reference the borrowed form, and any other type the owned one. An
-||| argument of type `!` fits either form, so it is passed over, and a call whose arguments
-||| all have that type is owned. When no argument selects a form and the type of one is still
-||| open, the call is CannotInferType at that argument's variable.
-qbitPassingSelectedByArguments : (qbitArgumentTypes : List TcType) -> StateT TypeCheckerState (Either CheckFailure) ArgumentPassing
-qbitPassingSelectedByArguments qbitArgumentTypes = do
+||| Whether the arguments typed so far make a call take its qbits owned (`ByValue`) or
+||| borrowed (`Threaded`), for a builtin that takes both and for a gate. The types of the
+||| arguments decide, never the way they are written: `measr(q)` with `q: &qbit` borrows. The
+||| first argument whose type is known selects: a reference the borrowed form, and any other
+||| type the owned one. An argument of type `!` fits either form, so it is passed over.
+||| Nothing means that no argument has selected a form yet.
+export
+qbitPassingSelectedByArgumentsSoFar : (qbitArgumentTypes : List TcType) -> StateT TypeCheckerState (Either CheckFailure) (Maybe ArgumentPassing)
+qbitPassingSelectedByArgumentsSoFar qbitArgumentTypes = do
   resolvedArgumentTypes <- traverse resolveTcTypeThroughFixedVariables qbitArgumentTypes
-  case (mapMaybe passingSelectedByKnownType resolvedArgumentTypes, mapMaybe openGeneralVariableOf resolvedArgumentTypes) of
-    (selectedPassing :: _, _) => pure selectedPassing
-    ([], firstOpenVariableId :: _) => reportCouldNotInferOperandType firstOpenVariableId
-    ([], []) => pure ByValue
+  pure (choiceMap passingSelectedByKnownType resolvedArgumentTypes)
   where
     passingSelectedByKnownType : (resolvedArgumentType : TcType) -> Maybe ArgumentPassing
     passingSelectedByKnownType resolvedArgumentType =
@@ -137,6 +134,20 @@ qbitPassingSelectedByArguments qbitArgumentTypes = do
         TcReferenceType _ _ => Just Threaded
         _ => Just ByValue
 
+||| Whether a call takes its qbits owned or borrowed, once all its arguments are typed, as
+||| qbitPassingSelectedByArgumentsSoFar says. When no argument selects a form, the call is
+||| CannotInferType at the variable of the first argument whose type is still open, and owned
+||| when every argument has type `!`.
+export
+qbitPassingSelectedByArguments : (qbitArgumentTypes : List TcType) -> StateT TypeCheckerState (Either CheckFailure) ArgumentPassing
+qbitPassingSelectedByArguments qbitArgumentTypes = do
+  maybeSelectedPassing <- qbitPassingSelectedByArgumentsSoFar qbitArgumentTypes
+  resolvedArgumentTypes <- traverse resolveTcTypeThroughFixedVariables qbitArgumentTypes
+  case (maybeSelectedPassing, mapMaybe openGeneralVariableOf resolvedArgumentTypes) of
+    (Just selectedPassing, _) => pure selectedPassing
+    (Nothing, firstOpenVariableId :: _) => reportCouldNotInferOperandType firstOpenVariableId
+    (Nothing, []) => pure ByValue
+  where
     openGeneralVariableOf : (resolvedArgumentType : TcType) -> Maybe Nat
     openGeneralVariableOf resolvedArgumentType =
       case resolvedArgumentType of
@@ -144,6 +155,7 @@ qbitPassingSelectedByArguments qbitArgumentTypes = do
         _ => Nothing
 
 ||| An owned qbit, which may be linear or affine, so its quantum usage is unknown.
+export
 ownedQbitOfUnknownUsage : StateT TypeCheckerState (Either CheckFailure) TcType
 ownedQbitOfUnknownUsage = do
   unknownQuantumUsage <- freshQuantumUsageVariable
@@ -235,9 +247,9 @@ mutual
   ||| Records the reborrow of each qbit reference in a place that may give a borrowed argument
   ||| its value. checkExpression does so while it passes the parameter's type into a block's
   ||| tail, the branches of an `if` and the `break` values of a `loop`. The type of a builtin's
-  ||| parameter is known only once the argument is typed, so the same values are visited here
-  ||| afterwards: `barrier(if c { q } else { r })` reborrows `q` and `r`. A `break` value that
-  ||| was joined with an earlier one may be recorded as reborrowed already. As by
+  ||| or a gate's parameter may be known only once the argument is typed, so the same values are
+  ||| visited here afterwards: `barrier(if c { q } else { r })` reborrows `q` and `r`. A `break`
+  ||| value that was joined with an earlier one may be recorded as reborrowed already. As by
   ||| checkExpression, a place whose type was still open when it was typed is moved, although a
   ||| join, a later argument or the parameter's type has made it a reference since.
   recordReborrowsOfArgumentValues : (typedArgument : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) ()
@@ -276,6 +288,7 @@ mutual
 ||| coerce it. As for an argument of a user function (see checkExpression), a qbit reference
 ||| in a place is reborrowed, not moved, so `measr(rs[0])` with `rs: &[&qbit]` leaves
 ||| `rs[0]` usable, unless the place's type was still open when it was typed.
+export
 checkTypedQbitArgument : (parameterType : TcType) -> (argument : ResolvedExpr) -> (argumentType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkTypedQbitArgument parameterType argument argumentType = do
   checkAssignabilityAndRecordCoercions argument.astInfo.span argument.astInfo.nodeId parameterType argumentType

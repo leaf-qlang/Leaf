@@ -462,6 +462,7 @@ interface ExpectedType expectedType where
   range : RangeShape -> expectedType -> expectedType
   reference : BorrowKind -> expectedType -> expectedType
   fnTypeSupporting : FunctionEffect -> List SupportKind -> List expectedType -> expectedType -> expectedType
+  gateType : (angleCount : Nat) -> (qbitCount : Nat) -> FunctionEffect -> expectedType
   qualifiedQbit : QuantumUsageQualifier -> expectedType
   never : expectedType
 
@@ -475,6 +476,7 @@ implementation ExpectedType LeafType where
   range = LeafRangeType
   reference = LeafReferenceType
   fnTypeSupporting = LeafFunctionType
+  gateType = LeafGateType
   qualifiedQbit quantumUsageQualifier = LeafQuantumQualifiedType quantumUsageQualifier (LeafPrimitiveType TypPrimQbit)
   never = LeafNeverType
 
@@ -488,6 +490,7 @@ implementation ExpectedType TcType where
   range = TcRangeType
   reference = TcReferenceType
   fnTypeSupporting = TcFunctionType
+  gateType = TcGateType
   qualifiedQbit quantumUsageQualifier = TcQuantumQualifiedType (KnownQuantumUsage quantumUsageQualifier) (TcPrimitiveType TypPrimQbit)
   never = TcNeverType
 

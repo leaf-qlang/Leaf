@@ -36,7 +36,7 @@ data TcQuantumUsage
 public export
 data TypeVariableDomain
   = AnyTypeDomain                            -- any type, such as that of an empty array's elements or of an unannotated, uninitialized local; has no default,
-                                             -- except that one given to a value of type `!` defaults to `!` (GeneralVariableFacts.defaultsToNever)
+                                             -- except that one given to a value of type `!` defaults to `!` (GeneralTypeVariableInfo.defaultsToNever)
   | IntegerLiteralDomain                     -- any integer type or bit, defaults to i32
   | FloatLiteralDomain                       -- f32, f64, angle32 or angle64, defaults to f64
 
@@ -51,6 +51,7 @@ data TcType
   | TcRangeType RangeShape TcType
   | TcReferenceType BorrowKind TcType
   | TcFunctionType FunctionEffect (List SupportKind) (List TcType) TcType
+  | TcGateType Nat Nat FunctionEffect        -- a prelude gate: its angle count, qbit count and effect
   | TcQuantumQualifiedType TcQuantumUsage TcType
   | TcNeverType
   | TcStringLiteralType
@@ -58,8 +59,8 @@ data TcType
 
 ||| What is known about a general type variable, one with the AnyTypeDomain, while it is open.
 public export
-record GeneralVariableFacts where
-  constructor MkGeneralVariableFacts
+record GeneralTypeVariableInfo where
+  constructor MkGeneralTypeVariableInfo
   creatingNodeSpan : SourceSpan              -- the node that created the variable
   defaultsToNever  : Bool                    -- whether it was given to a value of type `!`: writeback fixes it to `!` when it is still open
   mayBecomeSlice   : Bool                    -- whether it may turn out to be a slice, since it stands only for what an indexing with an index
@@ -72,12 +73,12 @@ record GeneralVariableFacts where
 -- TcVariable never changes.
 public export
 data InferenceVariableState
-  = OpenGeneralTypeVariable GeneralVariableFacts    -- unknown type, of a TcVariable with the AnyTypeDomain
-  | OpenIntegerLiteralVariable                      -- unknown type, of a TcVariable with the IntegerLiteralDomain
-  | OpenFloatLiteralVariable                        -- unknown type, of a TcVariable with the FloatLiteralDomain
-  | FixedTypeVariable TcType                        -- stores the inferred type, which may be or hold other variables
-  | OpenQuantumUsage                                -- unknown linear/affine qualifier
-  | FixedQuantumUsage TcQuantumUsage                -- stores the inferred linear/affine qualifier, or the unknown one it was merged with
+  = OpenGeneralTypeVariable GeneralTypeVariableInfo    -- unknown type, of a TcVariable with the AnyTypeDomain
+  | OpenIntegerLiteralVariable                         -- unknown type, of a TcVariable with the IntegerLiteralDomain
+  | OpenFloatLiteralVariable                           -- unknown type, of a TcVariable with the FloatLiteralDomain
+  | FixedTypeVariable TcType                           -- stores the inferred type, which may be or hold other variables
+  | OpenQuantumUsage                                   -- unknown linear/affine qualifier
+  | FixedQuantumUsage TcQuantumUsage                   -- stores the inferred linear/affine qualifier, or the unknown one it was merged with
 
 --------------------------------------------------------------------------------
 -- Functions over resolved checker-internal types
@@ -104,7 +105,7 @@ removeQuantumUsageFromResolvedType resolvedType =
 
 ||| The types of the parts that a value of a resolved type holds itself, not behind a
 ||| reference. A function type has none: its parameter and result types describe its calls,
-||| not a value it holds.
+||| not a value it holds. A gate type has none either.
 export
 partsHeldByValue : (resolvedType : TcType) -> List TcType
 partsHeldByValue resolvedType =
@@ -118,6 +119,7 @@ partsHeldByValue resolvedType =
     TcRangeType _ elementType => [elementType]
     TcReferenceType _ _ => []
     TcFunctionType _ _ _ _ => []
+    TcGateType _ _ _ => []
     TcQuantumQualifiedType _ qualifiedType => [qualifiedType]
     TcNeverType => []
     TcStringLiteralType => []
@@ -158,12 +160,13 @@ resolvedTypeHoldsReference resolvedType =
     recur : TcType -> Bool
     recur componentType = resolvedTypeHoldsReference (assert_smaller resolvedType componentType)
 
-||| Whether a resolved type holds a function value, one that is not behind a reference.
+||| Whether a resolved type holds a function value or a gate, one that is not behind a reference.
 export
 resolvedTypeHoldsFunctionValue : (resolvedType : TcType) -> Bool
 resolvedTypeHoldsFunctionValue resolvedType =
   case resolvedType of
     TcFunctionType _ _ _ _ => True
+    TcGateType _ _ _ => True
     _ => any recur (partsHeldByValue resolvedType)
   where
     recur : TcType -> Bool
@@ -234,6 +237,7 @@ resolvedTypeHoldsOpenGeneralVariable resolvedType =
     TcRangeType _ elementType => recur elementType
     TcReferenceType _ referencedType => recur referencedType
     TcFunctionType _ _ parameterTypes resultType => any recur parameterTypes || recur resultType
+    TcGateType _ _ _ => False
     TcQuantumQualifiedType _ qualifiedType => recur qualifiedType
     TcNeverType => False
     TcStringLiteralType => False
@@ -243,6 +247,34 @@ resolvedTypeHoldsOpenGeneralVariable resolvedType =
   where
     recur : TcType -> Bool
     recur componentType = resolvedTypeHoldsOpenGeneralVariable (assert_smaller resolvedType componentType)
+
+--------------------------------------------------------------------------------
+-- The function types of a gate
+--------------------------------------------------------------------------------
+-- No single function type describes a gate, so a gate has a type of its own: `H` takes a
+-- `qbit` and gives it back in `let q = H(q);`, and takes a `&qbit` in `H(&q);`. Each of
+-- these forms is a function type.
+--------------------------------------------------------------------------------
+
+||| The result type of a gate that takes qbits of the given types, which are either all
+||| owned or all borrowed. A gate gives back the owned qbits it takes, in order: one is given
+||| back itself, and several as a tuple. A borrowed qbit stays in its place, so the borrowed
+||| form gives `()`, as `GPHASE` does, which takes no qbit.
+export
+gateResultType : (qbitParameterTypes : List TcType) -> TcType
+gateResultType qbitParameterTypes =
+  case qbitParameterTypes of
+    [] => TcUnitType
+    TcReferenceType _ _ :: _ => TcUnitType
+    [ownedQbitType] => ownedQbitType
+    firstOwnedQbitType :: laterOwnedQbitTypes => TcTupleType (firstOwnedQbitType ::: laterOwnedQbitTypes)
+
+||| The function type of a gate that takes angles and qbits of the given types, where the
+||| qbits are either all owned or all borrowed.
+export
+gateFunctionType : (gateEffect : FunctionEffect) -> (angleParameterTypes : List TcType) -> (qbitParameterTypes : List TcType) -> TcType
+gateFunctionType gateEffect angleParameterTypes qbitParameterTypes =
+  TcFunctionType gateEffect [SupportAdjoint, SupportCtrl] (angleParameterTypes ++ qbitParameterTypes) (gateResultType qbitParameterTypes)
 
 --------------------------------------------------------------------------------
 -- Checker-internal types and LeafTypes
@@ -262,6 +294,7 @@ leafTypeToTcType leafType =
     LeafReferenceType borrowKind referencedType => TcReferenceType borrowKind (recur referencedType)
     LeafFunctionType functionEffect supportKinds parameterTypes resultType =>
       TcFunctionType functionEffect supportKinds (map recur parameterTypes) (recur resultType)
+    LeafGateType angleCount qbitCount gateEffect => TcGateType angleCount qbitCount gateEffect
     LeafQuantumQualifiedType quantumUsageQualifier qualifiedType =>
       TcQuantumQualifiedType (KnownQuantumUsage quantumUsageQualifier) (recur qualifiedType)
     LeafStringLiteralType => TcStringLiteralType
@@ -300,6 +333,7 @@ showTcType behindReference tcType =
         (case supportKinds of
            [] => ""
            declaredSupportKinds => " supports " ++ joinBy ", " (map show declaredSupportKinds))
+    TcGateType angleCount qbitCount gateEffect => showGateType angleCount qbitCount gateEffect
     TcQuantumQualifiedType quantumUsage qualifiedType =>
       (case (behindReference, quantumUsage) of
          (False, KnownQuantumUsage QuantumUsageAffine) => "affine "

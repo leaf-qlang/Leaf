@@ -1,6 +1,7 @@
 module Compiler.Frontend.TypeChecker.Phases.BodyCheck.Unification
 
 import Compiler.Helper
+import Data.List
 import Data.List1
 import Data.Maybe
 import Data.SortedMap
@@ -80,8 +81,8 @@ checkGeneralVariableTypeHoldsNoSliceByValue : (variableId : Nat) -> (candidateTy
 checkGeneralVariableTypeHoldsNoSliceByValue variableId candidateType =
   case candidateType of
     TcSliceType elementType => do
-      variableFacts <- factsOfOpenGeneralVariable variableId
-      reportSliceHeldByValueIn (if variableFacts.mayBecomeSlice then elementType else candidateType)
+      variableInfo <- infoOfOpenGeneralTypeVariable variableId
+      reportSliceHeldByValueIn (if variableInfo.mayBecomeSlice then elementType else candidateType)
     _ => reportSliceHeldByValueIn candidateType
   where
     reportSliceHeldByValueIn : TcType -> StateT TypeCheckerState (Either CheckFailure) ()
@@ -200,6 +201,8 @@ unifyWithFuel fuel sourceSpan comparingReferencedTypes expectedType actualType =
                 then unifyComponents False expectedResultType actualResultType
                 else pure False
             else pure False
+        (TcGateType expectedAngleCount expectedQbitCount expectedEffect, TcGateType actualAngleCount actualQbitCount actualEffect) =>
+          pure (expectedAngleCount == actualAngleCount && expectedQbitCount == actualQbitCount && expectedEffect == actualEffect)
         (TcQuantumQualifiedType expectedQuantumUsage expectedQualifiedType, TcQuantumQualifiedType actualQuantumUsage actualQualifiedType) =>
           if comparingReferencedTypes
             then unifyComponents True expectedQualifiedType actualQualifiedType
@@ -242,13 +245,13 @@ unifyWithFuel fuel sourceSpan comparingReferencedTypes expectedType actualType =
     mergeTypeVariableInto variableThatStaysOpen mergedVariableId = do
       case variableThatStaysOpen of
         TcVariable AnyTypeDomain openVariableId => do
-          openVariableFacts <- factsOfOpenGeneralVariable openVariableId
-          mergedVariableFacts <- factsOfOpenGeneralVariable mergedVariableId
+          openVariableInfo <- infoOfOpenGeneralTypeVariable openVariableId
+          mergedVariableInfo <- infoOfOpenGeneralTypeVariable mergedVariableId
           recordInferenceVariableState openVariableId $
             OpenGeneralTypeVariable
-              ({ defaultsToNever := openVariableFacts.defaultsToNever || mergedVariableFacts.defaultsToNever
-               , mayBecomeSlice := openVariableFacts.mayBecomeSlice && mergedVariableFacts.mayBecomeSlice
-               } openVariableFacts)
+              ({ defaultsToNever := openVariableInfo.defaultsToNever || mergedVariableInfo.defaultsToNever
+               , mayBecomeSlice := openVariableInfo.mayBecomeSlice && mergedVariableInfo.mayBecomeSlice
+               } openVariableInfo)
         _ => pure ()
       recordInferenceVariableState mergedVariableId (FixedTypeVariable variableThatStaysOpen)
       pure True
@@ -347,22 +350,63 @@ coercionsBetweenReferences sourceSpan expectedBorrowKind expectedReferencedType 
                 innerReferencedType
             _ => pure Nothing
 
+||| The type that a gate takes where a function type is expected of it, or where it joins a
+||| function: the function type of its form with the same parameters. The qbits are all owned
+||| or all borrowed, and each angle is the `angle32`, `angle64` or `param` that its parameter
+||| states. A gate that has no such form keeps its gate type, which matches no function type.
+||| The value's type is also returned as it is when it is no gate type, or when the other
+||| type is no function type.
+export
+gateTypeInFormOfFunctionType : (resolvedFunctionType : TcType) -> (resolvedValueType : TcType) -> TcType
+gateTypeInFormOfFunctionType resolvedFunctionType resolvedValueType =
+  case (resolvedValueType, resolvedFunctionType) of
+    (TcGateType angleCount qbitCount gateEffect, TcFunctionType _ _ parameterTypes _) =>
+      let (angleParameterTypes, qbitParameterTypes) = splitAt angleCount parameterTypes
+          gateTakesTheAngles = length angleParameterTypes == angleCount && all isAngleType angleParameterTypes
+          gateTakesTheQbits = length qbitParameterTypes == qbitCount && (all isOwnedQbitType qbitParameterTypes || all isBorrowedQbitType qbitParameterTypes)
+      in if gateTakesTheAngles && gateTakesTheQbits
+           then gateFunctionType gateEffect angleParameterTypes qbitParameterTypes
+           else resolvedValueType
+    _ => resolvedValueType
+  where
+    isAngleType : (parameterType : TcType) -> Bool
+    isAngleType parameterType =
+      case parameterType of
+        TcPrimitiveType primitiveName => primitiveName `elem` [TypPrimAngle32, TypPrimAngle64, TypPrimParam]
+        _ => False
+
+    isOwnedQbitType : (parameterType : TcType) -> Bool
+    isOwnedQbitType parameterType =
+      case parameterType of
+        TcQuantumQualifiedType _ (TcPrimitiveType TypPrimQbit) => True
+        _ => False
+
+    isBorrowedQbitType : (parameterType : TcType) -> Bool
+    isBorrowedQbitType parameterType =
+      case parameterType of
+        TcReferenceType SharedBorrow (TcPrimitiveType TypPrimQbit) => True
+        _ => False
+
 ||| Checks that a value of the actual type may be used where the expected type is required.
 ||| Besides what `unify` accepts, a `!` fits any type, and an open general one then defaults
 ||| to `!`, as `a` does in `let a; a = return;`. A function value fits a function
 ||| type with the same parameter and result types whose effect is at least its own when it
-||| provides every support kind that type requires, and a reference coerces as
-||| coercionsBetweenReferences says. The coercions are recorded at the value's node, in the
-||| order they apply: `&mut [T; n]` passed as `&[T]` records `MutableToSharedReference`,
-||| then `ArrayToSlice n`. A `&mut &T` where `&mut T` is expected is
-||| MutableBorrowThroughSharedReference at the value, which writeback reports, since rustc
-||| too reports a type error anywhere in the body before that E0596.
+||| provides every support kind that type requires. A gate fits a function type when the form
+||| that gateTypeInFormOfFunctionType gives it does. No coercion is recorded for it, since
+||| its own type and the expected one tell the form. A gate also fits a gate type with the
+||| same counts whose effect is at least its own. As in Rust, where a variable initialized
+||| with one `fn` item cannot hold another, a function never fits a gate type. A reference
+||| coerces as coercionsBetweenReferences says. The coercions are recorded at the value's
+||| node, in the order they apply: `&mut [T; n]` passed as `&[T]` records
+||| `MutableToSharedReference`, then `ArrayToSlice n`. A `&mut &T` where `&mut T` is
+||| expected is MutableBorrowThroughSharedReference at the value, which writeback reports,
+||| since rustc too reports a type error anywhere in the body before that E0596.
 export
 checkAssignabilityAndRecordCoercions : SourceSpan -> (valueNodeId : NodeId) -> (expected : TcType) -> (actual : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkAssignabilityAndRecordCoercions sourceSpan valueNodeId expectedType actualType = do
   resolvedAssignedValueType <- resolveTcTypeThroughFixedVariables actualType
   resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
-  case (resolvedAssignedValueType, resolvedExpectedType) of
+  case (gateTypeInFormOfFunctionType resolvedExpectedType resolvedAssignedValueType, resolvedExpectedType) of
     (TcNeverType, TcVariable AnyTypeDomain expectedVariableId) =>
       recordVariableDefaultsToNever expectedVariableId
     (TcNeverType, _) => pure ()
@@ -378,6 +422,9 @@ checkAssignabilityAndRecordCoercions sourceSpan valueNodeId expectedType actualT
               (TcFunctionType expectedEffect expectedSupportKinds actualParameterTypes actualResultType)
           unless parameterAndResultTypesMatch $ reportTypeMismatch sourceSpan expectedType actualType
         else reportTypeMismatch sourceSpan expectedType actualType
+    (TcGateType actualAngleCount actualQbitCount actualEffect, TcGateType expectedAngleCount expectedQbitCount expectedEffect) =>
+      unless (actualAngleCount == expectedAngleCount && actualQbitCount == expectedQbitCount && isEffectAtMost actualEffect expectedEffect) $
+        reportTypeMismatch sourceSpan expectedType actualType
     (TcReferenceType actualBorrowKind actualReferencedType, TcReferenceType expectedBorrowKind expectedReferencedType) => do
       maybeCoercionsOfValue <- coercionsBetweenReferences sourceSpan expectedBorrowKind expectedReferencedType actualBorrowKind actualReferencedType
       case maybeCoercionsOfValue of

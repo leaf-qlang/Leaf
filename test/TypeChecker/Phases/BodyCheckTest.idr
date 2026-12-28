@@ -709,7 +709,7 @@ nameTests = Test.do
 
   test "GPHASE is a unitary gate that takes one angle and no qubit and returns unit" $
     signaturesAndBodiesOutcome "fn f() { let g: bool = GPHASE; }"
-      `shouldBe` rejectedWith (TypeMismatch bool (fnTypeSupporting EffectUnitary [SupportAdjoint, SupportCtrl] [angle64] unit) (spanAt 1 24))
+      `shouldBe` rejectedWith (TypeMismatch bool (gateType 1 0 EffectUnitary) (spanAt 1 24))
 
   test "a math function is a classical function from f64 to f64" $
     ( signaturesAndBodiesOutcome "fn f() { let g: bool = sin; }", signaturesAndBodiesOutcome "fn f() { let g: bool = max; }" )
@@ -720,31 +720,31 @@ nameTests = Test.do
 
   test "CU3 is a unitary gate that takes three angles and two qubits and returns both qubits" $
     signaturesAndBodiesOutcome "fn f() { let g: bool = CU3; }"
-      `shouldBe` rejectedWith (TypeMismatch bool (fnTypeSupporting EffectUnitary [SupportAdjoint, SupportCtrl] [angle64, angle64, angle64, linearQbit, linearQbit] (tuple [linearQbit, linearQbit])) (spanAt 1 24))
+      `shouldBe` rejectedWith (TypeMismatch bool (gateType 3 2 EffectUnitary) (spanAt 1 24))
 
   test "U is a unitary gate that takes three angles and one qubit and returns the qubit" $
     signaturesAndBodiesOutcome "fn f() { let g: bool = U; }"
-      `shouldBe` rejectedWith (TypeMismatch bool (fnTypeSupporting EffectUnitary [SupportAdjoint, SupportCtrl] [angle64, angle64, angle64, linearQbit] linearQbit) (spanAt 1 24))
+      `shouldBe` rejectedWith (TypeMismatch bool (gateType 3 1 EffectUnitary) (spanAt 1 24))
 
   test "CU is a unitary gate that takes four angles and two qubits and returns both qubits" $
     signaturesAndBodiesOutcome "fn f() { let g: bool = CU; }"
-      `shouldBe` rejectedWith (TypeMismatch bool (fnTypeSupporting EffectUnitary [SupportAdjoint, SupportCtrl] [angle64, angle64, angle64, angle64, linearQbit, linearQbit] (tuple [linearQbit, linearQbit])) (spanAt 1 24))
+      `shouldBe` rejectedWith (TypeMismatch bool (gateType 4 2 EffectUnitary) (spanAt 1 24))
 
   test "P is a unitary gate that takes one angle and one qubit and returns the qubit" $
     signaturesAndBodiesOutcome "fn f() { let g: bool = P; }"
-      `shouldBe` rejectedWith (TypeMismatch bool (fnTypeSupporting EffectUnitary [SupportAdjoint, SupportCtrl] [angle64, linearQbit] linearQbit) (spanAt 1 24))
+      `shouldBe` rejectedWith (TypeMismatch bool (gateType 1 1 EffectUnitary) (spanAt 1 24))
 
   test "CP is a unitary gate that takes one angle and two qubits and returns both qubits" $
     signaturesAndBodiesOutcome "fn f() { let g: bool = CP; }"
-      `shouldBe` rejectedWith (TypeMismatch bool (fnTypeSupporting EffectUnitary [SupportAdjoint, SupportCtrl] [angle64, linearQbit, linearQbit] (tuple [linearQbit, linearQbit])) (spanAt 1 24))
+      `shouldBe` rejectedWith (TypeMismatch bool (gateType 1 2 EffectUnitary) (spanAt 1 24))
 
   test "CH is a unitary gate that takes two qubits and returns both qubits" $
     signaturesAndBodiesOutcome "fn f() { let g: bool = CH; }"
-      `shouldBe` rejectedWith (TypeMismatch bool (fnTypeSupporting EffectUnitary [SupportAdjoint, SupportCtrl] [linearQbit, linearQbit] (tuple [linearQbit, linearQbit])) (spanAt 1 24))
+      `shouldBe` rejectedWith (TypeMismatch bool (gateType 0 2 EffectUnitary) (spanAt 1 24))
 
   test "RZX is a unitary gate that takes one angle and two qubits and returns both qubits" $
     signaturesAndBodiesOutcome "fn f() { let g: bool = RZX; }"
-      `shouldBe` rejectedWith (TypeMismatch bool (fnTypeSupporting EffectUnitary [SupportAdjoint, SupportCtrl] [angle64, linearQbit, linearQbit] (tuple [linearQbit, linearQbit])) (spanAt 1 24))
+      `shouldBe` rejectedWith (TypeMismatch bool (gateType 1 2 EffectUnitary) (spanAt 1 24))
 
   test "a local may shadow a prelude function" $
     signaturesAndBodiesOutcome "fn f() -> i32 { let sin = 3; sin + 1 }" `shouldBe` accepted
@@ -804,17 +804,17 @@ typeComparisonTests = Test.do
   test "a gate value satisfies a function type that requires no capability" $
     signaturesAndBodiesOutcome "fn f() { let g: unitary fn(q: qbit) -> qbit = H; }" `shouldBe` accepted
 
-  test "function types inside a tuple must have the same capabilities" $
+  test "a gate inside a tuple that is already built does not become a function" $
     signaturesAndBodiesOutcome "fn f() { let t = (H, 1); let u: (unitary fn(q: qbit) -> qbit, i32) = t; }"
-      `shouldBe` rejectedWith (TypeMismatch (tuple [fnType EffectUnitary [linearQbit] linearQbit, i32]) (tuple [fnTypeSupporting EffectUnitary [SupportAdjoint, SupportCtrl] [linearQbit] linearQbit, i32]) (spanAt 1 70))
+      `shouldBe` rejectedWith (TypeMismatch (tuple [fnType EffectUnitary [linearQbit] linearQbit, i32]) (tuple [gateType 0 1 EffectUnitary, i32]) (spanAt 1 70))
 
   test "a branch join drops a capability that one branch lacks" $
     signaturesAndBodiesOutcome "fn f(c: bool, g: unitary fn(q: qbit) -> qbit) { let h = if c { H } else { g }; let t = (h,); let u: (unitary fn(q: qbit) -> qbit,) = t; }"
       `shouldBe` accepted
 
-  test "a branch join keeps a capability that both branches have" $
+  test "a branch join of two gates is a gate" $
     signaturesAndBodiesOutcome "fn f(c: bool) { let h = if c { H } else { Y }; let t = (h,); let u: (unitary fn(q: qbit) -> qbit,) = t; }"
-      `shouldBe` rejectedWith (TypeMismatch (tuple [fnType EffectUnitary [linearQbit] linearQbit]) (tuple [fnTypeSupporting EffectUnitary [SupportAdjoint, SupportCtrl] [linearQbit] linearQbit]) (spanAt 1 102))
+      `shouldBe` rejectedWith (TypeMismatch (tuple [fnType EffectUnitary [linearQbit] linearQbit]) (tuple [gateType 0 1 EffectUnitary]) (spanAt 1 102))
 
   test "a tuple branch join joins the effects of its function components" $
     signaturesAndBodiesOutcome "classical fn inc(x: i32) -> i32 { x } fn gen(x: i32) -> i32 { x } fn f(flag: bool) { let pair = if flag { (inc, 1) } else { (gen, 2) }; let p: (fn(x: i32) -> i32, i32) = pair; }"
@@ -3452,10 +3452,9 @@ dereferenceTests = Test.do
     signaturesAndBodiesOutcome "fn f(q: &qbit) { let x = *q; }"
       `shouldBe` rejectedWith (DereferenceOfQbitReference (spanAt 1 26))
 
-  -- Waits for step 11 (gates).
-  -- test "a dereferenced qbit reference cannot be a gate argument" $
-  --   signaturesAndBodiesOutcome "fn f(q: &qbit) { H(*q); }"
-  --     `shouldBe` rejectedWith (DereferenceOfQbitReference (spanAt 1 20))
+  test "a dereferenced qbit reference cannot be a gate argument" $
+    signaturesAndBodiesOutcome "fn f(q: &qbit) { H(*q); }"
+      `shouldBe` rejectedWith (DereferenceOfQbitReference (spanAt 1 20))
 
   test "a dereferenced qbit reference cannot be assigned" $
     signaturesAndBodiesOutcome "fn f(q: &qbit) { *q = qalloc(); }"
@@ -4777,6 +4776,34 @@ quantumUsageTests = Test.do
   --   signaturesAndBodiesOutcome "fn f(q: &qbit) { discard(q); }"
   --     `shouldBe` rejectedWith (TypeMismatch linearQbit qbitRef (spanAt 1 26))
 
+||| The number of `Reborrow` coercions recorded, those of places without a name included.
+numberOfReborrows : TypeTables -> Nat
+numberOfReborrows typeTables = length (filter isReborrow (concat (values typeTables.coercions)))
+  where
+    isReborrow : Coercion -> Bool
+    isReborrow Reborrow = True
+    isReborrow _ = False
+
+||| Whether the only coercions recorded are one `Reborrow` at each of two nodes.
+twoNodesRecordOneReborrowEach : TypeTables -> Bool
+twoNodesRecordOneReborrowEach typeTables =
+  case values typeTables.coercions of
+    [[Reborrow], [Reborrow]] => True
+    _ => False
+
+||| The types recorded for the expressions that are a function, a gate or a reference to one,
+||| in node order. The type of a call's callee is among them.
+callableTypesOfExpressions : TypeTables -> List LeafType
+callableTypesOfExpressions typeTables = filter isCallable (values typeTables.expressionTypes)
+  where
+    isCallable : LeafType -> Bool
+    isCallable expressionType =
+      case expressionType of
+        LeafFunctionType _ _ _ _ => True
+        LeafGateType _ _ _ => True
+        LeafReferenceType _ referencedType => isCallable referencedType
+        _ => False
+
 -- Gates (spec §13, §14)
 gateTests : List TestResult
 gateTests = Test.do
@@ -4807,9 +4834,10 @@ gateTests = Test.do
     signaturesAndBodiesOutcome "fn f(q0: qbit, q1: qbit, q2: qbit) -> (qbit, qbit, qbit) { let (q0, q1, q2) = CCX(q0, q1, q2); let (q0, q1, q2) = CSWAP(q0, q1, q2); CCX(&q0, &q1, &q2); (q0, q1, q2) }"
       `shouldBe` accepted
 
-  test "the global phase gate takes only an angle and returns unit" $
-    signaturesAndBodiesOutcome "fn f() { let u: () = GPHASE(1.0); GPHASE(turns(1, 4)); }"
-      `shouldBe` accepted
+  -- Waits for step 11 (turns).
+  -- test "the global phase gate takes only an angle and returns unit" $
+  --   signaturesAndBodiesOutcome "fn f() { let u: () = GPHASE(1.0); GPHASE(turns(1, 4)); }"
+  --     `shouldBe` accepted
 
   test "the global phase gate takes no qubit" $
     signaturesAndBodiesOutcome "fn f(q: &qbit) { GPHASE(1.0, q); }"
@@ -4830,9 +4858,10 @@ gateTests = Test.do
     signaturesAndBodiesOutcome "fn f(x: &i32) { H(x); }"
       `shouldBe` rejectedWith (TypeMismatch qbitRef (ref i32) (spanAt 1 19))
 
-  test "a gate angle may be a float, an angle or a param" $
-    signaturesAndBodiesOutcome "fn f(q: &qbit, a32: angle32, a64: angle64, x: f32, y: f64) { RX(a32, q); RX(a64, q); RX(x, q); RX(y, q); RX(turns(1, 4), q); let theta = Param(\"theta\"); U1(theta, q); }"
-      `shouldBe` accepted
+  -- Waits for step 11 (turns).
+  -- test "a gate angle may be a float literal, an angle or a param" $
+  --   signaturesAndBodiesOutcome "fn f(q: &qbit, a32: angle32, a64: angle64, x: f32, y: f64) { RX(a32, q); RX(a64, q); RX(0.5, q); RX(x as angle32, q); RX(y as angle64, q); RX(turns(1, 4), q); let theta = Param(\"theta\"); U1(theta, q); }"
+  --     `shouldBe` accepted
 
   test "a gate angle cannot be a boolean" $
     signaturesAndBodiesOutcome "fn f(q: &qbit) { RX(true, q); }"
@@ -4854,20 +4883,280 @@ gateTests = Test.do
     signaturesAndBodiesOutcome "fn f(a: &qbit, b: &qbit) { CRX(1.0, a, b); CRY(1.0, a, b); CRZ(1.0, a, b); CU1(1.0, a, b); CU2(1.0, 2.0, a, b); CU3(1.0, 2.0, 3.0, a, b); CU(1.0, 2.0, 3.0, 4.0, a, b); CP(1.0, a, b); RXX(1.0, a, b); RYY(1.0, a, b); RZZ(1.0, a, b); RZX(1.0, a, b); }"
       `shouldBe` accepted
 
-||| The number of `Reborrow` coercions recorded, those of places without a name included.
-numberOfReborrows : TypeTables -> Nat
-numberOfReborrows typeTables = length (filter isReborrow (concat (values typeTables.coercions)))
-  where
-    isReborrow : Coercion -> Bool
-    isReborrow Reborrow = True
-    isReborrow _ = False
+  test "a gate angle may be a float literal, an angle, a converted float or a param" $
+    signaturesAndBodiesOutcome "fn f(q: &qbit, a32: angle32, a64: angle64, x: f32, y: f64) { RX(a32, q); RX(a64, q); RX(0.5, q); RX(-a64, q); RX(x as angle32, q); RX(y as angle64, q); let theta = Param(\"theta\"); U1(theta, q); }"
+      `shouldBe` accepted
 
-||| Whether the only coercions recorded are one `Reborrow` at each of two nodes.
-twoNodesRecordOneReborrowEach : TypeTables -> Bool
-twoNodesRecordOneReborrowEach typeTables =
-  case values typeTables.coercions of
-    [[Reborrow], [Reborrow]] => True
-    _ => False
+  test "a gate does not convert an f32 or f64 value to an angle" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(q: &qbit, x: f32) { RX(x, q); }"
+      , "fn f(q: &qbit, x: f64) { RX(x, q); }"
+      , "fn f(q: &qbit) { RX(0.5f32, q); }"
+      , "fn f(q: &qbit, x: &angle64) { RX(x, q); }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch angle64 f32 (spanAt 1 29)), rejectedWith (TypeMismatch angle64 f64 (spanAt 1 29)), rejectedWith (TypeMismatch angle64 f32 (spanAt 1 21))
+      , rejectedWith (TypeMismatch angle64 (ref angle64) (spanAt 1 34)) ]
+
+  test "a type is expected of a gate angle, so a negated block may not hold a reference" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(q: &qbit, a: &angle64) { RX(-a, q); RX(-{ *a }, q); }"
+      , "fn f(q: &qbit, a: &angle64) { RX(-{ a }, q); }" ]
+      `shouldBe`
+      [ accepted, rejectedWith (TypeMismatch angle64 (ref angle64) (spanAt 1 35)) ]
+
+  test "an open float argument becomes angle64 at the gate call" $
+    bimap show (localBindingTypes "a") (signaturesAndBodiesTables "fn f(q: &qbit) { let a = 0.5; RX(a, q); }")
+      `shouldBe` Right [angle64]
+
+  test "a negated literal, a sum of literals and a block are angle64 angles of a gate" $
+    map (\program => bimap show callableTypesOfExpressions (signaturesAndBodiesTables program))
+      [ "fn f(q: &qbit) { RX(-0.5, q); }"
+      , "fn f(q: &qbit) { RX(0.5 + 0.25, q); }"
+      , "fn f(q: &qbit) { RX({ 0.5 }, q); }" ]
+      `shouldBe` replicate 3 (Right [fnType EffectUnitary [angle64, qbitRef] unit])
+
+  test "a gate angle whose type is open waits for later code to decide it" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(q: &qbit, xs: &[angle32]) { let j = &(!0); RX(xs[!j], q); let _: &usize = j; }"
+      , "fn f(q: &qbit, xs: &[param]) { let j = &(!0); RX(xs[!j], q); let _: &usize = j; }"
+      , "fn f(q: &qbit, xs: &[angle64]) { let j = &(!0); RX(xs[!j], q); let _: &usize = j; }"
+      , "fn f(q: &qbit, xs: &[angle32], a: angle32) { let j = &(!0); RX(xs[!j] + a, q); let _: &usize = j; }"
+      , "fn f(q: &qbit, a: param, i: usize) { let mut v = []; RX(v[i], q); v = [a; 0]; }"
+      , "fn f(q: &qbit, a: angle32) { let theta; RX(theta, q); theta = a; }"
+      , "fn f(p: &qbit, q: &qbit, xs: &[angle32]) { let j = &(!0); let g = CU3; g(xs[!j], 0.5, 0.25, p, q); let _: &usize = j; }" ]
+      `shouldBe` replicate 7 accepted
+
+  test "the angle parameter of a gate has the type that later code gives the argument" $
+    map (\program => bimap show callableTypesOfExpressions (signaturesAndBodiesTables program))
+      [ "fn f(q: &qbit, xs: &[angle32]) { let j = &(!0); RX(xs[!j], q); let _: &usize = j; }"
+      , "fn f(q: &qbit, xs: &[param]) { let j = &(!0); RX(xs[!j], q); let _: &usize = j; }"
+      , "fn f(q: &qbit, i: usize) { let mut v = []; RX(v[i], q); v = [0.5; 0]; }"
+      , "fn f(q: &qbit) { let v = return; RX(v, q); }" ]
+      `shouldBe`
+      [ Right [fnType EffectUnitary [angle32, qbitRef] unit]
+      , Right [fnType EffectUnitary [param, qbitRef] unit]
+      , Right [fnType EffectUnitary [angle64, qbitRef] unit]
+      , Right [fnType EffectUnitary [angle64, qbitRef] unit] ]
+
+  test "a gate angle that later code gives another type is a mismatch at the argument" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(q: &qbit, xs: &[f64]) { let j = &(!0); RX(xs[!j], q); let _: &usize = j; }"
+      , "fn f(q: &qbit, xs: &[&angle32]) { let j = &(!0); RX(xs[!j], q); let _: &usize = j; }"
+      , "fn f(q: &qbit, i: usize) { let mut v = []; RX(v[i], q); v = [true; 0]; }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch angle64 f64 (spanAt 1 48))
+      , rejectedWith (TypeMismatch angle64 (ref angle32) (spanAt 1 53))
+      , rejectedWith (TypeMismatch angle64 bool (spanAt 1 47)) ]
+
+  test "a gate angle whose type nothing decides cannot be inferred" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(q: &qbit, i: usize) { let v = []; RX(v[i], q); }"
+      , "fn f(q: &qbit) { let theta; RX(theta, q); }" ]
+      `shouldBe` [rejectedWith (CannotInferType (spanAt 1 32)), rejectedWith (CannotInferType (spanAt 1 22))]
+
+  test "the callee of a gate call has the function type of that call" $
+    map (\program => bimap show callableTypesOfExpressions (signaturesAndBodiesTables program))
+      [ "fn f(q: &qbit) { H(q); }"
+      , "fn f(q: qbit) -> qbit { H(q) }"
+      , "fn f(a: qbit, b: qbit) -> (qbit, qbit) { CX(a, b) }"
+      , "fn f(q: &qbit, a: angle32, p: param) { U3(a, 0.5, p, q); }"
+      , "fn f(p: param) { let u: () = GPHASE(p); }" ]
+      `shouldBe`
+      [ Right [fnType EffectUnitary [qbitRef] unit], Right [fnType EffectUnitary [linearQbit] linearQbit]
+      , Right [fnType EffectUncompsafe [linearQbit, linearQbit] (tuple [linearQbit, linearQbit])], Right [fnType EffectUnitary [angle32, angle64, param, qbitRef] unit]
+      , Right [fnType EffectUnitary [param] unit] ]
+
+  test "a gate call records the gate and how each argument is passed" $
+    map (\program => bimap show describeCallResolutions (signaturesAndBodiesTables program))
+      [ "fn f(q: qbit) -> qbit { H(q) }"
+      , "fn f(q: qbit) -> qbit { H(&q); q }"
+      , "fn f(a: &qbit, b: &qbit) { CU1(0.5, a, b); }"
+      , "fn f(q: &qbit) { let h = H; h(q); }" ]
+      `shouldBe`
+      [ Right ["function H, arguments [\"by value\"]"], Right ["function H, arguments [\"threaded\"]"]
+      , Right ["function CU1, arguments [\"by value\", \"threaded\", \"threaded\"]"], Right ["function value, arguments [\"threaded\"]"] ]
+
+  test "a gate held by a value takes the form that each call selects and keeps its gate type" $
+    bimap show (\typeTables => (localBindingTypes "g" typeTables, callableTypesOfExpressions typeTables))
+      (signaturesAndBodiesTables "fn f(q: qbit) -> qbit { let g = X; g(&q); g(q) }")
+      `shouldBe` Right
+        ( [gateType 0 1 EffectUncompsafe]
+        , [gateType 0 1 EffectUncompsafe, fnType EffectUncompsafe [qbitRef] unit, fnType EffectUncompsafe [linearQbit] linearQbit] )
+
+  test "a gate can be called from a block, a tuple, an array and a loop" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(q: &qbit) { let u: () = { H }(q); }"
+      , "fn f(q: &qbit) { let t = (H, 1); t.0(q); }"
+      , "fn f(q: &qbit) { for g in [H, X, Y] { g(q); } }"
+      , "fn f(q: &qbit) { let g = loop { break RX; }; g(0.5, q); }" ]
+      `shouldBe` replicate 4 accepted
+
+  test "a gate behind references can be called, and its callee keeps the references" $
+    map (\program => bimap show callableTypesOfExpressions (signaturesAndBodiesTables program))
+      [ "fn f(q: &qbit) { (&H)(q); }"
+      , "fn f(q: qbit) -> qbit { let g = H; let r = &g; let s = &r; s(q) }" ]
+      `shouldBe`
+      [ Right [ref (fnType EffectUnitary [qbitRef] unit), gateType 0 1 EffectUnitary]
+      , Right [gateType 0 1 EffectUnitary, ref (gateType 0 1 EffectUnitary), gateType 0 1 EffectUnitary, ref (ref (gateType 0 1 EffectUnitary)), ref (gateType 0 1 EffectUnitary), ref (ref (fnType EffectUnitary [linearQbit] linearQbit))] ]
+
+  test "the callee of a gate call behind a mutable reference keeps that reference" $
+    bimap show callableTypesOfExpressions (signaturesAndBodiesTables "fn f(q: &qbit) { let mut g = H; let r = &mut g; r(q); }")
+      `shouldBe` Right [gateType 0 1 EffectUnitary, refMut (gateType 0 1 EffectUnitary), gateType 0 1 EffectUnitary, refMut (fnType EffectUnitary [qbitRef] unit)]
+
+  test "a gate's angles count as arguments, and their number is checked before their types" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(q: &qbit) { RX(q); }"
+      , "fn f(q: &qbit) { let g = CU1; g(true, q); }"
+      , "fn f() { H(); }" ]
+      `shouldBe`
+      [ rejectedWith (WrongArgumentCount 2 1 (spanAt 1 18)), rejectedWith (WrongArgumentCount 3 2 (spanAt 1 31)), rejectedWith (WrongArgumentCount 1 0 (spanAt 1 10)) ]
+
+  test "the arguments of a gate are checked in order" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(q: &qbit) { CU2(true, 1, 5, q); }"
+      , "fn f(q: &qbit) { CU2(0.5, 1, 5, q); }"
+      , "fn f(q: &qbit) { CU2(0.5, 0.5, 5, q); }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch angle64 bool (spanAt 1 22)), rejectedWith (TypeMismatch angle64 i32 (spanAt 1 27)), rejectedWith (TypeMismatch linearQbit i32 (spanAt 1 32)) ]
+
+  test "the first qubit argument selects the form that the later ones must have" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(a: qbit, b: &qbit) { CX(a, b); }"
+      , "fn f(a: &qbit, b: &qbit, c: qbit) { CCX(a, b, c); }"
+      , "fn f(a: qbit, b: qbit, c: qbit) { CCX(a, &b, c); }"
+      , "fn f(c: bool, a: &qbit, b: &qbit, d: qbit) { CX(a, if c { b } else { d }); }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch linearQbit qbitRef (spanAt 1 33)), rejectedWith (TypeMismatch qbitRef linearQbit (spanAt 1 47))
+      , rejectedWith (TypeMismatch linearQbit qbitRef (spanAt 1 42)), rejectedWith (TypeMismatch qbitRef linearQbit (spanAt 1 70)) ]
+
+  test "the form that the first qubit argument selects is expected of each branch of a later one" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, a: qbit, b: qbit, d: &qbit) { CX(a, if c { d } else { b }); }"
+      , "fn f(c: bool, a: &qbit, b: &qbit, d: qbit) { CX(a, if c { d } else { b }); }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch linearQbit qbitRef (spanAt 1 58))
+      , rejectedWith (TypeMismatch qbitRef linearQbit (spanAt 1 59)) ]
+
+  test "a negated block that is a gate's qubit argument may not hold a reference" $
+    signaturesAndBodiesOutcome "fn f(q: &qbit, r: &i32) { H(-{ r }); }"
+      `shouldBe` rejectedWith (TypeMismatch i32 (ref i32) (spanAt 1 30))
+
+  test "a gate takes a qubit of an array or a tuple by reference, and a reference to a qubit reference" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(qs: [qbit; 2]) { H(&qs[0]); CX(&qs[0], &qs[1]); }"
+      , "fn f(t: (qbit, i32)) { H(&t.0); }"
+      , "fn f(p: & &qbit, q: &qbit) { H(p); CX(p, q); CX(q, p); }"
+      , "fn f(a: qbit, b: &qbit) { CX(&a, b); CX(b, &a); }" ]
+      `shouldBe` replicate 4 accepted
+
+  test "a gate takes the qubit that an owned gate call returns, and not the unit of a borrowed one" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(q: qbit) -> qbit { H(X(q)) }"
+      , "fn f(q: qbit) -> qbit { H(X(&q)); q }" ]
+      `shouldBe`
+      [ accepted, rejectedWith (TypeMismatch linearQbit unit (spanAt 1 27)) ]
+
+  test "a gate takes neither an array nor a slice of qubits" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(qs: [qbit; 2]) { H(qs); }"
+      , "fn f(qs: &[qbit]) { H(qs); }"
+      , "fn f(qs: &[qbit]) { H(qs[0..1]); }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch linearQbit (array linearQbit 2) (spanAt 1 25)), rejectedWith (TypeMismatch qbitRef (ref (slice bareQbit)) (spanAt 1 23))
+      , rejectedWith (TypeMismatch linearQbit (slice linearQbit) (spanAt 1 23)) ]
+
+  test "an argument of type ! selects no form, and a gate call without any other qubit argument is owned" $
+    map (\program => bimap show callableTypesOfExpressions (signaturesAndBodiesTables program))
+      [ "fn f(q: &qbit) { CX(return, q); }"
+      , "fn f(q: qbit) { CX(return, q); }"
+      , "fn f() { H(return); }"
+      , "fn f(q: &qbit) { RX(return, q); }" ]
+      `shouldBe`
+      [ Right [fnType EffectUncompsafe [qbitRef, qbitRef] unit], Right [fnType EffectUncompsafe [linearQbit, linearQbit] (tuple [linearQbit, linearQbit])]
+      , Right [fnType EffectUnitary [linearQbit] linearQbit], Right [fnType EffectUnitary [angle64, qbitRef] unit] ]
+
+  test "a gate call needs a qubit argument whose type is known" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(r: qbit) { let q; H(q); q = r; }"
+      , "fn f(r: &qbit) { let q; CX(q, return); q = r; }"
+      , "fn f(i: usize) { let v = []; let w = []; CX(w[i], v[i]); }" ]
+      `shouldBe`
+      [ rejectedWith (CannotInferType (spanAt 1 21)), rejectedWith (CannotInferType (spanAt 1 22)), rejectedWith (CannotInferType (spanAt 1 34)) ]
+
+  test "a qubit argument whose type is open takes the form that another one selects" $
+    map (\program => bimap show (localBindingTypes "v") (signaturesAndBodiesTables program))
+      [ "fn f(q: &qbit, i: usize) { let v = []; CX(v[i], q); }"
+      , "fn f(q: &qbit, i: usize) { let v = []; CX(q, v[i]); }"
+      , "fn f(q: qbit) { let v; CX(v, q); v = return; }" ]
+      `shouldBe`
+      [ Right [array qbitRef 0], Right [array qbitRef 0], Right [linearQbit] ]
+
+  test "once a qubit argument has selected the borrowed form, a later loop's breaks may come in any order" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, p: & &qbit, q: &qbit, r: &qbit) { CX(r, loop { if c { break p; } break q; }); }"
+      , "fn f(c: bool, p: & &qbit, q: &qbit, r: &qbit) { CX(r, loop { if c { break q; } break p; }); }"
+      , "fn f(c: bool, p: & &qbit, q: &qbit, r: &qbit) { CX(return, r); CCX(r, p, loop { if c { break p; } break q; }); }"
+      , "fn f(c: bool, p: & &qbit, q: &qbit, r: &qbit) { let g = CX; g(r, loop { if c { break p; } break q; }); }" ]
+      `shouldBe` replicate 4 accepted
+
+  test "a borrowed qubit argument of a gate is reborrowed, wherever its value is written" $
+    map (\program => bimap show namesOfReborrowedReferences (signaturesAndBodiesTables program))
+      [ "fn f(q: &qbit) { H(q); H(q); }"
+      , "fn f(q: &qbit, r: &qbit) { CX(q, r); }"
+      , "fn f(c: bool, q: &qbit, r: &qbit) { H({ q }); H(if c { q } else { r }); }"
+      , "fn f(c: bool, q: &qbit, r: &qbit, s: &qbit) { CX(loop { if c { break q; } break r; }, loop { if c { break r; } break s; }); }"
+      , "fn f(q: &qbit) { CX(return, q); CX(q, return); }" ]
+      `shouldBe`
+      [ Right ["q", "q"], Right ["q", "r"], Right ["q", "q", "r"], Right ["q", "r", "r", "s"], Right ["q", "q"] ]
+
+  test "every break value of the loop that is a gate's qubit argument is reborrowed, wherever the break is written" $
+    map (\program => bimap show namesOfReborrowedReferences (signaturesAndBodiesTables program))
+      [ "fn f(c: bool, q: &qbit, r: &qbit) { H(loop { if c { break return; } if c { break q; } break r; }); }"
+      , "fn f(c: bool, q: &qbit, r: &qbit) { H(loop { break { if c { break q; } r }; }); }"
+      , "fn f(c: bool, q: &qbit, r: &qbit) { H(loop { if c { } else if c { break q; } break r; }); }"
+      , "fn f(c: bool, q: &qbit, r: &qbit) { H(loop { let t = (1, [if c { break q; } else { 2 }, 3]); break r; }); }"
+      , "fn f(c: bool, q: &qbit, r: &qbit) { H(loop { let a = [1, 2]; let n = a[if c { break q; } else { 0 }] + 1; break r; }); }"
+      , "fn f(c: bool, q: &qbit, r: &qbit) { H(loop { let mut n = 0; n = if c { break q; } else { 1 }; break r; }); }"
+      , "fn f(c: bool, q: &qbit, r: &qbit) { H(loop { for i in 0..(if c { break q; } else { 3 }) { } break r; }); }"
+      , "fn take(n: i32) {} fn f(c: bool, q: &qbit, r: &qbit) { H(loop { take(if c { break q; } else { 1 }); break r; }); }"
+      , "fn f(c: bool, q: &qbit, r: &qbit) -> i32 { H(loop { if c { return if c { break q; } else { 1 }; } break r; }); 0 }" ]
+      `shouldBe` replicate 9 (Right ["q", "r"])
+
+  test "the break values of a loop nested in a gate's qubit argument are not values of that argument" $
+    map (\program => bimap show namesOfReborrowedReferences (signaturesAndBodiesTables program))
+      [ "fn f(q: &qbit, r: &qbit) { H(loop { let x = loop { break r; }; break q; }); }"
+      , "fn f(q: &qbit) { H(loop { break loop { break q; }; }); }" ]
+      `shouldBe` replicate 2 (Right ["q"])
+
+  test "every branch of an else-if chain that is a gate's qubit argument is reborrowed" $
+    bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, q: &qbit, r: &qbit, s: &qbit) { H(if c { q } else if c { r } else { { s } }); }")
+      `shouldBe` Right ["q", "r", "s"]
+
+  test "a break value that a join has already reborrowed for a gate is recorded once" $
+    bimap show twoNodesRecordOneReborrowEach (signaturesAndBodiesTables "fn f(c: bool, q: &qbit, r: &qbit) { H(loop { if c { break q; } break r; }); }")
+      `shouldBe` Right True
+
+  test "a borrowed qubit argument of a gate in a place whose type is open when it is typed is moved" $
+    map (\program => bimap show numberOfReborrows (signaturesAndBodiesTables program))
+      [ "fn f(c: bool, qs: &[&qbit], q: &qbit, r: &qbit) { let j = &(!0); CX(qs[!j], r); let _: &usize = j; }"
+      , "fn f(c: bool, qs: &[&qbit], q: &qbit, r: &qbit) { let j = &(!0); CX({ qs[!j] }, r); let _: &usize = j; }"
+      , "fn f(c: bool, qs: &[&qbit], q: &qbit, r: &qbit) { let j = &(!0); CX(if c { qs[!j] } else { q }, r); let _: &usize = j; }"
+      , "fn f(c: bool, qs: &[&qbit], q: &qbit, r: &qbit) { let j = &(!0); CX(loop { if c { break qs[!j]; } break q; }, r); let _: &usize = j; }"
+      , "fn f(c: bool, qs: &[&qbit], q: &qbit, r: &qbit) { let j = &(!0); CX(qs[!j], { let _: &usize = j; r }); }"
+      , "fn f(q: &qbit, r: &qbit) { let v; v = q; CX(v, r); }" ]
+      `shouldBe` [Right 1, Right 1, Right 2, Right 2, Right 1, Right 2]
+
+  test "an owned qubit argument of a gate is moved" $
+    bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, q: qbit, r: qbit) { H({ q }); X(if c { r } else { return }); }")
+      `shouldBe` Right []
+
+  test "a gate reborrows a qubit reference that an array reference holds" $
+    bimap show numberOfReborrows (signaturesAndBodiesTables "fn f(rs: &[&qbit]) { H(rs[0]); CX(rs[0], rs[1]); }")
+      `shouldBe` Right 3
+
+  test "a gate can be applied to each borrowed qubit of a slice" $
+    signaturesAndBodiesOutcome "fn f(qs: &[qbit]) { for q in qs { H(q); } }"
+      `shouldBe` accepted
 
 -- Builtins (spec §38 to §44)
 builtinTests : List TestResult
@@ -5156,9 +5445,9 @@ contextualInferenceTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let xs = [1, 256]; let ys: [u8; 2] = xs; }"
       `shouldBe` rejectedWith (IntegerLiteralOutOfRange 256 u8 (spanAt 1 23))
 
-  test "a gate angle remains open until a later f32 constraint" $
+  test "a gate call makes an open float local an angle64, which a later f32 constraint does not fit" $
     signaturesAndBodiesOutcome "fn f(q: &qbit) { let theta = 0.5; RX(theta, q); let x: f32 = theta; }"
-      `shouldBe` accepted
+      `shouldBe` rejectedWith (TypeMismatch f32 angle64 (spanAt 1 62))
 
   test "ordinary angle parameters do not inherit a gate float coercion" $
     signaturesAndBodiesOutcome "fn rotate(theta: angle64) {} fn f(x: f64) { rotate(x); }"
@@ -5176,6 +5465,194 @@ contextualInferenceTests = Test.do
     signaturesAndBodiesOutcome "fn f() -> i32 { loop { let done: bool = loop { break true; }; if done { break 7; } } }"
       `shouldBe` accepted
 
+
+-- The type of a gate used as a value. A gate keeps it until a function is expected or
+-- joined, whose form it then takes.
+gateKeepsItsTypeAndIsNotCoerced : TypeTables -> Bool
+gateKeepsItsTypeAndIsNotCoerced typeTables =
+  let recordedTypes = values typeTables.expressionTypes
+  in elem (gateType 0 1 EffectUnitary) recordedTypes
+       && not (elem (fnType EffectUnitary [qbitRef] unit) recordedTypes)
+       && null (values typeTables.coercions)
+
+gateTypeTests : List TestResult
+gateTypeTests = Test.do
+  test "a local, a tuple, an array and a reference keep the type of a gate" $
+    map (\program => bimap show (localBindingTypes "g") (signaturesAndBodiesTables program))
+      [ "fn f() { let g = CU1; }"
+      , "fn f() { let g; g = X; }"
+      , "fn f() { let g = (H, 1); }"
+      , "fn f() { let g = [H; 2]; }"
+      , "fn f() { let g = &H; }" ]
+      `shouldBe`
+      [ Right [gateType 1 2 EffectUnitary], Right [gateType 0 1 EffectUncompsafe], Right [tuple [gateType 0 1 EffectUnitary, i32]], Right [array (gateType 0 1 EffectUnitary) 2]
+      , Right [ref (gateType 0 1 EffectUnitary)] ]
+
+  test "a gate holds no owned qubit" $
+    signaturesAndBodiesOutcome "fn f() { let linear g = H; }"
+      `shouldBe` rejectedWith (InvalidQuantumQualifier "linear" (gateType 0 1 EffectUnitary) (spanAt 1 14))
+
+  test "a gate fits a function type that takes the gate's qubits owned, and one that takes them borrowed" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let g: unitary fn(q: qbit) -> qbit = H; }"
+      , "fn f() { let g: unitary fn(q: &qbit) = H; }"
+      , "fn f() { let g: unitary fn(a: qbit, b: qbit) -> (qbit, qbit) = CX; }"
+      , "fn f() { let g: unitary fn(a: &qbit, b: &qbit) = CX; }"
+      , "fn f() { let g: unitary fn(theta: angle64) = GPHASE; }" ]
+      `shouldBe` replicate 5 accepted
+
+  test "a gate takes each angle as the angle32, angle64 or param that the function type states" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let g: unitary fn(a: angle32, b: param, c: angle64, q: qbit) -> qbit = U; }"
+      , "fn f() { let g: unitary fn(a: param, q: &qbit) = RX; }"
+      , "fn f() { let g: unitary fn(a: f64, q: qbit) -> qbit = RX; }" ]
+      `shouldBe`
+      [ accepted, accepted, rejectedWith (TypeMismatch (fnType EffectUnitary [f64, linearQbit] linearQbit) (gateType 1 1 EffectUnitary) (spanAt 1 55)) ]
+
+  test "a gate does not fit a function type that takes one qubit owned and another one borrowed" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let g: unitary fn(a: &qbit, b: qbit) -> qbit = CX; }"
+      , "fn f() { let g: unitary fn(a: qbit, b: &qbit) -> qbit = CX; }"
+      , "fn f() { let g: unitary fn(a: &qbit, b: qbit) = CX; }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch (fnType EffectUnitary [qbitRef, linearQbit] linearQbit) (gateType 0 2 EffectUncompsafe) (spanAt 1 57))
+      , rejectedWith (TypeMismatch (fnType EffectUnitary [linearQbit, qbitRef] linearQbit) (gateType 0 2 EffectUncompsafe) (spanAt 1 57))
+      , rejectedWith (TypeMismatch (fnType EffectUnitary [qbitRef, linearQbit] unit) (gateType 0 2 EffectUncompsafe) (spanAt 1 49)) ]
+
+  test "a gate does not fit a function type that takes other numbers of angles or qubits" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let g: unitary fn(q: qbit) -> qbit = CH; }"
+      , "fn f() { let g: unitary fn(q: qbit) -> qbit = RX; }"
+      , "fn f() { let g: unitary fn(a: param, q: &qbit) = H; }"
+      , "fn f() { let g: unitary fn(a: &qbit, b: &qbit) = H; }"
+      , "fn f() { let g: unitary fn() = H; }"
+      , "fn f() { let g: unitary fn() = GPHASE; }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch (fnType EffectUnitary [linearQbit] linearQbit) (gateType 0 2 EffectUnitary) (spanAt 1 47))
+      , rejectedWith (TypeMismatch (fnType EffectUnitary [linearQbit] linearQbit) (gateType 1 1 EffectUnitary) (spanAt 1 47))
+      , rejectedWith (TypeMismatch (fnType EffectUnitary [param, qbitRef] unit) (gateType 0 1 EffectUnitary) (spanAt 1 50))
+      , rejectedWith (TypeMismatch (fnType EffectUnitary [qbitRef, qbitRef] unit) (gateType 0 1 EffectUnitary) (spanAt 1 50))
+      , rejectedWith (TypeMismatch (fnType EffectUnitary [] unit) (gateType 0 1 EffectUnitary) (spanAt 1 32))
+      , rejectedWith (TypeMismatch (fnType EffectUnitary [] unit) (gateType 1 0 EffectUnitary) (spanAt 1 32)) ]
+
+  test "a gate gives back each qubit it owns and nothing for a borrowed one" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let g: unitary fn(q: qbit) = H; }"
+      , "fn f() { let g: unitary fn(q: &qbit) -> qbit = H; }"
+      , "fn f() { let g: unitary fn(a: qbit, b: qbit) -> qbit = CH; }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch (fnType EffectUnitary [linearQbit] unit) (gateType 0 1 EffectUnitary) (spanAt 1 39))
+      , rejectedWith (TypeMismatch (fnType EffectUnitary [qbitRef] linearQbit) (gateType 0 1 EffectUnitary) (spanAt 1 48))
+      , rejectedWith (TypeMismatch (fnType EffectUnitary [linearQbit, linearQbit] linearQbit) (gateType 0 2 EffectUnitary) (spanAt 1 56)) ]
+
+  test "a gate fits a function type only when its effect is at most the expected one" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let g: fn(q: qbit) -> qbit = H; }"
+      , "fn f() { let g: uncompsafe fn(q: qbit) -> qbit = X; }"
+      , "fn f() { let g: uncompsafe fn(q: qbit) -> qbit = H; }"
+      , "fn f() { let g: classical fn(q: &qbit) = X; }" ]
+      `shouldBe`
+      [ accepted, accepted, rejectedWith (TypeMismatch (fnType EffectUncompsafe [linearQbit] linearQbit) (gateType 0 1 EffectUnitary) (spanAt 1 50))
+      , rejectedWith (TypeMismatch (fnType EffectClassical [qbitRef] unit) (gateType 0 1 EffectUncompsafe) (spanAt 1 42)) ]
+
+  test "a gate can be neither compared nor cast" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() -> bool { H == H }"
+      , "fn f() -> i32 { H as i32 }" ]
+      `shouldBe`
+      [ rejectedWith (InvalidBinaryOperands "==" (gateType 0 1 EffectUnitary) (gateType 0 1 EffectUnitary) (spanAt 1 18))
+      , rejectedWith (InvalidCast (gateType 0 1 EffectUnitary) i32 (spanAt 1 17)) ]
+
+  test "a gate that is used as a function keeps the type of the gate and records no coercion" $
+    bimap show gateKeepsItsTypeAndIsNotCoerced (signaturesAndBodiesTables "fn f() { let g: unitary fn(q: &qbit) = H; }")
+      `shouldBe` Right True
+
+  test "a gate fits a gate type only with the same counts and an effect that is at most the expected one" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let mut h = H; h = X; }"
+      , "fn f() { let mut h = X; h = H; }"
+      , "fn f() { let mut h = H; h = CH; }"
+      , "fn f() { let mut h = H; h = RX; }" ]
+      `shouldBe`
+      [ accepted, rejectedWith (TypeMismatch (gateType 0 1 EffectUncompsafe) (gateType 0 1 EffectUnitary) (spanAt 1 29))
+      , rejectedWith (TypeMismatch (gateType 0 1 EffectUnitary) (gateType 0 2 EffectUnitary) (spanAt 1 29))
+      , rejectedWith (TypeMismatch (gateType 0 1 EffectUnitary) (gateType 1 1 EffectUnitary) (spanAt 1 29)) ]
+
+  test "a function does not fit a gate type, and an annotated function type takes both" $
+    map signaturesAndBodiesOutcome
+      [ "unitary fn owned(q: qbit) -> qbit { q } fn f() { let mut h = H; h = owned; }"
+      , "unitary fn owned(q: qbit) -> qbit { q } fn f() { let mut h: unitary fn(q: qbit) -> qbit = H; h = owned; h = X; }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch (gateType 0 1 EffectUnitary) (fnType EffectUnitary [linearQbit] linearQbit) (spanAt 1 69)), accepted ]
+
+  test "a gate becomes a function where it is written, and not inside an array or behind a reference" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let gs: [unitary fn(q: qbit) -> qbit; 2] = [H, X]; }"
+      , "fn f() { let gs = [H, X]; let ks: [unitary fn(q: qbit) -> qbit; 2] = gs; }"
+      , "fn f() { let r = &H; let s: &unitary fn(q: qbit) -> qbit = r; }" ]
+      `shouldBe`
+      [ accepted, rejectedWith (TypeMismatch (array (fnType EffectUnitary [linearQbit] linearQbit) 2) (array (gateType 0 1 EffectUnitary) 2) (spanAt 1 70))
+      , rejectedWith (TypeMismatch (ref (fnType EffectUnitary [linearQbit] linearQbit)) (ref (gateType 0 1 EffectUnitary)) (spanAt 1 60)) ]
+
+  test "the gates inside two arrays must have the same counts and the same effect" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let a = [H, X]; let mut b = [Y, Z]; b = a; }"
+      , "fn f() { let a = [X, X]; let mut b = [H, H]; b = a; }"
+      , "fn f() { let a = [H, H]; let mut b = [CH, CH]; b = a; }"
+      , "fn f() { let a = [H, H]; let mut b = [RX, RX]; b = a; }" ]
+      `shouldBe`
+      [ accepted, rejectedWith (TypeMismatch (array (gateType 0 1 EffectUnitary) 2) (array (gateType 0 1 EffectUncompsafe) 2) (spanAt 1 50))
+      , rejectedWith (TypeMismatch (array (gateType 0 2 EffectUnitary) 2) (array (gateType 0 1 EffectUnitary) 2) (spanAt 1 52))
+      , rejectedWith (TypeMismatch (array (gateType 1 1 EffectUnitary) 2) (array (gateType 0 1 EffectUnitary) 2) (spanAt 1 52)) ]
+
+  test "joined gates are a gate with the weaker effect" $
+    map (\program => bimap show (localBindingTypes "g") (signaturesAndBodiesTables program))
+      [ "fn f(c: bool) { let g = if c { H } else { X }; }"
+      , "fn f(c: bool) { let g = if c { X } else { H }; }"
+      , "fn f(c: bool) { let g = if c { X } else { I }; }"
+      , "fn f() { let g = [CX, CZ, SWAP]; }"
+      , "fn f(c: bool) { let g = loop { if c { break X; } break H; }; }"
+      , "fn f(c: bool) { let g = if c { (X, 1) } else { (H, 2) }; }" ]
+      `shouldBe`
+      [ Right [gateType 0 1 EffectUnitary], Right [gateType 0 1 EffectUnitary], Right [gateType 0 1 EffectUncompsafe], Right [array (gateType 0 2 EffectUnitary) 3]
+      , Right [gateType 0 1 EffectUnitary], Right [tuple [gateType 0 1 EffectUnitary, i32]] ]
+
+  test "gates that take other numbers of angles or qubits do not join" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool) { let g = if c { H } else { RX }; }"
+      , "fn f() { let g = [H, CH]; }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch (gateType 0 1 EffectUnitary) (gateType 1 1 EffectUnitary) (spanAt 1 43))
+      , rejectedWith (TypeMismatch (gateType 0 1 EffectUnitary) (gateType 0 2 EffectUnitary) (spanAt 1 22)) ]
+
+  test "a gate and a function join to a function in the form of that function" $
+    map (\program => bimap show (localBindingTypes "g") (signaturesAndBodiesTables program))
+      [ "unitary fn owned(q: qbit) -> qbit { q } fn f(c: bool) { let g = if c { H } else { owned }; }"
+      , "unitary fn owned(q: qbit) -> qbit { q } fn f(c: bool) { let g = if c { owned } else { H }; }"
+      , "unitary fn borrowed(q: &qbit) {} fn f(c: bool) { let g = if c { X } else { borrowed }; }"
+      , "fn general_borrowed(q: &qbit) {} fn f() { let g = [general_borrowed, H]; }"
+      , "unitary fn owned(q: qbit) -> qbit { q } fn f() { let g = [H, owned, X]; }"
+      , "unitary fn rotated(a: param, q: &qbit) {} fn f(c: bool) { let g = loop { if c { break RX; } break rotated; }; }" ]
+      `shouldBe`
+      [ Right [fnType EffectUnitary [linearQbit] linearQbit], Right [fnType EffectUnitary [linearQbit] linearQbit], Right [fnType EffectUnitary [qbitRef] unit]
+      , Right [array (fnType EffectGeneral [qbitRef] unit) 2], Right [array (fnType EffectUnitary [linearQbit] linearQbit) 3], Right [fnType EffectUnitary [param, qbitRef] unit] ]
+
+  test "a gate does not join a function with parameters that the gate cannot take" $
+    map signaturesAndBodiesOutcome
+      [ "unitary fn pair(a: &qbit, b: &qbit) {} fn f(c: bool) { let g = if c { H } else { pair }; }"
+      , "unitary fn pair(a: &qbit, b: &qbit) {} fn f() { let g = [pair, H]; }"
+      , "unitary fn owned(q: qbit) -> qbit { q } unitary fn borrowed(q: &qbit) {} fn f() { let g = [H, owned, borrowed]; }" ]
+      `shouldBe`
+      [ rejectedWith (TypeMismatch (gateType 0 1 EffectUnitary) (fnType EffectUnitary [qbitRef, qbitRef] unit) (spanAt 1 82))
+      , rejectedWith (TypeMismatch (fnType EffectUnitary [qbitRef, qbitRef] unit) (gateType 0 1 EffectUnitary) (spanAt 1 64))
+      , rejectedWith (TypeMismatch (fnType EffectUnitary [linearQbit] linearQbit) (fnType EffectUnitary [qbitRef] unit) (spanAt 1 102)) ]
+
+  test "a gate beside a reference in an array element still joins the one in the next element" $
+    map (\program => bimap show (localBindingTypes "g") (signaturesAndBodiesTables program))
+      [ "fn f(x: &i32) { let g = [(X, x), (H, x)]; }"
+      , "unitary fn owned(q: qbit) -> qbit { q } fn f(x: &i32) { let g = [(H, x), (owned, x)]; }" ]
+      `shouldBe`
+      [ Right [array (tuple [gateType 0 1 EffectUnitary, ref i32]) 2], Right [array (tuple [fnType EffectUnitary [linearQbit] linearQbit, ref i32]) 2] ]
 
 -- Joined callable types and schemes (spec §53, §61)
 functionJoinTests : List TestResult
@@ -5200,15 +5677,13 @@ functionJoinTests = Test.do
     signaturesAndBodiesOutcome "classical fn pure_value(x: i32) -> i32 { x } fn general_value(x: i32) -> i32 { x } fn f(flag: bool) -> i32 { let g = loop { if flag { break pure_value; } break general_value; }; g(1) }"
       `shouldBe` accepted
 
-  -- Waits for step 11 (qalloc, discard and gates).
-  -- test "joining two gates preserves a compatible borrowed signature" $
-  --   signaturesAndBodiesOutcome "fn f(flag: bool, q: &qbit) { let gate = if flag { H } else { X }; gate(q); }"
-  --     `shouldBe` accepted
+  test "joining two gates preserves a compatible borrowed signature" $
+    signaturesAndBodiesOutcome "fn f(flag: bool, q: &qbit) { let gate = if flag { H } else { X }; gate(q); }"
+      `shouldBe` accepted
 
-  -- Waits for step 11 (qalloc, discard and gates).
-  -- test "a gate array preserves a compatible borrowed signature" $
-  --   signaturesAndBodiesOutcome "fn f(q: &qbit) { let gates = [H, X]; gates[0](q); gates[1](q); }"
-  --     `shouldBe` accepted
+  test "a gate array preserves a compatible borrowed signature" $
+    signaturesAndBodiesOutcome "fn f(q: &qbit) { let gates = [H, X]; gates[0](q); gates[1](q); }"
+      `shouldBe` accepted
 
 
 -- Directional coercions at checked boundaries (spec §9, §51, §61)
@@ -5243,10 +5718,9 @@ coercionBoundaryTests = Test.do
     signaturesAndBodiesOutcome "fn replace(xs: &mut [i32]) { xs[0] = 7; } fn f() -> i32 { let mut xs = [1, 2]; replace(&mut xs); xs[0] }"
       `shouldBe` accepted
 
-  -- Waits for step 11 (gates).
-  -- test "a gate specializes to a borrowed function-typed parameter" $
-  --   signaturesAndBodiesOutcome "fn apply_gate(g: unitary fn(q: &qbit), q: &qbit) { g(q); } fn f(q: &qbit) { apply_gate(H, q); }"
-  --     `shouldBe` accepted
+  test "a gate specializes to a borrowed function-typed parameter" $
+    signaturesAndBodiesOutcome "fn apply_gate(g: unitary fn(q: &qbit), q: &qbit) { g(q); } fn f(q: &qbit) { apply_gate(H, q); }"
+      `shouldBe` accepted
 
   test "an ordinary call cannot widen a concrete f32 to f64" $
     signaturesAndBodiesOutcome "fn take(x: f64) {} fn f(x: f32) { take(x); }"
@@ -5853,16 +6327,16 @@ callableComponentTests = Test.do
 -- each call and at each parameter position (spec §14, §16).
 aliasedAngleTests : List TestResult
 aliasedAngleTests = Test.do
-  test "a rotation alias independently accepts f32 and f64 calls" $
-    signaturesAndBodiesOutcome "fn f(q: &qbit) { let rotate = RX; rotate(0.5f32, q); rotate(0.5f64, q); }"
+  test "a rotation alias independently accepts angle32 and angle64 calls" $
+    signaturesAndBodiesOutcome "fn f(q: &qbit, a: angle32, b: angle64) { let rotate = RX; rotate(a, q); rotate(b, q); }"
       `shouldBe` accepted
 
   test "each angle of U3 can have a different representation" $
-    signaturesAndBodiesOutcome "fn f(q: &qbit, a: angle32, p: param) { U3(a, 0.5f64, p, q); }"
+    signaturesAndBodiesOutcome "fn f(q: &qbit, a: angle32, p: param) { U3(a, 0.5, p, q); }"
       `shouldBe` accepted
 
   test "a U3 alias can change each angle representation at its next call" $
-    signaturesAndBodiesOutcome "fn f(q: &qbit, a: angle32, p: param) { let rotate = U3; rotate(a, 0.5f64, p, q); rotate(p, a, 0.5f32, q); }"
+    signaturesAndBodiesOutcome "fn f(q: &qbit, a: angle32, p: param) { let rotate = U3; rotate(a, 0.5, p, q); rotate(p, a, 0.5, q); }"
       `shouldBe` accepted
 
 -- As in Rust, every break takes part in its loop's type, whether or not it is
@@ -6408,6 +6882,8 @@ runBodyCheckTests =
     , reborrowTests
     , callTests
     , functionValueTests
+    , gateTypeTests
+    , gateTests
     , functionJoinTests
     , effectOrderTests
     , callableComponentTests
@@ -6416,7 +6892,6 @@ runBodyCheckTests =
     , isolatedConstContextTests
     -- The groups below wait for steps 9 to 11; restore them as those steps land.
     -- , qubitAllocationTests
-    -- , gateTests
     -- , builtinTests
     -- , controlTests
     -- , gateAliasTests

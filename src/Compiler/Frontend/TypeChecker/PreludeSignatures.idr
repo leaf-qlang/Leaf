@@ -1,7 +1,6 @@
 module Compiler.Frontend.TypeChecker.PreludeSignatures
 
 import Data.List
-import Data.List1
 import Derive.Prelude
 
 import Compiler.Frontend.Prelude
@@ -250,29 +249,12 @@ constOperationOfBuiltinCall builtin =
 -- The value type a prelude function has when used as a value
 --------------------------------------------------------------------------------
 
--- A Leaf gate hands back the qbits it takes, in order: none gives unit (GPHASE takes
--- none), one gives the qbit itself, and several give a tuple of them.
-returnTypeOfHandedBackQbits : (qbitParameterTypes : List LeafType) -> LeafType
-returnTypeOfHandedBackQbits [] = LeafUnitType
-returnTypeOfHandedBackQbits [qbitParameterType] = qbitParameterType
-returnTypeOfHandedBackQbits (firstQbitParameterType :: remainingQbitParameterTypes) =
-  LeafTupleType (firstQbitParameterType ::: remainingQbitParameterTypes)
-
--- builds the function type of a prelude gate
-gateFunctionType : (angleArgumentCount : Nat) -> (qbitArgumentCount : Nat) -> (lowestCallerEffect : FunctionEffect) -> LeafType
-gateFunctionType angleArgumentCount qbitArgumentCount lowestCallerEffect =
-  let angleParameterTypes = replicate angleArgumentCount (LeafPrimitiveType TypPrimAngle64)
-      qbitParameterTypes  = replicate qbitArgumentCount (LeafQuantumQualifiedType QuantumUsageLinear (LeafPrimitiveType TypPrimQbit))
-  in LeafFunctionType lowestCallerEffect [SupportAdjoint, SupportCtrl]
-       (angleParameterTypes ++ qbitParameterTypes)
-       (returnTypeOfHandedBackQbits qbitParameterTypes)
-
 public export
 preludeValueType : PreludeFunction -> InferredType
 preludeValueType preludeFunction =
   case preludeSignature preludeFunction of
     Just (GateSignature angleArgumentCount qbitArgumentCount lowestCallerEffect) =>
-      ResolvedType (gateFunctionType angleArgumentCount qbitArgumentCount lowestCallerEffect)
+      ResolvedType (LeafGateType angleArgumentCount qbitArgumentCount lowestCallerEffect)
     -- As a value, a math function has the type of its f64 overload, which each of them has.
     Just (MathSignature argumentCount _) =>
       ResolvedType (LeafFunctionType EffectClassical [] (replicate argumentCount (LeafPrimitiveType TypPrimF64)) (LeafPrimitiveType TypPrimF64))

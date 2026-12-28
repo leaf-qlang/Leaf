@@ -12,8 +12,8 @@ import TypeChecker.Helper
 --------------------------------------------------------------------------------
 -- Each program runs passes A and B, in which the eligibility walk visits every
 -- constant initializer and every const fn body. Prelude functions other than
--- Param, builtins and quantum operations cannot be checked by pass B yet, so
--- their eligibility is not tested here.
+-- Param and the gates, builtins and controlled callables cannot be checked by
+-- pass B yet, so their eligibility is not tested here.
 --------------------------------------------------------------------------------
 
 eligibleFormTests : List TestResult
@@ -91,6 +91,14 @@ ineligibleTests = Test.do
   test "Param is not const" $
     signaturesAndBodiesOutcome "const P: param = Param(\"p\");"
       `shouldBe` rejectedWith (NotAConstantExpression (spanAt 1 18))
+
+  test "a gate call is not const, whether the gate is named or held by a value" $
+    map signaturesAndBodiesOutcome
+      [ "const fn f(q: &qbit) { H(q); }"
+      , "const fn f(q: &qbit) { let h = H; h(q); }"
+      , "const U: () = GPHASE(1.0);" ]
+      `shouldBe`
+      [ rejectedWith (NotAConstantExpression (spanAt 1 24)), rejectedWith (NotAConstantExpression (spanAt 1 35)), rejectedWith (NotAConstantExpression (spanAt 1 15)) ]
 
   test "a non-const call is reported before a non-const argument" $
     signaturesAndBodiesOutcome "fn g(x: u32) -> u32 { x } fn h() -> u32 { 1 } const N: u32 = g(h());"

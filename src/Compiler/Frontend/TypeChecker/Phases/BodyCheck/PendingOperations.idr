@@ -16,6 +16,7 @@ import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Token
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.AggregateRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ControlFlowRules
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.GateCallRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.OperatorRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ReferenceRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Unification
@@ -45,6 +46,7 @@ answerOfTypingRule typingRule =
       typeCondition constructName conditionSpan conditionNodeId conditionType
     ForIterationRule iterableSpan iterableType => typeForIteration iterableSpan iterableType
     ValueHeldByValueRule valueSpan valueType => typeValueHeldByValue valueSpan valueType
+    GateAngleRule argumentSpan argumentType => typeGateAngle argumentSpan argumentType
 
 spanOfTypingRule : TypingRule -> SourceSpan
 spanOfTypingRule typingRule =
@@ -59,6 +61,7 @@ spanOfTypingRule typingRule =
     ConditionRule _ conditionSpan _ _ => conditionSpan
     ForIterationRule iterableSpan _ => iterableSpan
     ValueHeldByValueRule valueSpan _ => valueSpan
+    GateAngleRule argumentSpan _ => argumentSpan
 
 ||| The type of an operation's result while its rule waits for a type. A comparison is `bool`
 ||| whatever its operands are, and the result of a compound assignment goes into the assigned

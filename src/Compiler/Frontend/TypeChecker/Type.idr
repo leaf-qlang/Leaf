@@ -1,5 +1,6 @@
 module Compiler.Frontend.TypeChecker.Type
 
+import Data.List
 import Data.List1
 import Data.String
 import Derive.Prelude
@@ -32,12 +33,20 @@ data LeafType
   | LeafRangeType RangeShape LeafType
   | LeafReferenceType BorrowKind LeafType
   | LeafFunctionType FunctionEffect (List SupportKind) (List LeafType) LeafType
+  | LeafGateType Nat Nat FunctionEffect   -- a prelude gate: its angle count, qbit count and effect; it takes its qbits either owned or borrowed
   | LeafQuantumQualifiedType QuantumUsageQualifier LeafType
   | LeafStringLiteralType
   | LeafNeverType     -- expressions that never produce a value at the point where they appear: return, break and continue
                       -- jump somewhere else, and a loop with no break never finishes
 
 %runElab derive "LeafType" [Eq]
+
+||| Shows the type of a gate with the arguments that a call of it takes: `unitary gate(qbit)`
+||| for `H` and `unitary gate(angle, qbit, qbit)` for `CU1`.
+export
+showGateType : (angleCount : Nat) -> (qbitCount : Nat) -> (gateEffect : FunctionEffect) -> String
+showGateType angleCount qbitCount gateEffect =
+  show gateEffect ++ " gate(" ++ joinBy ", " (replicate angleCount "angle" ++ replicate qbitCount "qbit") ++ ")"
 
 ||| Shows a type as an error message prints it. As in source code, a `qbit` without a
 ||| qualifier is a linear one, so only `affine` is printed.
@@ -63,6 +72,7 @@ showLeafType leafType =
         (case supportKinds of
            [] => ""
            declaredSupportKinds => " supports " ++ joinBy ", " (map show declaredSupportKinds))
+    LeafGateType angleCount qbitCount gateEffect => showGateType angleCount qbitCount gateEffect
     LeafQuantumQualifiedType QuantumUsageLinear qualifiedType => recur qualifiedType
     LeafQuantumQualifiedType QuantumUsageAffine qualifiedType => "affine " ++ recur qualifiedType
     LeafStringLiteralType => "string literal"
@@ -117,6 +127,7 @@ hasOwnedQbit leafType =
     LeafQuantumQualifiedType _ qualifiedType => recur qualifiedType
     LeafReferenceType _ _ => False
     LeafFunctionType _ _ _ _ => False
+    LeafGateType _ _ _ => False
     LeafUnitType => False
     LeafNeverType => False
     LeafStringLiteralType => False

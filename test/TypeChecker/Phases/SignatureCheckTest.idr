@@ -579,19 +579,19 @@ lazyDependencyTests = Test.do
 preludeValueTests : List TestResult
 preludeValueTests = Test.do
   test "a gate can be passed where a unitary function type is expected" $
-    signaturesAndBodiesOutcome "fn run(g: unitary fn(q: qbit) -> qbit, q: qbit) -> qbit { g(q) } fn main() -> qbit { let q = qalloc(); run(H, q) }"
+    signaturesAndBodiesOutcome "fn run(g: unitary fn(q: qbit) -> qbit, q: qbit) -> qbit { g(q) } fn f(q: qbit) -> qbit { run(H, q) }"
       `shouldBe` accepted
 
   test "a basis-permuting gate satisfies an uncompsafe function type" $
-    signaturesAndBodiesOutcome "fn run(g: uncompsafe fn(q: qbit) -> qbit, q: qbit) -> qbit { g(q) } fn main() -> qbit { run(X, qalloc()) }"
+    signaturesAndBodiesOutcome "fn run(g: uncompsafe fn(q: qbit) -> qbit, q: qbit) -> qbit { g(q) } fn f(q: qbit) -> qbit { run(X, q) }"
       `shouldBe` accepted
 
-  -- test "a non-permuting gate does not satisfy an uncompsafe function type" $
-  --   signaturesAndBodiesOutcome "fn run(g: uncompsafe fn(q: qbit) -> qbit, q: qbit) -> qbit { g(q) } fn main() -> qbit { run(H, qalloc()) }"
-  --     `shouldBe` rejectedWith (TypeMismatch (fnType EffectUncompsafe [linearQbit] linearQbit) (fnTypeSupporting EffectUnitary [SupportAdjoint, SupportCtrl] [linearQbit] linearQbit) (spanAt 1 93))
+  test "a non-permuting gate does not satisfy an uncompsafe function type" $
+    signaturesAndBodiesOutcome "fn run(g: uncompsafe fn(q: qbit) -> qbit, q: qbit) -> qbit { g(q) } fn f(q: qbit) -> qbit { run(H, q) }"
+      `shouldBe` rejectedWith (TypeMismatch (fnType EffectUncompsafe [linearQbit] linearQbit) (gateType 0 1 EffectUnitary) (spanAt 1 97))
 
   test "a rotation gate value takes an angle64 and a qubit" $
-    signaturesAndBodiesOutcome "fn run(g: unitary fn(theta: angle64, q: qbit) -> qbit, q: qbit) -> qbit { g(0.5, q) } fn main() -> qbit { run(RX, qalloc()) }"
+    signaturesAndBodiesOutcome "fn run(g: unitary fn(theta: angle64, q: qbit) -> qbit, q: qbit) -> qbit { g(0.5, q) } fn f(q: qbit) -> qbit { run(RX, q) }"
       `shouldBe` accepted
 
   test "a user function may shadow a prelude gate" $
@@ -604,11 +604,11 @@ preludeValueTests = Test.do
     signaturesAndBodiesOutcome "const I: i32 = 1; fn main() -> i32 { I + 1 }" `shouldBe` accepted
 
   test "a rotation gate value specializes to an angle32 function type" $
-    signaturesAndBodiesOutcome "fn run(g: unitary fn(theta: angle32, q: qbit) -> qbit, q: qbit) -> qbit { g(0.5, q) } fn main() -> qbit { run(RX, qalloc()) }"
+    signaturesAndBodiesOutcome "fn run(g: unitary fn(theta: angle32, q: qbit) -> qbit, q: qbit) -> qbit { g(0.5, q) } fn f(q: qbit) -> qbit { run(RX, q) }"
       `shouldBe` accepted
 
   test "a two-qubit gate value has a tuple-returning function type" $
-    signaturesAndBodiesOutcome "fn run(g: unitary fn(a: qbit, b: qbit) -> (qbit, qbit), a: qbit, b: qbit) -> (qbit, qbit) { g(a, b) } fn main() -> (qbit, qbit) { run(CX, qalloc(), qalloc()) }"
+    signaturesAndBodiesOutcome "fn run(g: unitary fn(a: qbit, b: qbit) -> (qbit, qbit), a: qbit, b: qbit) -> (qbit, qbit) { g(a, b) } fn f(a: qbit, b: qbit) -> (qbit, qbit) { run(CX, a, b) }"
       `shouldBe` accepted
 
   test "a math function value has its f64 signature" $
@@ -664,6 +664,6 @@ runSignatureCheckTests =
     , constFunctionTests
     , declarationCycleTests
     , lazyDependencyTests
-    -- , preludeValueTests       -- waits for step 11 (gates and qalloc)
+    , preludeValueTests
     , usizeSignatureTests
     ]

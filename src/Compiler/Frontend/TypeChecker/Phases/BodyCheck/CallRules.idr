@@ -36,6 +36,7 @@ calledFunctionParameterAndResultTypes callSpan calleeType = do
   resolvedCalleeType <- resolveTcTypeThroughFixedVariables calleeType
   case typeBehindAllReferences resolvedCalleeType of
     TcFunctionType _ _ parameterTypes resultType => pure (parameterTypes, resultType)
+    TcGateType _ _ _ => unreachable __FILE__ {function = "calledFunctionParameterAndResultTypes"} {reason = "the traversal checks a call of a gate by the rules of gates"}
     TcVariable AnyTypeDomain variableId => reportCouldNotInferOperandType variableId
     _ => do
       shownCalleeType <- typeToShowInError resolvedCalleeType
@@ -61,12 +62,11 @@ argumentPassingForParameterType resolvedParameterType =
     TcReferenceType SharedBorrow referencedType => if resolvedTypeHoldsQbitEvenBehindReferences referencedType then Threaded else ByValue
     _ => ByValue
 
-||| The resolution of a call that is neither a builtin's nor a prelude function's. A callee
-||| that names a declared function is a FunctionCall of that function; any other callee is
-||| a function-typed value, or a reference to one, called through ValueCall. The callee
-||| keeps its own type, so a reference callee's recorded type is the reference type, and
-||| lowering reaches the function through it. Each argument is passed as its
-||| parameter's type selects.
+||| The resolution of a call of a user function, a gate or a function-typed value. A callee
+||| that names a declared function or a gate is a FunctionCall of it; any other callee is a
+||| function-typed value or a gate held by a value, or a reference to one, called through
+||| ValueCall. A callee that is a reference has a reference type recorded, and lowering
+||| reaches the function through it. Each argument is passed as its parameter's type selects.
 export
 callResolutionOfUserFunctionOrValueCall : (callee : ResolvedExpr) -> (resolvedParameterTypes : List TcType) -> StateT TypeCheckerState (Either CheckFailure) CallResolution
 callResolutionOfUserFunctionOrValueCall callee resolvedParameterTypes = do

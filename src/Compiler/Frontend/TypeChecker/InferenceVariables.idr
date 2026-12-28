@@ -44,28 +44,28 @@ freshTypeVariable : (creatingNodeSpan : SourceSpan) -> TypeVariableDomain -> Sta
 freshTypeVariable creatingNodeSpan variableDomain = do
   variableId <- allocateInferenceVariable $
     case variableDomain of
-      AnyTypeDomain => OpenGeneralTypeVariable (MkGeneralVariableFacts {creatingNodeSpan} {defaultsToNever = False} {mayBecomeSlice = False})
+      AnyTypeDomain => OpenGeneralTypeVariable (MkGeneralTypeVariableInfo {creatingNodeSpan} {defaultsToNever = False} {mayBecomeSlice = False})
       IntegerLiteralDomain => OpenIntegerLiteralVariable
       FloatLiteralDomain => OpenFloatLiteralVariable
   pure (TcVariable variableDomain variableId)
 
-||| The facts about a general variable that is still open, as every general variable in a
-||| resolved type is.
+||| What is known about a general type variable that is still open, as every general variable
+||| in a resolved type is.
 export
-factsOfOpenGeneralVariable : (variableId : Nat) -> StateT TypeCheckerState (Either CheckFailure) GeneralVariableFacts
-factsOfOpenGeneralVariable variableId = do
+infoOfOpenGeneralTypeVariable : (variableId : Nat) -> StateT TypeCheckerState (Either CheckFailure) GeneralTypeVariableInfo
+infoOfOpenGeneralTypeVariable variableId = do
   checkerState <- get
   case lookup variableId checkerState.inferenceState.inferenceVariables of
-    Just (OpenGeneralTypeVariable variableFacts) => pure variableFacts
-    _ => unreachable __FILE__ {function = "factsOfOpenGeneralVariable"} {reason = "type variable " ++ show variableId ++ " is not an open general variable"}
+    Just (OpenGeneralTypeVariable variableInfo) => pure variableInfo
+    _ => unreachable __FILE__ {function = "infoOfOpenGeneralTypeVariable"} {reason = "type variable " ++ show variableId ++ " is not an open general variable"}
 
 ||| Records that a general variable was given to a value of type `!`, so that it defaults
 ||| to `!` when nothing else fixes it.
 export
 recordVariableDefaultsToNever : (variableId : Nat) -> StateT TypeCheckerState (Either CheckFailure) ()
 recordVariableDefaultsToNever variableId = do
-  variableFacts <- factsOfOpenGeneralVariable variableId
-  recordInferenceVariableState variableId (OpenGeneralTypeVariable ({ defaultsToNever := True } variableFacts))
+  variableInfo <- infoOfOpenGeneralTypeVariable variableId
+  recordInferenceVariableState variableId (OpenGeneralTypeVariable ({ defaultsToNever := True } variableInfo))
 
 export
 freshQuantumUsageVariable : StateT TypeCheckerState (Either CheckFailure) TcQuantumUsage
@@ -108,6 +108,7 @@ resolveTcTypeWithFuel fuel tcType =
     TcReferenceType borrowKind referencedType => TcReferenceType borrowKind <$> resolveComponent referencedType
     TcFunctionType functionEffect supportKinds parameterTypes resultType =>
       TcFunctionType functionEffect supportKinds <$> traverse resolveComponent parameterTypes <*> resolveComponent resultType
+    TcGateType _ _ _ => pure tcType
     TcQuantumQualifiedType quantumUsage qualifiedType =>
       TcQuantumQualifiedType <$> resolveQuantumUsageWithFuel fuel quantumUsage <*> resolveComponent qualifiedType
     TcNeverType => pure tcType
@@ -170,6 +171,7 @@ typeContainsVariable variableId tcType =
     TcRangeType _ elementType => recur elementType
     TcReferenceType _ referencedType => recur referencedType
     TcFunctionType _ _ parameterTypes resultType => any recur parameterTypes || recur resultType
+    TcGateType _ _ _ => False
     TcQuantumQualifiedType _ qualifiedType => recur qualifiedType
     TcNeverType => False
     TcStringLiteralType => False
@@ -227,7 +229,7 @@ openTypeIfNever valueSpan valueType = do
   case resolvedValueType of
     TcNeverType => do
       variableId <- allocateInferenceVariable $
-        OpenGeneralTypeVariable (MkGeneralVariableFacts {creatingNodeSpan = valueSpan} {defaultsToNever = True} {mayBecomeSlice = False})
+        OpenGeneralTypeVariable (MkGeneralTypeVariableInfo {creatingNodeSpan = valueSpan} {defaultsToNever = True} {mayBecomeSlice = False})
       pure (TcVariable AnyTypeDomain variableId)
     _ => pure valueType
 
@@ -238,7 +240,7 @@ export
 freshTypeVariableThatMayBecomeSlice : (creatingNodeSpan : SourceSpan) -> StateT TypeCheckerState (Either CheckFailure) TcType
 freshTypeVariableThatMayBecomeSlice creatingNodeSpan = do
   variableId <- allocateInferenceVariable $
-    OpenGeneralTypeVariable (MkGeneralVariableFacts {creatingNodeSpan} {defaultsToNever = False} {mayBecomeSlice = True})
+    OpenGeneralTypeVariable (MkGeneralTypeVariableInfo {creatingNodeSpan} {defaultsToNever = False} {mayBecomeSlice = True})
   pure (TcVariable AnyTypeDomain variableId)
 
 spanOfFirstLetWhoseType : (hasProperty : (resolvedType : TcType) -> Bool) -> List (SourceSpan, TcType) -> StateT TypeCheckerState (Either CheckFailure) (Maybe SourceSpan)
@@ -259,13 +261,13 @@ spanOfFirstLetWhoseType hasProperty ((patternSpan, bindingType) :: laterLetBindi
 export
 reportSpanOfOpenGeneralVariable : (variableId : Nat) -> StateT TypeCheckerState (Either CheckFailure) SourceSpan
 reportSpanOfOpenGeneralVariable variableId = do
-  variableFacts <- factsOfOpenGeneralVariable variableId
+  variableInfo <- infoOfOpenGeneralTypeVariable variableId
   checkerState <- get
   -- The list was built by prepending, so reversing it gives the `let`s in the order they were checked.
   let letBindingTypesInOrder = reverse checkerState.inferenceState.letBindingTypes
   firstLetOfVariableOrArray <- spanOfFirstLetWhoseType (typeIsVariableOrArrayThatHoldsIt variableId) letBindingTypesInOrder
   firstLetThatHoldsVariable <- spanOfFirstLetWhoseType (typeContainsVariable variableId) letBindingTypesInOrder
-  pure (fromMaybe variableFacts.creatingNodeSpan (firstLetOfVariableOrArray <|> firstLetThatHoldsVariable))
+  pure (fromMaybe variableInfo.creatingNodeSpan (firstLetOfVariableOrArray <|> firstLetThatHoldsVariable))
 
 ||| Where UnsizedValue is reported for an open general variable that would become a slice: at
 ||| the pattern of the first `let` whose type holds the variable by value, the local that would
@@ -300,8 +302,8 @@ defaultOpenVariables = do
       case variableState of
         OpenIntegerLiteralVariable => recordInferenceVariableState variableId (FixedTypeVariable (TcPrimitiveType TypPrimI32))
         OpenFloatLiteralVariable => recordInferenceVariableState variableId (FixedTypeVariable (TcPrimitiveType TypPrimF64))
-        OpenGeneralTypeVariable variableFacts =>
-          when variableFacts.defaultsToNever $
+        OpenGeneralTypeVariable variableInfo =>
+          when variableInfo.defaultsToNever $
             recordInferenceVariableState variableId (FixedTypeVariable TcNeverType)
         OpenQuantumUsage => recordInferenceVariableState variableId (FixedQuantumUsage (KnownQuantumUsage QuantumUsageLinear))
         _ => pure ()
@@ -309,7 +311,7 @@ defaultOpenVariables = do
     openGeneralVariableWithoutDefault : (Nat, InferenceVariableState) -> Maybe Nat
     openGeneralVariableWithoutDefault (variableId, variableState) =
       case variableState of
-        OpenGeneralTypeVariable variableFacts => if variableFacts.defaultsToNever then Nothing else Just variableId
+        OpenGeneralTypeVariable variableInfo => if variableInfo.defaultsToNever then Nothing else Just variableId
         _ => Nothing
 
 ||| The type as an error shows it. A part that is still open but has a default is given its
@@ -341,6 +343,7 @@ resolvedTcTypeToLeafType tcType =
     TcReferenceType borrowKind referencedType => quantumUsageFreeReference borrowKind (recur referencedType)
     TcFunctionType functionEffect supportKinds parameterTypes resultType =>
       LeafFunctionType functionEffect supportKinds (map recur parameterTypes) (recur resultType)
+    TcGateType angleCount qbitCount gateEffect => LeafGateType angleCount qbitCount gateEffect
     TcQuantumQualifiedType (KnownQuantumUsage quantumUsageQualifier) qualifiedType =>
       LeafQuantumQualifiedType quantumUsageQualifier (recur qualifiedType)
     TcQuantumQualifiedType (UnknownQuantumUsage variableId) _ =>
