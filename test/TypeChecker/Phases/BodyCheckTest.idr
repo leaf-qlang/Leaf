@@ -8053,6 +8053,7 @@ constructSituationTests = Test.do
       [ "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: &mut bool = &{ k }; }"
       , "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: & &mut bool = & &{ k }; }"
       , "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: &mut [bool; 1] = &[k; 1]; }"
+      , "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: &[bool; 2] = &[k; 1]; }"
       , "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: &i32 = &loop { k }; }"
       , "fn f(a: [i32; 1], c: bool, m: &mut i32, s: &i32) { let k = return; let x = a[k]; let t: &mut i32 = loop { if c { break m; } if c { break s; } k }; }"
       , "fn f(a: [i32; 1], c: bool) { let k = return; let x = a[k]; let mut t = []; t = loop { if c { break [true]; } k }; }"
@@ -8060,6 +8061,7 @@ constructSituationTests = Test.do
       [ rejectedWith (TypeMismatch (refMut bool) (ref bool) (spanAt 1 70))
       , rejectedWith (TypeMismatch (ref (refMut bool)) (ref (ref bool)) (spanAt 1 72))
       , rejectedWith (TypeMismatch (refMut (array bool 1)) (ref (array bool 1)) (spanAt 1 75))
+      , rejectedWith (TypeMismatch (ref (array bool 2)) (ref (array bool 1)) (spanAt 1 71))
       , rejectedWith (TypeMismatch (ref i32) (ref never) (spanAt 1 65))
       , rejectedWith (TypeMismatch (refMut i32) (ref i32) (spanAt 1 100))
       , rejectedWith (TypeMismatch (array bool 0) (array bool 1) (spanAt 1 80))
@@ -8207,6 +8209,221 @@ constructSituationTests = Test.do
       , rejectedWith (TypeMismatch (ref i32) (ref never) (spanAt 1 24))
       , rejectedWith (TypeMismatch (ref i32) (ref never) (spanAt 1 32))
       , rejectedWith (TypeMismatch (ref i32) (ref never) (spanAt 1 30))
+      ]
+
+  test "a borrowed block or ! that never finishes and gives no value is a reference to !, which does not fit the type expected of the borrow" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let t: &i32 = &{ return; }; }"
+      , "fn f() { let t: &() = &{ return; }; }"
+      , "fn f() { let t: &mut i32 = &mut { return; }; }"
+      , "fn f() { let t: & &i32 = & &{ return; }; }"
+      , "fn f() { let t: & &i32 = &{ &{ return; } }; }"
+      , "fn f() { let t: &bool = &!{ return; }; }"
+      , "fn f() { let t: &bool = &!return; }"
+      , "fn f() { let t: (&i32, i32) = (&{ return; }, 1); }"
+      , "fn f(c: bool) { let t: &i32 = if c { &1 } else { &{ return; } }; }"
+      , "fn f(r: &i32) { let mut t = r; t = &{ return; }; }"
+      , "fn g(x: &i32) { } fn f() { g(&{ return; }); }"
+      , "fn f(r: &i32) { let t = [r, &{ return; }]; }"
+      , "fn f(c: bool, r: &i32) { let t = loop { if c { break r; } break &{ return; }; }; }"
+      , "fn f() { let t: &i32 = -&{ return; }; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (ref i32) (ref never) (spanAt 1 24))
+      , rejectedWith (TypeMismatch (ref unit) (ref never) (spanAt 1 23))
+      , rejectedWith (TypeMismatch (refMut i32) (refMut never) (spanAt 1 28))
+      , rejectedWith (TypeMismatch (ref (ref i32)) (ref (ref never)) (spanAt 1 26))
+      , rejectedWith (TypeMismatch (ref i32) (ref never) (spanAt 1 29))
+      , rejectedWith (TypeMismatch (ref bool) (ref never) (spanAt 1 25))
+      , rejectedWith (TypeMismatch (ref bool) (ref never) (spanAt 1 25))
+      , rejectedWith (TypeMismatch (ref i32) (ref never) (spanAt 1 32))
+      , rejectedWith (TypeMismatch (ref i32) (ref never) (spanAt 1 50))
+      , rejectedWith (TypeMismatch (ref i32) (ref never) (spanAt 1 36))
+      , rejectedWith (TypeMismatch (ref i32) (ref never) (spanAt 1 30))
+      , rejectedWith (TypeMismatch (ref i32) (ref never) (spanAt 1 29))
+      , rejectedWith (TypeMismatch (ref i32) (ref never) (spanAt 1 65))
+      , rejectedWith (InvalidUnaryOperand "-" (ref never) (spanAt 1 24))
+      ]
+
+  test "a ! that is coerced inside a borrowed value fits the type expected of the borrow" $
+    map typesAndCoercionsInBody
+      [ "fn f() { let t: &i32 = &{ loop { } }; }"
+      , "fn f() { let t: &mut i32 = &mut { loop { } }; }"
+      , "fn f() { let t: & &i32 = & &{ loop { } }; }"
+      , "fn f() { let t: &bool = &!{ loop { } }; }"
+      , "fn f(c: bool) { let t: &i32 = &if c { return; } else { return; }; }"
+      , "fn f() { let t: &i32 = &loop { break { return; }; }; }"
+      , "fn f() { let t: &(i32, i32) = &({ return; }, 1); }"
+      , "fn f() { let t: &[i32; 2] = &[{ return; }, 1]; }"
+      , "fn f() { let t: &[i32; 2] = &[{ return; }; 2]; }"
+      , "fn g(x: &i32) { } fn f() { g(&{ loop { } }); }"
+      , "fn f(r: &i32) { let t = [r, &{ loop { } }]; }"
+      ] `shouldBe`
+      [ Right ["&i32", "i32", "!"]
+      , Right ["&mut i32", "i32", "!"]
+      , Right ["& &i32", "&i32", "i32", "!"]
+      , Right ["&bool", "bool", "bool", "!"]
+      , Right ["&i32", "i32", "bool", "!", "()", "!", "()"]
+      , Right ["&i32", "i32", "!", "!", "!", "()"]
+      , Right ["&(i32, i32)", "(i32, i32)", "!", "!", "()", "i32"]
+      , Right ["usize", "&[i32; 2]", "[i32; 2]", "!", "!", "()", "i32"]
+      , Right ["usize", "&[i32; 2]", "[i32; 2]", "!", "!", "()", "usize"]
+      , Right ["!", "()", "general fn(&i32) -> ()", "()", "&i32", "i32", "!"]
+      , Right ["[&i32; 2]", "&i32", "&i32", "i32", "!"]
+      ]
+
+  test "a borrowed repetition of another length, and a borrowed - or ! of another type, do not fit the type expected of the borrow" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let t: &[i32; 3] = &[0; 2]; }"
+      , "fn f() { let t: &mut [i32; 3] = &mut [0; 2]; }"
+      , "fn f() { let t: & &[i32; 3] = & &[0; 2]; }"
+      , "fn g(x: &[i32; 3]) { } fn f() { g(&[0; 2]); }"
+      , "fn f(a: &[i32; 3]) { let t = [a, &[0; 2]]; }"
+      , "const C: &[i32; 3] = &[0; 2];"
+      , "fn f(x: i64) { let t: &i32 = &-x; }"
+      , "fn f(x: i64) { let t: &mut i32 = &mut -x; }"
+      , "fn f(x: i64) { let t: & &i32 = & &-x; }"
+      , "fn f(x: i64) { let t: &i32 = &- -x; }"
+      , "fn f(x: i32) { let t: &bool = &!x; }"
+      , "fn f(c: bool, r: &i32, x: i64) { let t = loop { if c { break r; } break &-x; }; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (ref (array i32 3)) (ref (array i32 2)) (spanAt 1 29))
+      , rejectedWith (TypeMismatch (refMut (array i32 3)) (refMut (array i32 2)) (spanAt 1 33))
+      , rejectedWith (TypeMismatch (ref (ref (array i32 3))) (ref (ref (array i32 2))) (spanAt 1 31))
+      , rejectedWith (TypeMismatch (ref (array i32 3)) (ref (array i32 2)) (spanAt 1 35))
+      , rejectedWith (TypeMismatch (ref (array i32 3)) (ref (array i32 2)) (spanAt 1 34))
+      , rejectedWith (TypeMismatch (ref (array i32 3)) (ref (array i32 2)) (spanAt 1 22))
+      , rejectedWith (TypeMismatch (ref i32) (ref i64) (spanAt 1 30))
+      , rejectedWith (TypeMismatch (refMut i32) (refMut i64) (spanAt 1 34))
+      , rejectedWith (TypeMismatch (ref (ref i32)) (ref (ref i64)) (spanAt 1 32))
+      , rejectedWith (TypeMismatch (ref i32) (ref i64) (spanAt 1 30))
+      , rejectedWith (TypeMismatch (ref bool) (ref i32) (spanAt 1 31))
+      , rejectedWith (TypeMismatch (ref i32) (ref i64) (spanAt 1 73))
+      ]
+
+  test "a repetition or a - that is a part of a borrowed value must fit the type expected of that part" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let t: &(bool, [i32; 3]) = &(true, [0; 2]); }"
+      , "fn f(x: i64) { let t: &(bool, i32) = &(true, -x); }"
+      , "fn f(x: i64) { let t: &i32 = &{ -x }; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (array i32 3) (array i32 2) (spanAt 1 45))
+      , rejectedWith (TypeMismatch i32 i64 (spanAt 1 46))
+      , rejectedWith (TypeMismatch i32 i64 (spanAt 1 33))
+      ]
+
+  test "a - or a ! of a borrowed - or ! is an error at the outer operator, whatever is expected of it" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(b: bool) { let t: &i32 = -&!b; }"
+      , "fn f(b: bool) { let t: &i32 = !&!b; }"
+      , "fn f(x: i32) { let t: &bool = !&-x; }"
+      ] `shouldBe`
+      [ rejectedWith (InvalidUnaryOperand "-" bool (spanAt 1 31))
+      , rejectedWith (TypeMismatch (ref i32) bool (spanAt 1 31))
+      , rejectedWith (TypeMismatch (ref bool) i32 (spanAt 1 31))
+      ]
+
+  -- As in Rust, a later element does not have to fit the type of the first one: `&-x` is a `&i32`,
+  -- to which the first element is then coerced.
+  test "a borrowed - or ! in a later array element keeps its own type, which may change the type of the array" $
+    map typesAndCoercionsInBody
+      [ "fn f(a: & &i32, x: i32) { let z = [a, &-x]; let _: [&i32; 2] = z; }"
+      , "fn f(a: & &bool, b: bool) { let z = [a, &!b]; }"
+      , "fn f(a: & &i32) { let z = [a, &-1]; }"
+      , "fn f(a: & & &i32, x: i32) { let z = [a, & &-x]; }"
+      , "fn f(a: &mut &i32, x: i32) { let z = [a, &-x]; }"
+      , "fn f(a: & &mut i32, x: i32) { let z = [a, &-x]; }"
+      , "fn f(a: & &i32, x: i32) { let z = [a, &-x, &1]; }"
+      , "fn f(a: & &i32, x: i32) { let z = [a, &-x, a]; }"
+      ] `shouldBe`
+      [ Right ["[&i32; 2]", "& &i32 (ReferenceToInnerReference)", "&i32", "i32", "i32", "usize", "[&i32; 2]"]
+      , Right ["[&bool; 2]", "& &bool (ReferenceToInnerReference)", "&bool", "bool", "bool"]
+      , Right ["[&i32; 2]", "& &i32 (ReferenceToInnerReference)", "&i32", "i32", "i32"]
+      , Right ["[& &i32; 2]", "& & &i32 (ReferenceToInnerReference)", "& &i32", "&i32", "i32", "i32"]
+      , Right ["[&i32; 2]", "&mut &i32 (Reborrow, ReferenceToInnerReference)", "&i32", "i32", "i32"]
+      , Right ["[&i32; 2]", "& &mut i32 (ReferenceToInnerReference, MutableToSharedReference)", "&i32", "i32", "i32"]
+      , Right ["[&i32; 3]", "& &i32 (ReferenceToInnerReference)", "&i32", "i32", "i32", "&i32", "i32"]
+      , Right ["[&i32; 3]", "& &i32 (ReferenceToInnerReference)", "&i32", "i32", "i32", "& &i32 (ReferenceToInnerReference)"]
+      ]
+
+  test "a borrowed - that changes the type of an earlier element is a mismatch at the borrow in a part of a later element, or when it has another type" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(a: & &i32, x: i32) { let z = [(a, 1), (&-x, 1)]; }"
+      , "fn f(a: & &i32, x: i32) { let z = [[a], [&-x]]; }"
+      , "fn f(a: & &i32, x: i32) { let z = [a, { &-x }]; }"
+      , "fn f(a: & &i32, x: i32, c: bool) { let z = [a, if c { &-x } else { &1 }]; }"
+      , "fn f(a: & &i32, x: i32) { let z = [a, loop { break &-x; }]; }"
+      , "fn f(a: & &i32, x: i64) { let z = [a, &-x]; }"
+      , "fn f(a: & &i32, x: i32) { let z = [a, &mut -x]; }"
+      , "fn f(a: &mut &i32) { let z = [a, &mut -1]; }"
+      , "fn f(a: & &i32, x: i32) { let z = [a, &{ -x }]; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (ref (ref i32)) (ref i32) (spanAt 1 45))
+      , rejectedWith (TypeMismatch (ref (ref i32)) (ref i32) (spanAt 1 42))
+      , rejectedWith (TypeMismatch (ref (ref i32)) (ref i32) (spanAt 1 41))
+      , rejectedWith (TypeMismatch (ref (ref i32)) (ref i32) (spanAt 1 55))
+      , rejectedWith (TypeMismatch (ref (ref i32)) (ref i32) (spanAt 1 52))
+      , rejectedWith (TypeMismatch (ref (ref i32)) (ref i64) (spanAt 1 39))
+      , rejectedWith (TypeMismatch (ref (ref i32)) (refMut i32) (spanAt 1 39))
+      , rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 31))
+      , rejectedWith (TypeMismatch (ref i32) i32 (spanAt 1 42))
+      ]
+
+  test "the type expected of a borrow decides the type of a literal under a - or a ! that it borrows, or is a mismatch at the borrow" $
+    map typesAndCoercionsInBody
+      [ "fn f() { let k = 1; let t: &u8 = &!k; }"
+      , "fn f() { let k = 1.5; let t: &f32 = &-k; }"
+      , "fn f() { let k = 1; let t: &u8 = &mut !k; }"
+      , "fn f() { let k = 1; let t: &bool = &!k; }"
+      , "fn f() { let k = 1; let t: &f32 = &-k; }"
+      ] `shouldBe`
+      [ Right ["u8", "&u8", "u8", "u8"]
+      , Right ["f32", "&f32", "f32", "f32"]
+      , Right ["u8", "&mut u8 (MutableToSharedReference)", "u8", "u8"]
+      , Left (show (TypeMismatch (ref bool) (ref i32) (spanAt 1 36)))
+      , Left (show (TypeMismatch (ref f32) (ref i32) (spanAt 1 35)))
+      ]
+
+  test "a borrowed repetition, - or ! of a type that Rust does not have is also a mismatch at the borrow" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(z: bit) { let t: &bool = &!z; }"
+      , "fn f(z: bit, r: &bool) { let t = [r, &!z]; }"
+      , "fn f(x: angle64) { let t: &angle32 = &-x; }"
+      , "fn f() { let t: &angle64 = &-turns(1, 4); }"
+      , "classical fn h(n: i32) -> i32 { n } fn f() { let t: &[fn(n: i32) -> i32; 3] = &[h; 2]; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (ref bool) (ref bit) (spanAt 1 31))
+      , rejectedWith (TypeMismatch (ref bool) (ref bit) (spanAt 1 38))
+      , rejectedWith (TypeMismatch (ref angle32) (ref angle64) (spanAt 1 38))
+      , rejectedWith (TypeMismatch (ref angle64) (ref angle32) (spanAt 1 28))
+      , rejectedWith (TypeMismatch (ref (array (fnType EffectGeneral [i32] i32) 3)) (ref (array (fnType EffectGeneral [i32] i32) 2)) (spanAt 1 79))
+      ]
+
+  test "a condition expects nothing of the value of a block that is borrowed under a !" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(b: &bool) { if !&{ b } { } }"
+      , "fn f(b: &bool) { while !&{ b } { } }"
+      , "fn f(b: bool) { if !&{ b } { } }"
+      ] `shouldBe`
+      [ rejectedWith (InvalidUnaryOperand "!" (ref (ref bool)) (spanAt 1 21))
+      , rejectedWith (InvalidUnaryOperand "!" (ref (ref bool)) (spanAt 1 24))
+      , accepted
+      ]
+
+  test "a borrowed block that never finishes has the type expected of it only when it ends in a value" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let t: &i32 = &{ return; 1 }; }"
+      , "fn f() { let t: &(i32, bool) = &{ return; (1, true) }; }"
+      , "fn f(c: bool) { let t: &i32 = &{ if c { return; } else { return; } }; }"
+      , "fn f(c: bool) { let t: &i32 = &{ if c { return; } else { return; }; }; }"
+      , "fn f() { let t: &i32 = &{ return; true }; }"
+      , "fn f() { let t: &i32 = &{ let u: bool = 1; return; }; }"
+      ] `shouldBe`
+      [ accepted
+      , accepted
+      , accepted
+      , rejectedWith (TypeMismatch (ref i32) (ref never) (spanAt 1 31))
+      , rejectedWith (TypeMismatch i32 bool (spanAt 1 35))
+      , rejectedWith (TypeMismatch bool i32 (spanAt 1 41))
       ]
 
   test "a loop that never finishes fits the type expected of it, and a borrowed one with a break whose value never finishes has the expected type" $

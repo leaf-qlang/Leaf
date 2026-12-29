@@ -137,12 +137,12 @@ mutual
   ||| repetition, a block, an `if` and a `loop` pass on what is expected of their components,
   ||| elements, final expression, branches and `break` values, so that each of them may be
   ||| coerced. A `-` and a `!` pass it on to their operand, as inferOperandOfNegationOrLogicalNot
-  ||| says. A borrow of a new value checks that value against the type that
-  ||| expectedTypeOfBorrowedOperand takes from the expected reference, but a borrowed `loop` or
-  ||| borrow keeps its own type: in `[x, &loop { if c { break y; } break s; }]` with
-  ||| `x: & & &i32`, `y: & &i32` and `s: &i32`, the loop is a `&i32`. Whether the type of
-  ||| the expression itself must fit is for the caller to decide, as checkExpression does. No
-  ||| other expression takes anything from an expected type.
+  ||| says. A borrow of a new value passes on what expectedTypeOfBorrowedOperand takes from the
+  ||| expected reference, but the value keeps its own type: in
+  ||| `[x, &loop { if c { break y; } break s; }]` with `x: & & &i32`, `y: & &i32` and
+  ||| `s: &i32`, the loop is a `&i32`. Whether the type of the expression itself must fit is for
+  ||| the caller to decide, as checkExpression does: `&{ return; }` is a `&!`, and an error
+  ||| where a `&i32` is expected. No other expression takes anything from an expected type.
   inferExpression : (expected : TypeExpectation) -> ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) TcType
   inferExpression expected (MkAstNode expressionInfo expressionMetadata expressionNode) = do
     expressionType <- inferExpressionNodeType expected expressionInfo expressionNode
@@ -358,15 +358,7 @@ mutual
                 TypeExpected expectedType => expectedTypeOfBorrowedOperand expectedType operand
                 NoTypeExpected => pure NoTypeExpected
                 ConditionExpected => pure NoTypeExpected
-            borrowedType : TcType <-
-              case (expectedOfOperand, operand) of
-                -- A `loop`, also behind further borrows, may have another type than the expected one.
-                (TypeExpected _, MkAstNode _ _ (ExprLoop _)) => inferExpression expectedOfOperand operand
-                (TypeExpected _, MkAstNode _ _ (ExprUnary (MkAstNode _ _ (UnaryBorrow _)) _)) => inferExpression expectedOfOperand operand
-                (TypeExpected expectedOperandType, _) => do
-                  checkExpression expectedOperandType operand
-                  pure expectedOperandType
-                _ => inferExpression NoTypeExpected operand
+            borrowedType <- inferExpression expectedOfOperand operand
             referenceType <- applyTypingRule (BorrowRule expressionInfo.span borrowKind borrowedType)
             when (borrowKind == MutableBorrow) $ do
               referenceTypesBorrowedThrough <- referenceTypesToReachPlace operand
