@@ -80,7 +80,7 @@ typeNegation negationSpan operandType = do
   operandValueType <- operandTypeReadThroughSharedReference operandType
   resolvedOperandType <- resolveTcTypeThroughFixedVariables operandValueType
   case resolvedOperandType of
-    TcVariable AnyTypeDomain variableId => reportCouldNotInferOperandType variableId
+    TcVariable GeneralTypeDomain variableId => reportCouldNotInferOperandType variableId
     _ =>
       if operandIsKnown
         then
@@ -107,7 +107,7 @@ typeLogicalNot logicalNotSpan operandType = do
   operandValueType <- operandTypeReadThroughSharedReference operandType
   resolvedOperandType <- resolveTcTypeThroughFixedVariables operandValueType
   case resolvedOperandType of
-    TcVariable AnyTypeDomain variableId => reportCouldNotInferOperandType variableId
+    TcVariable GeneralTypeDomain variableId => reportCouldNotInferOperandType variableId
     _ =>
       if operandIsKnown
         then
@@ -269,7 +269,7 @@ typeLogicalOperation logicalOperator operationSpan leftType rightType = do
 typeWithFreshVariableForOpenReferent : (rightOperandSpan : SourceSpan) -> (resolvedLeftType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
 typeWithFreshVariableForOpenReferent rightOperandSpan resolvedLeftType =
   case resolvedLeftType of
-    TcReferenceType borrowKind (TcVariable AnyTypeDomain _) => do
+    TcReferenceType borrowKind (TcVariable GeneralTypeDomain _) => do
       openReferencedType <- freshTypeVariableThatMayBecomeSlice rightOperandSpan
       pure (TcReferenceType borrowKind openReferencedType)
     TcReferenceType borrowKind referencedType => do
@@ -297,7 +297,7 @@ typeExpectedOfRightOperandOfComparison comparisonOperator rightOperandSpan resol
     TcRangeType _ _ => pure (if comparisonOperator `elem` [BinaryEqual, BinaryNotEqual] then Just resolvedLeftType else Nothing)
     TcArrayType _ _ => pure (if comparisonOperator `elem` [BinaryEqual, BinaryNotEqual] then Nothing else Just resolvedLeftType)
     TcSliceType _ => pure (if comparisonOperator `elem` [BinaryEqual, BinaryNotEqual] then Nothing else Just resolvedLeftType)
-    TcReferenceType SharedBorrow (TcVariable AnyTypeDomain _) => pure Nothing
+    TcReferenceType SharedBorrow (TcVariable GeneralTypeDomain _) => pure Nothing
     TcReferenceType _ _ =>
       if comparisonOperator `elem` [BinaryEqual, BinaryNotEqual]
         then pure Nothing
@@ -307,16 +307,16 @@ typeExpectedOfRightOperandOfComparison comparisonOperator rightOperandSpan resol
 ||| The type that the right operand of a comparison is checked against, so that it may be
 ||| coerced to it, or Nothing when it keeps its own type. As in Rust, a right operand is a
 ||| place where the type that the left one compares with is expected: with `r: &i32` and `m:
-||| &mut i32`, `r < m` and `(r, 1) == (m, 1)` are accepted. A primitive, a slice and `!` are not
+||| &mut i32`, `r < m` and `(r, 1) == (m, 1)` are accepted. A primitive and a slice are not
 ||| coerced to, so a right operand compared with one keeps its own type, and a mismatch is
-||| reported at the comparison with both types.
+||| reported at the comparison with both types. The type of a left operand of type `!` has
+||| been opened, so nothing is expected of the right one.
 export
 typeRightOperandOfComparisonIsCheckedAgainst : BinaryOperator -> (rightOperandSpan : SourceSpan) -> (resolvedLeftType : TcType) -> StateT TypeCheckerState (Either CheckFailure) (Maybe TcType)
 typeRightOperandOfComparisonIsCheckedAgainst comparisonOperator rightOperandSpan resolvedLeftType =
   case resolvedLeftType of
     TcPrimitiveType _ => pure Nothing
     TcSliceType _ => pure Nothing
-    TcNeverType => pure Nothing
     _ => typeExpectedOfRightOperandOfComparison comparisonOperator rightOperandSpan resolvedLeftType
 
 ||| `==`, `!=`, `<`, `<=`, `>` and `>=` are `bool` and compare the types that Rust's

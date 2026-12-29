@@ -187,7 +187,7 @@ typeQbitOperationOnOneArgument callSpan resultByQbitOwnership builtinEffect argu
       case (qbitPassing, typeBehindAllReferences resolvedArgumentType) of
         (_, TcArrayType _ arrayLength) => pure (QbitArray arrayLength)
         (Threaded, TcSliceType _) => pure QbitSlice
-        (_, TcVariable AnyTypeDomain variableId) => reportCouldNotInferOperandType variableId
+        (_, TcVariable GeneralTypeDomain variableId) => reportCouldNotInferOperandType variableId
         _ => pure SingleQbit
 
     parameterTypeInForm : BuiltinForm -> ArgumentPassing -> StateT TypeCheckerState (Either CheckFailure) TcType
@@ -209,7 +209,7 @@ typeLength builtinEffect measuredOperand operandType = do
   case typeBehindAllReferences resolvedOperandType of
     TcArrayType _ _ => pure ()
     TcSliceType _ => pure ()
-    TcVariable AnyTypeDomain variableId => reportCouldNotInferOperandType variableId
+    TcVariable GeneralTypeDomain variableId => reportCouldNotInferOperandType variableId
     _ => do
       shownOperandType <- typeToShowInError resolvedOperandType
       liftTypeError (NotAnArrayOrSlice shownOperandType measuredOperand.astInfo.span)
@@ -233,7 +233,7 @@ typeRangeReversal builtinEffect rangeOperand operandType = do
     TcRangeType FromRange _ => liftTypeError (MissingRangeEndpoint "rev" rangeOperand.astInfo.span)
     TcRangeType (ToRange _) _ => liftTypeError (MissingRangeEndpoint "rev" rangeOperand.astInfo.span)
     TcRangeType FullRange _ => liftTypeError (MissingRangeEndpoint "rev" rangeOperand.astInfo.span)
-    TcVariable AnyTypeDomain variableId => reportCouldNotInferOperandType variableId
+    TcVariable GeneralTypeDomain variableId => reportCouldNotInferOperandType variableId
     _ => do
       shownOperandType <- typeToShowInError resolvedOperandType
       liftTypeError (NotARange shownOperandType rangeOperand.astInfo.span)

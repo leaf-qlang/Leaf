@@ -113,7 +113,7 @@ recordPatternTypeBehindReferences referenceTypesToReachValue passedBorrowKind (M
             then traverse_ (recordElementPatternType elementBorrowKind) (zip elementPatterns componentTypes)
             else liftTypeError (WrongPatternArity (length componentTypes) (length elementPatterns) patternInfo.span)
         _ => do
-          componentTypes <- traverse (\_ => freshTypeVariable patternInfo.span AnyTypeDomain) elementPatterns
+          componentTypes <- traverse (\_ => freshTypeVariable patternInfo.span GeneralTypeDomain) elementPatterns
           valueTakesTheTupleShape <- unifyAndReturnWhetherTypesMatch patternInfo.span (isJust elementBorrowKind) typeBehindReferences (TcTupleType componentTypes)
           unless valueTakesTheTupleShape $ reportPatternShapeMismatch "tuple" patternInfo.span matchedType
           traverse_ (recordElementPatternType elementBorrowKind) (zip elementPatterns componentTypes)
@@ -125,7 +125,7 @@ recordPatternTypeBehindReferences referenceTypesToReachValue passedBorrowKind (M
             then traverse_ (\elementPattern => recordElementPatternType elementBorrowKind (elementPattern, elementType)) elementPatterns
             else liftTypeError (WrongPatternArity arrayLength (length elementPatterns) patternInfo.span)
         _ => do
-          elementType <- freshTypeVariable patternInfo.span AnyTypeDomain
+          elementType <- freshTypeVariable patternInfo.span GeneralTypeDomain
           valueTakesTheArrayShape <- unifyAndReturnWhetherTypesMatch patternInfo.span (isJust elementBorrowKind) typeBehindReferences (TcArrayType elementType (length elementPatterns))
           unless valueTakesTheArrayShape $ reportPatternShapeMismatch "array" patternInfo.span matchedType
           traverse_ (\elementPattern => recordElementPatternType elementBorrowKind (elementPattern, elementType)) elementPatterns

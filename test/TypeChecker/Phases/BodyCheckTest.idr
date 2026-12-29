@@ -1160,12 +1160,14 @@ operatorTests = Test.do
       , accepted
       )
 
-  test "a left operand of type ! makes the type of the right one !" $
+  test "a left operand of type ! makes the type of the right one ! only when nothing else decides it" $
     ( signaturesAndBodiesOutcome "fn f(i: usize) { let v = []; let b = (return) == v[i]; }"
     , signaturesAndBodiesOutcome "fn f(i: usize) { let v = []; let b = (return) == v[i]; let d: [i32; 0] = v; }"
+    , signaturesAndBodiesOutcome "fn f(i: usize) { let v = []; let b = (return) == v[i]; let y = !v[i]; }"
     ) `shouldBe`
       ( accepted
-      , rejectedWith (TypeMismatch (array i32 0) (array never 0) (spanAt 1 74))
+      , rejectedWith (InvalidBinaryOperands "==" never i32 (spanAt 1 38))
+      , rejectedWith (CannotInferType (spanAt 1 22))
       )
 
   test "by <, a range is not expected to compare with its own type" $
@@ -1740,6 +1742,43 @@ operationWaitingForOperandTypeTests = Test.do
       , rejectedWith (CannotInferType (spanAt 1 31))
       , rejectedWith (CannotInferType (spanAt 1 22))
       )
+
+  test "a comparison with a left operand of type ! leaves the type of a local on its right to other code" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let x = return; let b = (return) == x; }"
+      , "fn f() { let x = return; let b = (return) == x; let y: i32 = x; }"
+      , "fn f() { let x = return; let b = (return) < x; let y: i32 = x; }"
+      , "fn f() { let x = return; let b = (return) == x; let y = !x; }"
+      , "fn f() { let x = return; let b = (return) == x; let r = [&x, &return]; let y = !x; }"
+      , "fn f() { let x = return; let r = [&x, &return]; let y = return; let b = x == y; let z: i32 = y; }"
+      , "fn f() { let x = return; if (return) == x { } let y: i32 = x; }"
+      ] `shouldBe`
+      [ accepted
+      , rejectedWith (InvalidBinaryOperands "==" never i32 (spanAt 1 34))
+      , rejectedWith (InvalidBinaryOperands "<" never i32 (spanAt 1 34))
+      , rejectedWith (CannotInferType (spanAt 1 14))
+      , accepted
+      , rejectedWith (InvalidBinaryOperands "==" never i32 (spanAt 1 73))
+      , rejectedWith (InvalidBinaryOperands "==" never i32 (spanAt 1 29))
+      ]
+
+  test "a comparison in a tuple with a left operand of type ! leaves the type of an earlier component to other code" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let x = return; let t = (x, (return) == x); let _: (i32, bool) = t; }"
+      , "fn f() { let x = return; let t = (x, (return) == x); let y = !t.0; }"
+      ] `shouldBe`
+      [ rejectedWith (InvalidBinaryOperands "==" never i32 (spanAt 1 38))
+      , rejectedWith (CannotInferType (spanAt 1 14))
+      ]
+
+  test "a comparison of a ! with a value of another type is reported after an error in later code" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(n: i32) { let b = (return) == n; }"
+      , "fn f(n: i32) { let b = (return) == n; let y: bool = 1u8; }"
+      ] `shouldBe`
+      [ rejectedWith (InvalidBinaryOperands "==" never i32 (spanAt 1 24))
+      , rejectedWith (TypeMismatch bool u8 (spanAt 1 53))
+      ]
 
   test "values that never finish compare with each other" $
     ( signaturesAndBodiesOutcome "fn f() { let b = (return) == return; }"
@@ -4677,6 +4716,28 @@ patternTests = Test.do
       , rejectedWith (CannotInferType (spanAt 1 14))
       )
 
+  test "a tuple component that a later one makes a ! keeps that type" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let x = return; let t = (x, { let r = [&x, &return]; 1i32 }); let _: (i32, i32) = t; }"
+      , "fn f() { let x = return; let mut t = (x, { let r = [&x, &return]; 1i32 }); t = (2i32, 1i32); }"
+      , "fn f() { let x = return; let t = (x, { let r = [&x, &return]; 1i32 }); let y = !t.0; }"
+      , "fn f() { let x = return; let t = (x, [&x, &return]); let y = !t.0; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (tuple [i32, i32]) (tuple [never, i32]) (spanAt 1 92))
+      , rejectedWith (TypeMismatch never i32 (spanAt 1 81))
+      , accepted
+      , accepted
+      ]
+
+  test "a tuple component that an earlier one makes a ! takes its type from other code" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let x = return; let t = ({ let r = [&x, &return]; 1i32 }, x); let _: (i32, i32) = t; }"
+      , "fn f() { let x = return; let t = ({ let r = [&x, &return]; 1i32 }, x); let y = !t.1; }"
+      ] `shouldBe`
+      [ accepted
+      , rejectedWith (CannotInferType (spanAt 1 30))
+      ]
+
   test "a local assigned a diverging value has the type `!` when nothing else decides it" $
     ( signaturesAndBodiesOutcome "fn f() { let a; a = return; }"
     , signaturesAndBodiesOutcome "fn f() { let a; a = return; let b: i32 = a; }"
@@ -7452,10 +7513,86 @@ constructSituationTests = Test.do
       [ "fn f(c: bool) { let t: i32 = if c { }; }"
       , "fn f(c: bool) { let t = [1, if c { }]; }"
       , "fn f(c: bool, r: &i32) { let t = [r, if c { }]; }"
+      , "fn f(c: bool) { let t: i32 = if c { return; } else if c { }; }"
       ] `shouldBe`
       [ rejectedWith (TypeMismatch i32 unit (spanAt 1 30))
       , rejectedWith (TypeMismatch i32 unit (spanAt 1 29))
       , rejectedWith (TypeMismatch (ref i32) unit (spanAt 1 38))
+      , rejectedWith (TypeMismatch i32 unit (spanAt 1 52))
+      ]
+
+  test "a branch without a final expression is a mismatch at its block where another type than unit is expected of the if" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool) { let t: i32 = if c { } else { 1 }; }"
+      , "fn f(c: bool) { let t: i32 = if c { 1 } else { }; }"
+      , "fn f(c: bool) { let t: i32 = if c { 1 } else if c { } else { 2 }; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch i32 unit (spanAt 1 35))
+      , rejectedWith (TypeMismatch i32 unit (spanAt 1 46))
+      , rejectedWith (TypeMismatch i32 unit (spanAt 1 51))
+      ]
+
+  test "the elements of an array of another length than the expected one take nothing from it" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let t: [i32; 2] = [true]; }"
+      , "fn f(a: &[i32; 2]) { let t: [&[i32]; 2] = [a]; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (array i32 2) (array bool 1) (spanAt 1 28))
+      , rejectedWith (TypeMismatch (array (ref (slice i32)) 2) (array (ref (array i32 2)) 1) (spanAt 1 43))
+      ]
+
+  test "an array of another length than the expected one is a mismatch before an earlier operation whose operand type its elements decide" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: [bool; 2] = [k; 1]; }"
+      , "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: ([bool; 2], i32) = ([k; 1], 1); }"
+      , "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let mut t = [true; 2]; t = [k; 1]; }"
+      , "fn f(a: [i32; 1]) -> [bool; 2] { let k = return [true; 2]; let x = a[k]; [k; 1] }"
+      , "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: [(bool, bool); 2] = [(true, k); 1]; }"
+      , "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: [[bool; 1]; 2] = [[k]; 1]; }"
+      , "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: [[bool; 1]; 2] = [[k; 1]; 1]; }"
+      , "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: [bool; 2] = [{ k }; 1]; }"
+      , "fn f(a: [i32; 1], c: bool) { let k = return; let x = a[k]; let t: [bool; 2] = [if c { true } else { k }; 1]; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (array bool 2) (array bool 1) (spanAt 1 70))
+      , rejectedWith (TypeMismatch (array bool 2) (array bool 1) (spanAt 1 78))
+      , rejectedWith (TypeMismatch (array bool 2) (array bool 1) (spanAt 1 78))
+      , rejectedWith (TypeMismatch (array bool 2) (array bool 1) (spanAt 1 74))
+      , rejectedWith (TypeMismatch (array (tuple [bool, bool]) 2) (array (tuple [bool, bool]) 1) (spanAt 1 78))
+      , rejectedWith (TypeMismatch (array (array bool 1) 2) (array (array bool 1) 1) (spanAt 1 75))
+      , rejectedWith (TypeMismatch (array (array bool 1) 2) (array (array bool 1) 1) (spanAt 1 75))
+      , rejectedWith (TypeMismatch (array bool 2) (array bool 1) (spanAt 1 70))
+      , rejectedWith (TypeMismatch (array bool 2) (array bool 1) (spanAt 1 79))
+      ]
+
+  test "an empty else block is a mismatch before an earlier operation whose operand type the first branch decides" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(a: [i32; 1], c: bool) { let k = return; let x = a[k]; let t: bool = if c { { k } } else { }; }"
+      , "fn f(a: [i32; 1], c: bool) { let k = return; let x = a[k]; let t: [bool; 1] = if c { [k; 1] } else { }; }"
+      , "fn f(a: [i32; 1], c: bool) { let k = return; let x = a[k]; let t: (bool, bool) = if c { (true, k) } else { }; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch bool unit (spanAt 1 94))
+      , rejectedWith (TypeMismatch (array bool 1) unit (spanAt 1 100))
+      , rejectedWith (TypeMismatch (tuple [bool, bool]) unit (spanAt 1 106))
+      ]
+
+  test "an earlier operation is a mismatch where the value that decides its operand type fits" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: [bool; 2] = [k; 2]; }"
+      , "fn f(a: [i32; 1], c: bool) { let k = return; let x = a[k]; let t: bool = if c { { k } } else { c }; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch usize bool (spanAt 1 47))
+      , rejectedWith (TypeMismatch usize bool (spanAt 1 56))
+      ]
+
+  test "an earlier operation whose operand type a join decides is completed before the joined value is compared or coerced" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(a: [i32; 1], c: bool) { let k = return; let x = a[k]; let mut t = [k; 2]; t = [if c { true } else { k }; 1]; }"
+      , "fn f(a: [i32; 1]) { let k = return; let l = return; let x = a[k]; let t: [(bool, i32); 1] = [(true, 1), (k, l)]; }"
+      , "fn f(a: [&[usize]; 1], c: bool) { let k = return; let mut x = a[k]; x = if c { &[k] } else { &[1usize] }; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch usize bool (spanAt 1 56))
+      , rejectedWith (TypeMismatch usize bool (spanAt 1 63))
+      , accepted
       ]
 
   test "a bare break is a mismatch in a loop that joins an earlier value of another type than unit" $
@@ -7566,6 +7703,11 @@ reborrowTests = Test.do
     , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, m: &mut i32, s: &i32) { let r = if c { m } else { s }; let t = if c { s } else { m }; }")
     , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, m: &mut [i32; 2], n: &mut [i32], o: &mut [i32]) { let r = if c { m } else if c { n } else { o }; }")
     ) `shouldBe` (Right [], Right [], Right [])
+
+  test "every branch of an if is reborrowed where a reference is expected of it, also in a chain and when it is coerced" $
+    ( bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, m: &mut i32, n: &mut i32, o: &mut i32) { let r: &mut i32 = if c { m } else if c { n } else { o }; }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, m: &mut [i32; 2], n: &mut [i32], s: &[i32]) { let r: &[i32] = if c { m } else if c { s } else { n }; }")
+    ) `shouldBe` (Right ["m", "n", "o"], Right ["m", "n"])
 
   test "a loop without an expected type reborrows every break value but the first" $
     ( bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, m: &mut i32, n: &mut i32, o: &mut i32) { let r = loop { if c { break m; } if c { break n; } break o; }; }")

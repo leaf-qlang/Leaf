@@ -44,7 +44,7 @@ freshTypeVariable : (creatingNodeSpan : SourceSpan) -> TypeVariableDomain -> Sta
 freshTypeVariable creatingNodeSpan variableDomain = do
   variableId <- allocateInferenceVariable $
     case variableDomain of
-      AnyTypeDomain => OpenGeneralTypeVariable (MkGeneralTypeVariableInfo {creatingNodeSpan} {defaultsToNever = False} {mayBecomeSlice = False})
+      GeneralTypeDomain => OpenGeneralTypeVariable (MkGeneralTypeVariableInfo {creatingNodeSpan} {defaultsToNever = False} {mayBecomeSlice = False})
       IntegerLiteralDomain => OpenIntegerLiteralVariable
       FloatLiteralDomain => OpenFloatLiteralVariable
   pure (TcVariable variableDomain variableId)
@@ -218,8 +218,8 @@ checkVariableDoesNotOccurInType sourceSpan variableId candidateType = do
 
 ||| As in Rust, `!` coerces to any type, so a value of type `!` leaves its type open where
 ||| no type is expected of it: in a local, a tuple, an array, a range, or as the value of a
-||| block, an `if` or a `loop`. So does the right operand of a comparison, which takes the
-||| type that the left one compares with. Other code may then decide the type, which is `!`
+||| block, an `if` or a `loop`. So does an operand of a comparison, where a right one takes
+||| the type that the left one compares with. Other code may then decide the type, which is `!`
 ||| when none does: after `let a = return;`, `let b: i32 = a;` makes `a` an `i32`. Any other
 ||| type is returned as it is. A borrow does not coerce its operand, so `&return` is a `&!`.
 export
@@ -230,7 +230,7 @@ openTypeIfNever valueSpan valueType = do
     TcNeverType => do
       variableId <- allocateInferenceVariable $
         OpenGeneralTypeVariable (MkGeneralTypeVariableInfo {creatingNodeSpan = valueSpan} {defaultsToNever = True} {mayBecomeSlice = False})
-      pure (TcVariable AnyTypeDomain variableId)
+      pure (TcVariable GeneralTypeDomain variableId)
     _ => pure valueType
 
 ||| An open type that stands only for a part of a value's type that may be a slice: what an
@@ -241,7 +241,7 @@ freshTypeVariableThatMayBecomeSlice : (creatingNodeSpan : SourceSpan) -> StateT 
 freshTypeVariableThatMayBecomeSlice creatingNodeSpan = do
   variableId <- allocateInferenceVariable $
     OpenGeneralTypeVariable (MkGeneralTypeVariableInfo {creatingNodeSpan} {defaultsToNever = False} {mayBecomeSlice = True})
-  pure (TcVariable AnyTypeDomain variableId)
+  pure (TcVariable GeneralTypeDomain variableId)
 
 spanOfFirstLetWhoseType : (hasProperty : (resolvedType : TcType) -> Bool) -> List (SourceSpan, TcType) -> StateT TypeCheckerState (Either CheckFailure) (Maybe SourceSpan)
 spanOfFirstLetWhoseType _ [] = pure Nothing

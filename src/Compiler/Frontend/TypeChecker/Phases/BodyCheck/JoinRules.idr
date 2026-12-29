@@ -42,10 +42,10 @@ joinTypesWithFuel fuel sourceSpan firstAlternativeType secondAlternativeType = d
       case ( gateTypeInFormOfFunctionType secondAlternativeType firstAlternativeType
            , gateTypeInFormOfFunctionType firstAlternativeType secondAlternativeType ) of
         -- As in Rust, an open general type that joins a `!` defaults to `!`.
-        (TcNeverType, TcVariable AnyTypeDomain secondVariableId) => do
+        (TcNeverType, TcVariable GeneralTypeDomain secondVariableId) => do
           recordVariableDefaultsToNever secondVariableId
           pure (Just secondAlternativeType)
-        (TcVariable AnyTypeDomain firstVariableId, TcNeverType) => do
+        (TcVariable GeneralTypeDomain firstVariableId, TcNeverType) => do
           recordVariableDefaultsToNever firstVariableId
           pure (Just firstAlternativeType)
         (TcNeverType, _) => pure (Just secondAlternativeType)

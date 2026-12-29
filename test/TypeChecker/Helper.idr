@@ -278,7 +278,7 @@ qallocCountsInItem (MkAstNode _ _ itemNode) =
 enterLoopInFunctionBody : StateT TypeCheckerState (Either CheckFailure) ()
 enterLoopInFunctionBody = do
   modify $ \currentState => { inferenceState.enclosingFunctionReturnType := Just (LeafPrimitiveType TypPrimI32) } currentState
-  ignore (freshTypeVariable (MkSourceSpan "test-fixture.rs" (MkSourcePos 1 1) (MkSourcePos 1 1)) AnyTypeDomain)
+  ignore (freshTypeVariable (MkSourceSpan "test-fixture.rs" (MkSourcePos 1 1) (MkSourcePos 1 1)) GeneralTypeDomain)
   pushEnclosingLoop UnitLoop
   setCurrentPathDiverges True
 
@@ -497,7 +497,7 @@ implementation ExpectedType TcType where
 ||| The part of a type that an error shows as `_`, because nothing has decided it.
 export
 unknown : TcType
-unknown = TcVariable AnyTypeDomain 0
+unknown = TcVariable GeneralTypeDomain 0
 
 export
 i8 : ExpectedType expectedType => expectedType

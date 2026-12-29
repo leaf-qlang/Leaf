@@ -37,7 +37,7 @@ calledFunctionParameterAndResultTypes callSpan calleeType = do
   case typeBehindAllReferences resolvedCalleeType of
     TcFunctionType _ _ parameterTypes resultType => pure (parameterTypes, resultType)
     TcGateType _ _ _ => unreachable __FILE__ {function = "calledFunctionParameterAndResultTypes"} {reason = "the traversal checks a call of a gate by the rules of gates"}
-    TcVariable AnyTypeDomain variableId => reportCouldNotInferOperandType variableId
+    TcVariable GeneralTypeDomain variableId => reportCouldNotInferOperandType variableId
     _ => do
       shownCalleeType <- typeToShowInError resolvedCalleeType
       liftTypeError (NotCallable shownCalleeType callSpan)

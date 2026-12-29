@@ -53,6 +53,20 @@ typeCondition constructName conditionSpan conditionNodeId conditionType = do
     TcVariable FloatLiteralDomain _ => reportInvalidConditionType constructName conditionSpan conditionType
     _ => reportInvalidConditionType constructName conditionSpan conditionType
 
+||| What is expected of the branches of an `if` of which `expected` is expected. A type that
+||| still holds an open general variable is not expected of them: checking them in turn would
+||| fix that variable to the first branch's type, where a join finds the type they share (for
+||| functions, with the least effect that allows them all).
+export
+typeExpectationOfBranches : (expected : TypeExpectation) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
+typeExpectationOfBranches expected =
+  case expected of
+    TypeExpected expectedType => do
+      expectedTypeIsKnown <- typeHoldsNoOpenGeneralVariable expectedType
+      pure (if expectedTypeIsKnown then expected else NoTypeExpected)
+    NoTypeExpected => pure NoTypeExpected
+    ConditionExpected => pure ConditionExpected
+
 ||| Where a block's value comes from, for a diagnostic about that value: its tail expression, or the whole block when it has no tail.
 export
 blockTailSpanOrBlockSpan : Block ResolvedAstPhase -> SourceSpan
@@ -107,7 +121,7 @@ typeForIterationOverRange iterableSpan rangeType elementType = do
       if isJust (integerBitWidth elementPrimitive)
         then pure (GivesType elementType)
         else reportNotIterable iterableSpan rangeType
-    TcVariable AnyTypeDomain _ => pure (GivesTypeToConfirm elementType)
+    TcVariable GeneralTypeDomain _ => pure (GivesTypeToConfirm elementType)
     TcVariable IntegerLiteralDomain _ => pure (GivesTypeToConfirm elementType)
     TcVariable FloatLiteralDomain _ => reportNotIterable iterableSpan rangeType
     _ => reportNotIterable iterableSpan rangeType
@@ -137,9 +151,9 @@ typeForIteration iterableSpan iterableType = do
       case referencedType of
         TcArrayType elementType _ => pure (GivesType (TcReferenceType borrowKind (removeQuantumUsageFromResolvedType elementType)))
         TcSliceType elementType => pure (GivesType (TcReferenceType borrowKind (removeQuantumUsageFromResolvedType elementType)))
-        TcVariable AnyTypeDomain _ => pure WaitsForAType
+        TcVariable GeneralTypeDomain _ => pure WaitsForAType
         _ => reportNotIterable iterableSpan resolvedIterableType
-    TcVariable AnyTypeDomain _ => pure WaitsForAType
+    TcVariable GeneralTypeDomain _ => pure WaitsForAType
     _ => reportNotIterable iterableSpan resolvedIterableType
 
 --------------------------------------------------------------------------------

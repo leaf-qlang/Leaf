@@ -213,5 +213,5 @@ typeDereference dereferenceSpan operandType = do
         else do
           referencedTypeIsKnown <- typeHoldsNoOpenGeneralVariable referencedType
           pure (if referencedTypeIsKnown then GivesType referencedType else GivesTypeToConfirm referencedType)
-    TcVariable AnyTypeDomain variableId => reportCouldNotInferOperandType variableId
+    TcVariable GeneralTypeDomain variableId => reportCouldNotInferOperandType variableId
     _ => reportInvalidUnaryOperand "*" dereferenceSpan resolvedOperandType

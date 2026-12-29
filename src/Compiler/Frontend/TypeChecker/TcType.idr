@@ -36,10 +36,10 @@ data TcQuantumUsage
 -- The set of types that an unknown type (TcVariable) may still turn out to be.
 public export
 data TypeVariableDomain
-  = AnyTypeDomain                            -- any type, such as that of an empty array's elements or of an unannotated, uninitialized local; has no default,
-                                             -- except that one given to a value of type `!` defaults to `!` (GeneralTypeVariableInfo.defaultsToNever)
-  | IntegerLiteralDomain                     -- any integer type or bit, defaults to i32
+  = IntegerLiteralDomain                     -- any integer type or bit, defaults to i32
   | FloatLiteralDomain                       -- f32, f64, angle32 or angle64, defaults to f64
+  | GeneralTypeDomain                        -- any type, such as that of an empty array's elements or of an unannotated, uninitialized local; has no default,
+                                             -- except that one given to a value of type `!` defaults to `!` (GeneralTypeVariableInfo.defaultsToNever)
 
 public export
 data TcType
@@ -58,7 +58,16 @@ data TcType
   | TcStringLiteralType
   | TcVariable TypeVariableDomain Nat        -- an unknown type, with the types it may still turn out to be; Nat identifies an entry in InferenceState.inferenceVariables
 
-||| What is known about a general type variable, one with the AnyTypeDomain, while it is open.
+||| What the code around an expression expects its type to be. As in Rust, this only guides
+||| how the expression is typed: the expression keeps its own type, and the code around it
+||| decides whether that type must fit.
+public export
+data TypeExpectation
+  = NoTypeExpected                           -- the expression is typed by itself
+  | TypeExpected TcType                      -- each part of the value must fit its own part of this type, which may be or hold an open variable
+  | ConditionExpected                        -- the value of a condition: a `bool` or a `bit`; an open type becomes `bool`
+
+||| What is known about a general type variable, one with the GeneralTypeDomain, while it is open.
 public export
 record GeneralTypeVariableInfo where
   constructor MkGeneralTypeVariableInfo
@@ -74,7 +83,7 @@ record GeneralTypeVariableInfo where
 -- TcVariable never changes.
 public export
 data InferenceVariableState
-  = OpenGeneralTypeVariable GeneralTypeVariableInfo    -- unknown type, of a TcVariable with the AnyTypeDomain
+  = OpenGeneralTypeVariable GeneralTypeVariableInfo    -- unknown type, of a TcVariable with the GeneralTypeDomain
   | OpenIntegerLiteralVariable                         -- unknown type, of a TcVariable with the IntegerLiteralDomain
   | OpenFloatLiteralVariable                           -- unknown type, of a TcVariable with the FloatLiteralDomain
   | FixedTypeVariable TcType                           -- stores the inferred type, which may be or hold other variables
@@ -242,7 +251,7 @@ resolvedTypeHoldsOpenGeneralVariable resolvedType =
     TcQuantumQualifiedType _ qualifiedType => recur qualifiedType
     TcNeverType => False
     TcStringLiteralType => False
-    TcVariable AnyTypeDomain _ => True
+    TcVariable GeneralTypeDomain _ => True
     TcVariable IntegerLiteralDomain _ => False
     TcVariable FloatLiteralDomain _ => False
   where
@@ -378,7 +387,7 @@ showTcType behindReference tcType =
          _ => "") ++ recur behindReference qualifiedType
     TcNeverType => "!"
     TcStringLiteralType => "string literal"
-    TcVariable AnyTypeDomain _ => "_"
+    TcVariable GeneralTypeDomain _ => "_"
     TcVariable IntegerLiteralDomain _ => "{integer}"
     TcVariable FloatLiteralDomain _ => "{float}"
   where

@@ -78,10 +78,10 @@ resultTypeOfWaitingOperation typingRule =
     BinaryOperationRule operationSpan _ binaryOperator _ _ =>
       if binaryOperator `elem` [BinaryEqual, BinaryNotEqual, BinaryLess, BinaryLessEqual, BinaryGreater, BinaryGreaterEqual]
         then pure (TcPrimitiveType TypPrimBool)
-        else freshTypeVariable operationSpan AnyTypeDomain
+        else freshTypeVariable operationSpan GeneralTypeDomain
     CompoundAssignmentRule _ _ _ placeType _ => pure placeType
     IndexingRule indexingSpan _ _ _ => freshTypeVariableThatMayBecomeSlice indexingSpan
-    _ => freshTypeVariable (spanOfTypingRule typingRule) AnyTypeDomain
+    _ => freshTypeVariable (spanOfTypingRule typingRule) GeneralTypeDomain
 
 ||| Applies a typing rule to an operation where pass B meets it, and returns the type of the
 ||| operation's result. A rule that waits for a type is recorded as a pending operation, which

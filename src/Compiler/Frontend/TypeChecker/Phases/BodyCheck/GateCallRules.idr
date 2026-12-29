@@ -28,7 +28,7 @@ typeGateAngle argumentSpan argumentType = do
   let defaultAngleType = TcPrimitiveType TypPrimAngle64
   resolvedArgumentType <- resolveTcTypeThroughFixedVariables argumentType
   case resolvedArgumentType of
-    TcVariable AnyTypeDomain _ => pure WaitsForAType
+    TcVariable GeneralTypeDomain _ => pure WaitsForAType
     TcPrimitiveType TypPrimAngle32 => pure (GivesType resolvedArgumentType)
     TcPrimitiveType TypPrimAngle64 => pure (GivesType resolvedArgumentType)
     TcPrimitiveType TypPrimParam => pure (GivesType resolvedArgumentType)

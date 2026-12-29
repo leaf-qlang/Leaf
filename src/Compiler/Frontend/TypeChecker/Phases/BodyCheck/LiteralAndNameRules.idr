@@ -32,6 +32,16 @@ resolvedExpectedPrimitive expectedType = do
     TcPrimitiveType primitiveName => Just primitiveName
     _ => Nothing
 
+||| The primitive that is expected of a literal, if any. That a condition is expected gives a
+||| literal no type.
+export
+expectedPrimitiveOfLiteral : (expected : TypeExpectation) -> StateT TypeCheckerState (Either CheckFailure) (Maybe TypPrimName)
+expectedPrimitiveOfLiteral expected =
+  case expected of
+    TypeExpected expectedType => resolvedExpectedPrimitive expectedType
+    NoTypeExpected => pure Nothing
+    ConditionExpected => pure Nothing
+
 ||| Types an integer literal: its suffix type, else the type that checking mode expects when
 ||| that is an integer type or `bit`, else a fresh {integer} variable. Its range is checked at
 ||| writeback, even when its type is already known, so that a type mismatch is reported

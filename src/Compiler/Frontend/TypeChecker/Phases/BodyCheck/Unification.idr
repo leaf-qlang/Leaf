@@ -30,7 +30,7 @@ import Compiler.Frontend.Token
 
 export
 typeIsInVariableDomain : TcType -> TypeVariableDomain -> Bool
-typeIsInVariableDomain _ AnyTypeDomain = True
+typeIsInVariableDomain _ GeneralTypeDomain = True
 typeIsInVariableDomain (TcPrimitiveType primitiveName) IntegerLiteralDomain =
   isJust (integerBitWidth primitiveName) || primitiveName == TypPrimBit
 typeIsInVariableDomain (TcPrimitiveType primitiveName) FloatLiteralDomain =
@@ -155,10 +155,10 @@ unifyWithFuel fuel sourceSpan comparingReferencedTypes expectedType actualType =
           case (expectedDomain, actualDomain) of
             (IntegerLiteralDomain, FloatLiteralDomain) => pure False
             (FloatLiteralDomain, IntegerLiteralDomain) => pure False
-            (AnyTypeDomain, IntegerLiteralDomain) => mergeTypeVariableInto actualType expectedVariableId
-            (AnyTypeDomain, FloatLiteralDomain) => mergeTypeVariableInto actualType expectedVariableId
-            (IntegerLiteralDomain, AnyTypeDomain) => mergeTypeVariableInto expectedType actualVariableId
-            (FloatLiteralDomain, AnyTypeDomain) => mergeTypeVariableInto expectedType actualVariableId
+            (GeneralTypeDomain, IntegerLiteralDomain) => mergeTypeVariableInto actualType expectedVariableId
+            (GeneralTypeDomain, FloatLiteralDomain) => mergeTypeVariableInto actualType expectedVariableId
+            (IntegerLiteralDomain, GeneralTypeDomain) => mergeTypeVariableInto expectedType actualVariableId
+            (FloatLiteralDomain, GeneralTypeDomain) => mergeTypeVariableInto expectedType actualVariableId
             -- Both have the same domain. Variables are numbered in creation order, and the first
             -- created one stays open whatever the order of the merges. A CannotInferType is
             -- reported at its report span, so it does not depend on that order either.
@@ -243,7 +243,7 @@ unifyWithFuel fuel sourceSpan comparingReferencedTypes expectedType actualType =
     mergeTypeVariableInto : (variableThatStaysOpen : TcType) -> (mergedVariableId : Nat) -> StateT TypeCheckerState (Either CheckFailure) Bool
     mergeTypeVariableInto variableThatStaysOpen mergedVariableId = do
       case variableThatStaysOpen of
-        TcVariable AnyTypeDomain openVariableId => do
+        TcVariable GeneralTypeDomain openVariableId => do
           openVariableInfo <- infoOfOpenGeneralTypeVariable openVariableId
           mergedVariableInfo <- infoOfOpenGeneralTypeVariable mergedVariableId
           recordInferenceVariableState openVariableId $
@@ -369,7 +369,7 @@ checkAssignabilityAndRecordCoercions sourceSpan valueNodeId expectedType actualT
   resolvedAssignedValueType <- resolveTcTypeThroughFixedVariables actualType
   resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
   case (gateTypeInFormOfFunctionType resolvedExpectedType resolvedAssignedValueType, resolvedExpectedType) of
-    (TcNeverType, TcVariable AnyTypeDomain expectedVariableId) =>
+    (TcNeverType, TcVariable GeneralTypeDomain expectedVariableId) =>
       recordVariableDefaultsToNever expectedVariableId
     (TcNeverType, _) => pure ()
     (TcFunctionType actualEffect actualSupportKinds actualParameterTypes actualResultType,
@@ -420,8 +420,8 @@ operandTypeIsKnown : (operandType : TcType) -> StateT TypeCheckerState (Either C
 operandTypeIsKnown operandType = do
   resolvedOperandType <- resolveTcTypeThroughFixedVariables operandType
   pure $ case resolvedOperandType of
-    TcVariable AnyTypeDomain _ => False
-    TcReferenceType _ (TcVariable AnyTypeDomain _) => False
+    TcVariable GeneralTypeDomain _ => False
+    TcReferenceType _ (TcVariable GeneralTypeDomain _) => False
     _ => True
 
 ||| Where a certain type is expected of a value, a general variable that is still open
@@ -432,7 +432,7 @@ giveExpectedTypeToOpenType : (valueSpan : SourceSpan) -> (expectedType : TcType)
 giveExpectedTypeToOpenType valueSpan expectedType valueType = do
   resolvedValueType <- resolveTcTypeThroughFixedVariables valueType
   case resolvedValueType of
-    TcVariable AnyTypeDomain _ => unify valueSpan expectedType valueType
+    TcVariable GeneralTypeDomain _ => unify valueSpan expectedType valueType
     _ => pure ()
 
 --------------------------------------------------------------------------------

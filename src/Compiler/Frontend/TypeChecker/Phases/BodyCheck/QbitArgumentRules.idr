@@ -43,7 +43,7 @@ qbitPassingSelectedByArgumentsSoFar qbitArgumentTypes = do
     passingSelectedByKnownType resolvedArgumentType =
       case resolvedArgumentType of
         TcNeverType => Nothing
-        TcVariable AnyTypeDomain _ => Nothing
+        TcVariable GeneralTypeDomain _ => Nothing
         TcReferenceType _ _ => Just Threaded
         _ => Just ByValue
 
@@ -64,7 +64,7 @@ qbitPassingSelectedByArguments qbitArgumentTypes = do
     openGeneralVariableOf : (resolvedArgumentType : TcType) -> Maybe Nat
     openGeneralVariableOf resolvedArgumentType =
       case resolvedArgumentType of
-        TcVariable AnyTypeDomain variableId => Just variableId
+        TcVariable GeneralTypeDomain variableId => Just variableId
         _ => Nothing
 
 ||| An owned qbit, which may be linear or affine, so its quantum usage is unknown.

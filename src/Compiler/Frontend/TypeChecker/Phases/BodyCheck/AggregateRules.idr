@@ -21,6 +21,62 @@ import Compiler.Frontend.TypeChecker.TypeError
 %default total
 
 --------------------------------------------------------------------------------
+-- Pass B: types expected of the parts of a tuple or an array
+--------------------------------------------------------------------------------
+
+||| What is expected of each component of a tuple expression: the component types of an
+||| expected tuple type with as many components. Any other expected type says nothing about
+||| them, and the whole tuple is then the TypeMismatch.
+export
+typeExpectationsOfTupleComponents : (expected : TypeExpectation) -> (components : List1 ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) (List1 TypeExpectation)
+typeExpectationsOfTupleComponents expected components = do
+  let noTypeExpectedOfAnyComponent = map (\_ => NoTypeExpected) components
+  case expected of
+    TypeExpected expectedType => do
+      resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
+      pure $ case resolvedExpectedType of
+        TcTupleType expectedComponentTypes =>
+          if length expectedComponentTypes == length components
+            then map TypeExpected expectedComponentTypes
+            else noTypeExpectedOfAnyComponent
+        _ => noTypeExpectedOfAnyComponent
+    NoTypeExpected => pure noTypeExpectedOfAnyComponent
+    ConditionExpected => pure noTypeExpectedOfAnyComponent
+
+||| What is expected of every element of an array expression: the element type of an expected
+||| array type of the same length. As in Rust, an element type that is still open expects
+||| nothing of the elements: checking them in turn would fix it to the first one's type, where
+||| a join finds the type they share. With a `k` whose type is open, `a: &[i32; 1]` and
+||| `s: &[i32]`, `[[k; 2], [a, s]]` makes `k` a `&[i32]`. An element type with only an open
+||| part is still expected of them: `a` is coerced in `[[(s, k)], [(a, k)]]`.
+export
+typeExpectationOfArrayElements : (expected : TypeExpectation) -> (elementCount : Nat) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
+typeExpectationOfArrayElements expected elementCount =
+  case expected of
+    TypeExpected expectedType => do
+      resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
+      pure $ case resolvedExpectedType of
+        TcArrayType (TcVariable GeneralTypeDomain _) _ => NoTypeExpected
+        TcArrayType expectedElementType expectedLength => if expectedLength == elementCount then TypeExpected expectedElementType else NoTypeExpected
+        _ => NoTypeExpected
+    NoTypeExpected => pure NoTypeExpected
+    ConditionExpected => pure NoTypeExpected
+
+||| What is expected of the element of a repetition `[element; count]`: the element type of an
+||| expected array type of any length, also when that type is still open.
+export
+typeExpectationOfRepeatedElement : (expected : TypeExpectation) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
+typeExpectationOfRepeatedElement expected =
+  case expected of
+    TypeExpected expectedType => do
+      resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
+      pure $ case resolvedExpectedType of
+        TcArrayType expectedElementType _ => TypeExpected expectedElementType
+        _ => NoTypeExpected
+    NoTypeExpected => pure NoTypeExpected
+    ConditionExpected => pure NoTypeExpected
+
+--------------------------------------------------------------------------------
 -- Pass B: indexing and tuple projection
 --------------------------------------------------------------------------------
 
@@ -75,11 +131,11 @@ typeIndexing indexingSpan indexedType index indexType = do
   (elementType, knownArrayLength) <- case the TcType indexedAggregateType of
     TcArrayType elementType arrayLength => pure (elementType, Just arrayLength)
     TcSliceType elementType => pure (elementType, Nothing)
-    TcVariable AnyTypeDomain variableId => reportCouldNotInferOperandType variableId
+    TcVariable GeneralTypeDomain variableId => reportCouldNotInferOperandType variableId
     _ => reportNotIndexable indexingSpan resolvedIndexedType
   resolvedIndexType <- resolveTcTypeThroughFixedVariables indexType
   case resolvedIndexType of
-    TcVariable AnyTypeDomain _ => pure WaitsForAType
+    TcVariable GeneralTypeDomain _ => pure WaitsForAType
     TcNeverType => liftTypeError (TypeMismatch (TcPrimitiveType TypPrimUsize) TcNeverType index.astInfo.span)
     TcRangeType (ReversedRange _) _ => do
       checkAssignabilityAndRecordCoercions index.astInfo.span index.astInfo.nodeId (TcPrimitiveType TypPrimUsize) resolvedIndexType
@@ -131,7 +187,7 @@ typeTupleIndexing tupleIndexingSpan tupleType componentIndex = do
       case getAt componentIndex (forget componentTypes) of
         Just componentType => pure componentType
         Nothing => liftTypeError (IndexOutOfBounds (cast componentIndex) (length componentTypes) tupleIndexingSpan)
-    TcVariable AnyTypeDomain variableId => reportCouldNotInferOperandType variableId
+    TcVariable GeneralTypeDomain variableId => reportCouldNotInferOperandType variableId
     _ => reportNotIndexable tupleIndexingSpan resolvedTupleType
 
 --------------------------------------------------------------------------------

@@ -75,7 +75,7 @@ typeTurnsArgument argumentSpan integerTypes argumentType = do
   let defaultIntegerType = TcPrimitiveType TypPrimI64
   resolvedArgumentType <- resolveTcTypeThroughFixedVariables argumentType
   case resolvedArgumentType of
-    TcVariable AnyTypeDomain _ => pure WaitsForAType
+    TcVariable GeneralTypeDomain _ => pure WaitsForAType
     TcPrimitiveType argumentPrimitive =>
       if argumentPrimitive `elem` integerTypes
         then pure (GivesType resolvedArgumentType)

@@ -88,11 +88,11 @@ freshTypeVariables variableDomains = traverse_ (freshTypeVariable inferenceTestS
 typesOfTwoMergedVariablesAfterDefaulting : (idOfVariableDefaultingToNever : Nat) -> Either String (Maybe Nat, List LeafType)
 typesOfTwoMergedVariablesAfterDefaulting idOfVariableDefaultingToNever =
   resultFromEmptyState $ do
-    freshTypeVariables [AnyTypeDomain, AnyTypeDomain]
+    freshTypeVariables [GeneralTypeDomain, GeneralTypeDomain]
     recordVariableDefaultsToNever idOfVariableDefaultingToNever
-    unify inferenceTestSpan (TcVariable AnyTypeDomain 0) (TcVariable AnyTypeDomain 1)
+    unify inferenceTestSpan (TcVariable GeneralTypeDomain 0) (TcVariable GeneralTypeDomain 1)
     openGeneralVariableId <- defaultOpenVariables
-    variableTypes <- traverse tcTypeToLeafType [TcVariable AnyTypeDomain 0, TcVariable AnyTypeDomain 1]
+    variableTypes <- traverse tcTypeToLeafType [TcVariable GeneralTypeDomain 0, TcVariable GeneralTypeDomain 1]
     pure (openGeneralVariableId, variableTypes)
 
 ||| Merges a variable for an indexing's result with another variable, then gives them a slice type.
@@ -121,7 +121,7 @@ tcPairOf : (firstComponentType : TcType) -> (secondComponentType : TcType) -> Tc
 tcPairOf firstComponentType secondComponentType = TcTupleType (firstComponentType ::: [secondComponentType])
 
 openVariable : TcType
-openVariable = TcVariable AnyTypeDomain 0
+openVariable = TcVariable GeneralTypeDomain 0
 
 i32Type : LeafType
 i32Type = LeafPrimitiveType TypPrimI32
@@ -143,7 +143,7 @@ runInferenceVariableTests = runTests $ Test.do
 
   test "fresh variables are open, numbered in creation order" $
     variableStatesFromEmptyState (do
-      freshTypeVariables [AnyTypeDomain, IntegerLiteralDomain, FloatLiteralDomain]
+      freshTypeVariables [GeneralTypeDomain, IntegerLiteralDomain, FloatLiteralDomain]
       freshQuantumUsageVariable) `shouldBe`
       Right [(0, "open general"), (1, "open integer"), (2, "open float"), (3, "open quantum usage")]
 
@@ -151,17 +151,17 @@ runInferenceVariableTests = runTests $ Test.do
 
   test "an open general variable that no let's type holds is reported at the node that created it" $
     resultFromEmptyState (do
-      freshTypeVariables [AnyTypeDomain]
-      ignore (freshTypeVariable secondInferenceTestSpan AnyTypeDomain)
-      recordLetBindingType inferenceTestSpan (TcVariable AnyTypeDomain 0)
+      freshTypeVariables [GeneralTypeDomain]
+      ignore (freshTypeVariable secondInferenceTestSpan GeneralTypeDomain)
+      recordLetBindingType inferenceTestSpan (TcVariable GeneralTypeDomain 0)
       showSourceSpan <$> reportSpanOfOpenGeneralVariable 1) `shouldBe`
       Right (showSourceSpan secondInferenceTestSpan)
 
   test "an open general variable is reported at a let whose type came to hold it only later" $
     resultFromEmptyState (do
-      freshTypeVariables [AnyTypeDomain, AnyTypeDomain]
-      recordLetBindingType secondInferenceTestSpan (TcVariable AnyTypeDomain 0)
-      unify inferenceTestSpan (TcVariable AnyTypeDomain 0) (TcArrayType (TcVariable AnyTypeDomain 1) 0)
+      freshTypeVariables [GeneralTypeDomain, GeneralTypeDomain]
+      recordLetBindingType secondInferenceTestSpan (TcVariable GeneralTypeDomain 0)
+      unify inferenceTestSpan (TcVariable GeneralTypeDomain 0) (TcArrayType (TcVariable GeneralTypeDomain 1) 0)
       showSourceSpan <$> reportSpanOfOpenGeneralVariable 1) `shouldBe`
       Right (showSourceSpan secondInferenceTestSpan)
 
@@ -170,7 +170,7 @@ runInferenceVariableTests = runTests $ Test.do
   test "an open variable that would become a slice is reported at the first let that holds it by value" $
     map (\(typeOfFirstLet, typeOfSecondLet) =>
           resultFromEmptyState (do
-            freshTypeVariables [AnyTypeDomain]
+            freshTypeVariables [GeneralTypeDomain]
             recordLetBindingType inferenceTestSpan typeOfFirstLet
             recordLetBindingType secondInferenceTestSpan typeOfSecondLet
             showSourceSpan <$> reportSpanOfUnsizedGeneralVariable 0))
@@ -184,7 +184,7 @@ runInferenceVariableTests = runTests $ Test.do
 
   test "an open variable that would become a slice and that lets only refer to is reported at the first of them" $
     resultFromEmptyState (do
-      freshTypeVariables [AnyTypeDomain]
+      freshTypeVariables [GeneralTypeDomain]
       recordLetBindingType inferenceTestSpan TcUnitType
       recordLetBindingType secondInferenceTestSpan (TcReferenceType SharedBorrow openVariable)
       showSourceSpan <$> reportSpanOfUnsizedGeneralVariable 0) `shouldBe`
@@ -192,7 +192,7 @@ runInferenceVariableTests = runTests $ Test.do
 
   test "an open variable that would become a slice and that several lets hold by value is reported at the first of them" $
     resultFromEmptyState (do
-      freshTypeVariables [AnyTypeDomain]
+      freshTypeVariables [GeneralTypeDomain]
       recordLetBindingType secondInferenceTestSpan openVariable
       recordLetBindingType inferenceTestSpan (TcTupleType (TcUnitType ::: [openVariable]))
       showSourceSpan <$> reportSpanOfUnsizedGeneralVariable 0) `shouldBe`
@@ -202,15 +202,15 @@ runInferenceVariableTests = runTests $ Test.do
 
   test "unifying a type variable with itself leaves it open" $
     variableStatesFromEmptyState (do
-      freshTypeVariables [AnyTypeDomain]
-      unify inferenceTestSpan (TcVariable AnyTypeDomain 0) (TcVariable AnyTypeDomain 0)) `shouldBe`
+      freshTypeVariables [GeneralTypeDomain]
+      unify inferenceTestSpan (TcVariable GeneralTypeDomain 0) (TcVariable GeneralTypeDomain 0)) `shouldBe`
       Right [(0, "open general")]
 
   test "unifying two type variables that are already merged changes nothing" $
     variableStatesFromEmptyState (do
-      freshTypeVariables [AnyTypeDomain, AnyTypeDomain]
-      unify inferenceTestSpan (TcVariable AnyTypeDomain 0) (TcVariable AnyTypeDomain 1)
-      unify inferenceTestSpan (TcVariable AnyTypeDomain 1) (TcVariable AnyTypeDomain 0)) `shouldBe`
+      freshTypeVariables [GeneralTypeDomain, GeneralTypeDomain]
+      unify inferenceTestSpan (TcVariable GeneralTypeDomain 0) (TcVariable GeneralTypeDomain 1)
+      unify inferenceTestSpan (TcVariable GeneralTypeDomain 1) (TcVariable GeneralTypeDomain 0)) `shouldBe`
       Right [(0, "open general"), (1, "merged into 0")]
 
   test "unifying a qualified qbit with itself leaves its quantum usage variable open" $
@@ -223,30 +223,30 @@ runInferenceVariableTests = runTests $ Test.do
 
   test "a general variable is merged into an integer literal variable, on either side of the unification" $
     ( variableStatesFromEmptyState (do
-        freshTypeVariables [AnyTypeDomain, IntegerLiteralDomain]
-        unify inferenceTestSpan (TcVariable AnyTypeDomain 0) (TcVariable IntegerLiteralDomain 1))
+        freshTypeVariables [GeneralTypeDomain, IntegerLiteralDomain]
+        unify inferenceTestSpan (TcVariable GeneralTypeDomain 0) (TcVariable IntegerLiteralDomain 1))
     , variableStatesFromEmptyState (do
-        freshTypeVariables [AnyTypeDomain, IntegerLiteralDomain]
-        unify inferenceTestSpan (TcVariable IntegerLiteralDomain 1) (TcVariable AnyTypeDomain 0)) ) `shouldBe`
+        freshTypeVariables [GeneralTypeDomain, IntegerLiteralDomain]
+        unify inferenceTestSpan (TcVariable IntegerLiteralDomain 1) (TcVariable GeneralTypeDomain 0)) ) `shouldBe`
       ( Right [(0, "merged into 1"), (1, "open integer")]
       , Right [(0, "merged into 1"), (1, "open integer")] )
 
   test "a general variable is merged into a float literal variable, on either side of the unification" $
     ( variableStatesFromEmptyState (do
-        freshTypeVariables [FloatLiteralDomain, AnyTypeDomain]
-        unify inferenceTestSpan (TcVariable AnyTypeDomain 1) (TcVariable FloatLiteralDomain 0))
+        freshTypeVariables [FloatLiteralDomain, GeneralTypeDomain]
+        unify inferenceTestSpan (TcVariable GeneralTypeDomain 1) (TcVariable FloatLiteralDomain 0))
     , variableStatesFromEmptyState (do
-        freshTypeVariables [FloatLiteralDomain, AnyTypeDomain]
-        unify inferenceTestSpan (TcVariable FloatLiteralDomain 0) (TcVariable AnyTypeDomain 1)) ) `shouldBe`
+        freshTypeVariables [FloatLiteralDomain, GeneralTypeDomain]
+        unify inferenceTestSpan (TcVariable FloatLiteralDomain 0) (TcVariable GeneralTypeDomain 1)) ) `shouldBe`
       ( Right [(0, "open float"), (1, "merged into 0")]
       , Right [(0, "open float"), (1, "merged into 0")] )
 
   test "a general variable merged into an integer literal variable defaults to i32" $
     resultFromEmptyState (do
-      freshTypeVariables [AnyTypeDomain, IntegerLiteralDomain]
-      unify inferenceTestSpan (TcVariable AnyTypeDomain 0) (TcVariable IntegerLiteralDomain 1)
+      freshTypeVariables [GeneralTypeDomain, IntegerLiteralDomain]
+      unify inferenceTestSpan (TcVariable GeneralTypeDomain 0) (TcVariable IntegerLiteralDomain 1)
       openGeneralVariableId <- defaultOpenVariables
-      generalVariableType <- tcTypeToLeafType (TcVariable AnyTypeDomain 0)
+      generalVariableType <- tcTypeToLeafType (TcVariable GeneralTypeDomain 0)
       pure (openGeneralVariableId, generalVariableType)) `shouldBe`
       Right (Nothing, i32Type)
 
@@ -254,63 +254,63 @@ runInferenceVariableTests = runTests $ Test.do
 
   test "a general variable unified with u8 is fixed to u8" $
     resultFromEmptyState (do
-      freshTypeVariables [AnyTypeDomain]
-      unify inferenceTestSpan (TcPrimitiveType TypPrimU8) (TcVariable AnyTypeDomain 0)
-      tcTypeToLeafType (TcVariable AnyTypeDomain 0)) `shouldBe`
+      freshTypeVariables [GeneralTypeDomain]
+      unify inferenceTestSpan (TcPrimitiveType TypPrimU8) (TcVariable GeneralTypeDomain 0)
+      tcTypeToLeafType (TcVariable GeneralTypeDomain 0)) `shouldBe`
       Right u8Type
 
   test "a general variable merged into an integer literal variable and later unified with u8 fixes both to u8" $
     resultFromEmptyState (do
-      freshTypeVariables [AnyTypeDomain, IntegerLiteralDomain]
-      unify inferenceTestSpan (TcVariable AnyTypeDomain 0) (TcVariable IntegerLiteralDomain 1)
-      unify inferenceTestSpan (TcPrimitiveType TypPrimU8) (TcVariable AnyTypeDomain 0)
+      freshTypeVariables [GeneralTypeDomain, IntegerLiteralDomain]
+      unify inferenceTestSpan (TcVariable GeneralTypeDomain 0) (TcVariable IntegerLiteralDomain 1)
+      unify inferenceTestSpan (TcPrimitiveType TypPrimU8) (TcVariable GeneralTypeDomain 0)
       openGeneralVariableId <- defaultOpenVariables
-      variableTypes <- traverse tcTypeToLeafType [TcVariable AnyTypeDomain 0, TcVariable IntegerLiteralDomain 1]
+      variableTypes <- traverse tcTypeToLeafType [TcVariable GeneralTypeDomain 0, TcVariable IntegerLiteralDomain 1]
       pure (openGeneralVariableId, variableTypes)) `shouldBe`
       Right (Nothing, [u8Type, u8Type])
 
   test "a general variable merged into an integer literal variable cannot later be fixed to bool" $
     resultFromEmptyState (do
-      freshTypeVariables [AnyTypeDomain, IntegerLiteralDomain]
-      unify inferenceTestSpan (TcVariable AnyTypeDomain 0) (TcVariable IntegerLiteralDomain 1)
-      unify inferenceTestSpan (TcPrimitiveType TypPrimBool) (TcVariable AnyTypeDomain 0)) `shouldBe`
+      freshTypeVariables [GeneralTypeDomain, IntegerLiteralDomain]
+      unify inferenceTestSpan (TcVariable GeneralTypeDomain 0) (TcVariable IntegerLiteralDomain 1)
+      unify inferenceTestSpan (TcPrimitiveType TypPrimBool) (TcVariable GeneralTypeDomain 0)) `shouldBe`
       Left (typeMismatchMessage (LeafPrimitiveType TypPrimBool) i32Type)
 
   test "a variable resolves through every variable it was merged into" $
     resultFromEmptyState (do
-      freshTypeVariables [AnyTypeDomain, AnyTypeDomain, AnyTypeDomain]
-      unify inferenceTestSpan (TcVariable AnyTypeDomain 1) (TcVariable AnyTypeDomain 2)
-      unify inferenceTestSpan (TcVariable AnyTypeDomain 0) (TcVariable AnyTypeDomain 1)
-      unify inferenceTestSpan (TcVariable AnyTypeDomain 0) (TcPrimitiveType TypPrimU8)
-      tcTypeToLeafType (TcArrayType (TcVariable AnyTypeDomain 2) 3)) `shouldBe`
+      freshTypeVariables [GeneralTypeDomain, GeneralTypeDomain, GeneralTypeDomain]
+      unify inferenceTestSpan (TcVariable GeneralTypeDomain 1) (TcVariable GeneralTypeDomain 2)
+      unify inferenceTestSpan (TcVariable GeneralTypeDomain 0) (TcVariable GeneralTypeDomain 1)
+      unify inferenceTestSpan (TcVariable GeneralTypeDomain 0) (TcPrimitiveType TypPrimU8)
+      tcTypeToLeafType (TcArrayType (TcVariable GeneralTypeDomain 2) 3)) `shouldBe`
       Right (LeafArrayType u8Type 3)
 
   test "a variable fixed to a type that holds an open variable follows that variable" $
     resultFromEmptyState (do
-      freshTypeVariables [AnyTypeDomain, AnyTypeDomain]
-      unify inferenceTestSpan (TcVariable AnyTypeDomain 0) (TcArrayType (TcVariable AnyTypeDomain 1) 3)
-      unify inferenceTestSpan (TcVariable AnyTypeDomain 1) (TcPrimitiveType TypPrimU8)
-      tcTypeToLeafType (TcVariable AnyTypeDomain 0)) `shouldBe`
+      freshTypeVariables [GeneralTypeDomain, GeneralTypeDomain]
+      unify inferenceTestSpan (TcVariable GeneralTypeDomain 0) (TcArrayType (TcVariable GeneralTypeDomain 1) 3)
+      unify inferenceTestSpan (TcVariable GeneralTypeDomain 1) (TcPrimitiveType TypPrimU8)
+      tcTypeToLeafType (TcVariable GeneralTypeDomain 0)) `shouldBe`
       Right (LeafArrayType u8Type 3)
 
   -- {integer} against {float}
 
   test "a variable that an earlier component fixed is followed in a later one, and so is a variable in its type" $
     resultFromEmptyState (do
-      freshTypeVariables [AnyTypeDomain, AnyTypeDomain]
+      freshTypeVariables [GeneralTypeDomain, GeneralTypeDomain]
       unify inferenceTestSpan
-        (TcTupleType (TcVariable AnyTypeDomain 0 ::: [TcVariable AnyTypeDomain 0]))
-        (TcTupleType (tcPairOf (TcVariable AnyTypeDomain 1) (TcVariable AnyTypeDomain 1) ::: [tcPairOf (TcPrimitiveType TypPrimU8) (TcPrimitiveType TypPrimU8)]))
-      traverse tcTypeToLeafType [TcVariable AnyTypeDomain 0, TcVariable AnyTypeDomain 1]) `shouldBe`
+        (TcTupleType (TcVariable GeneralTypeDomain 0 ::: [TcVariable GeneralTypeDomain 0]))
+        (TcTupleType (tcPairOf (TcVariable GeneralTypeDomain 1) (TcVariable GeneralTypeDomain 1) ::: [tcPairOf (TcPrimitiveType TypPrimU8) (TcPrimitiveType TypPrimU8)]))
+      traverse tcTypeToLeafType [TcVariable GeneralTypeDomain 0, TcVariable GeneralTypeDomain 1]) `shouldBe`
       Right [LeafTupleType (u8Type ::: [u8Type]), u8Type]
 
   test "a later component that does not fit the variables that earlier ones fixed is a type mismatch" $
     resultFromEmptyState (do
-      freshTypeVariables [AnyTypeDomain, AnyTypeDomain]
+      freshTypeVariables [GeneralTypeDomain, GeneralTypeDomain]
       typesMatch <- unifyAndReturnWhetherTypesMatch inferenceTestSpan False
-        (TcTupleType (TcVariable AnyTypeDomain 0 ::: [TcVariable AnyTypeDomain 0]))
-        (TcTupleType (tcPairOf (TcVariable AnyTypeDomain 1) (TcVariable AnyTypeDomain 1) ::: [tcPairOf (TcPrimitiveType TypPrimU8) (TcPrimitiveType TypPrimBool)]))
-      firstVariableType <- tcTypeToLeafType (TcVariable AnyTypeDomain 0)
+        (TcTupleType (TcVariable GeneralTypeDomain 0 ::: [TcVariable GeneralTypeDomain 0]))
+        (TcTupleType (tcPairOf (TcVariable GeneralTypeDomain 1) (TcVariable GeneralTypeDomain 1) ::: [tcPairOf (TcPrimitiveType TypPrimU8) (TcPrimitiveType TypPrimBool)]))
+      firstVariableType <- tcTypeToLeafType (TcVariable GeneralTypeDomain 0)
       pure (typesMatch, firstVariableType)) `shouldBe`
       Right (False, LeafTupleType (u8Type ::: [u8Type]))
 
@@ -328,45 +328,45 @@ runInferenceVariableTests = runTests $ Test.do
 
   test "a general variable merged into an integer literal variable clashes with a float literal variable" $
     resultFromEmptyState (do
-      freshTypeVariables [AnyTypeDomain, IntegerLiteralDomain, FloatLiteralDomain]
-      unify inferenceTestSpan (TcVariable AnyTypeDomain 0) (TcVariable IntegerLiteralDomain 1)
-      unify inferenceTestSpan (TcVariable AnyTypeDomain 0) (TcVariable FloatLiteralDomain 2)) `shouldBe`
+      freshTypeVariables [GeneralTypeDomain, IntegerLiteralDomain, FloatLiteralDomain]
+      unify inferenceTestSpan (TcVariable GeneralTypeDomain 0) (TcVariable IntegerLiteralDomain 1)
+      unify inferenceTestSpan (TcVariable GeneralTypeDomain 0) (TcVariable FloatLiteralDomain 2)) `shouldBe`
       Left (typeMismatchMessage i32Type f64Type)
 
   -- Which of several merged variables stays open
 
   test "of two merged variables of one domain, the first created one stays open in either order" $
     ( variableStatesFromEmptyState (do
-        freshTypeVariables [AnyTypeDomain, AnyTypeDomain]
-        unify inferenceTestSpan (TcVariable AnyTypeDomain 0) (TcVariable AnyTypeDomain 1))
+        freshTypeVariables [GeneralTypeDomain, GeneralTypeDomain]
+        unify inferenceTestSpan (TcVariable GeneralTypeDomain 0) (TcVariable GeneralTypeDomain 1))
     , variableStatesFromEmptyState (do
-        freshTypeVariables [AnyTypeDomain, AnyTypeDomain]
-        unify inferenceTestSpan (TcVariable AnyTypeDomain 1) (TcVariable AnyTypeDomain 0)) ) `shouldBe`
+        freshTypeVariables [GeneralTypeDomain, GeneralTypeDomain]
+        unify inferenceTestSpan (TcVariable GeneralTypeDomain 1) (TcVariable GeneralTypeDomain 0)) ) `shouldBe`
       ( Right [(0, "open general"), (1, "merged into 0")]
       , Right [(0, "open general"), (1, "merged into 0")] )
 
   test "a variable created before two merged variables stays open when it is merged with them" $
     variableStatesFromEmptyState (do
-      freshTypeVariables [AnyTypeDomain, AnyTypeDomain, AnyTypeDomain]
-      unify inferenceTestSpan (TcVariable AnyTypeDomain 1) (TcVariable AnyTypeDomain 2)
-      unify inferenceTestSpan (TcVariable AnyTypeDomain 2) (TcVariable AnyTypeDomain 0)) `shouldBe`
+      freshTypeVariables [GeneralTypeDomain, GeneralTypeDomain, GeneralTypeDomain]
+      unify inferenceTestSpan (TcVariable GeneralTypeDomain 1) (TcVariable GeneralTypeDomain 2)
+      unify inferenceTestSpan (TcVariable GeneralTypeDomain 2) (TcVariable GeneralTypeDomain 0)) `shouldBe`
       Right [(0, "open general"), (1, "merged into 0"), (2, "merged into 1")]
 
   test "unifying two variables that were merged into others merges the open ones" $
     variableStatesFromEmptyState (do
-      freshTypeVariables [AnyTypeDomain, AnyTypeDomain, AnyTypeDomain, AnyTypeDomain]
-      unify inferenceTestSpan (TcVariable AnyTypeDomain 0) (TcVariable AnyTypeDomain 1)
-      unify inferenceTestSpan (TcVariable AnyTypeDomain 2) (TcVariable AnyTypeDomain 3)
-      unify inferenceTestSpan (TcVariable AnyTypeDomain 1) (TcVariable AnyTypeDomain 3)) `shouldBe`
+      freshTypeVariables [GeneralTypeDomain, GeneralTypeDomain, GeneralTypeDomain, GeneralTypeDomain]
+      unify inferenceTestSpan (TcVariable GeneralTypeDomain 0) (TcVariable GeneralTypeDomain 1)
+      unify inferenceTestSpan (TcVariable GeneralTypeDomain 2) (TcVariable GeneralTypeDomain 3)
+      unify inferenceTestSpan (TcVariable GeneralTypeDomain 1) (TcVariable GeneralTypeDomain 3)) `shouldBe`
       Right [(0, "open general"), (1, "merged into 0"), (2, "merged into 0"), (3, "merged into 2")]
 
   test "resolving a variable fixes every variable on the way directly to the open one" $
     variableStatesFromEmptyState (do
-      freshTypeVariables [AnyTypeDomain, AnyTypeDomain, AnyTypeDomain, AnyTypeDomain]
-      unify inferenceTestSpan (TcVariable AnyTypeDomain 3) (TcVariable AnyTypeDomain 2)
-      unify inferenceTestSpan (TcVariable AnyTypeDomain 2) (TcVariable AnyTypeDomain 1)
-      unify inferenceTestSpan (TcVariable AnyTypeDomain 1) (TcVariable AnyTypeDomain 0)
-      resolveTcTypeThroughFixedVariables (TcVariable AnyTypeDomain 3)) `shouldBe`
+      freshTypeVariables [GeneralTypeDomain, GeneralTypeDomain, GeneralTypeDomain, GeneralTypeDomain]
+      unify inferenceTestSpan (TcVariable GeneralTypeDomain 3) (TcVariable GeneralTypeDomain 2)
+      unify inferenceTestSpan (TcVariable GeneralTypeDomain 2) (TcVariable GeneralTypeDomain 1)
+      unify inferenceTestSpan (TcVariable GeneralTypeDomain 1) (TcVariable GeneralTypeDomain 0)
+      resolveTcTypeThroughFixedVariables (TcVariable GeneralTypeDomain 3)) `shouldBe`
       Right [(0, "open general"), (1, "merged into 0"), (2, "merged into 0"), (3, "merged into 0")]
 
   -- Merged quantum usage variables
@@ -437,7 +437,7 @@ runInferenceVariableTests = runTests $ Test.do
   test "a variable fixed behind a reference gives each qubit its value holds a quantum usage of its own to decide" $
     map (\typeAroundQbit =>
           resultFromEmptyState (do
-            freshTypeVariables [AnyTypeDomain]
+            freshTypeVariables [GeneralTypeDomain]
             unify inferenceTestSpan (TcReferenceType SharedBorrow openVariable) (TcReferenceType SharedBorrow (typeAroundQbit (TcPrimitiveType TypPrimQbit)))
             unifyAndReturnWhetherTypesMatch inferenceTestSpan False (typeAroundQbit linearQbitType) openVariable))
       [ id
@@ -469,13 +469,13 @@ runInferenceVariableTests = runTests $ Test.do
 
   test "defaulting leaves general variables open and returns the lowest-numbered one" $
     resultFromEmptyState (do
-      freshTypeVariables [IntegerLiteralDomain, AnyTypeDomain, FloatLiteralDomain, AnyTypeDomain]
+      freshTypeVariables [IntegerLiteralDomain, GeneralTypeDomain, FloatLiteralDomain, GeneralTypeDomain]
       defaultOpenVariables) `shouldBe`
       Right (Just 1)
 
   test "defaulting leaves the states of general variables unchanged" $
     variableStatesFromEmptyState (do
-      freshTypeVariables [IntegerLiteralDomain, AnyTypeDomain]
+      freshTypeVariables [IntegerLiteralDomain, GeneralTypeDomain]
       _ <- freshQuantumUsageVariable
       defaultOpenVariables) `shouldBe`
       Right [(0, "fixed type"), (1, "open general"), (2, "fixed quantum usage linear")]
@@ -484,20 +484,20 @@ runInferenceVariableTests = runTests $ Test.do
 
   test "defaulting fixes an open general variable that was given to a value of type `!` to `!`" $
     resultFromEmptyState (do
-      freshTypeVariables [AnyTypeDomain, AnyTypeDomain]
+      freshTypeVariables [GeneralTypeDomain, GeneralTypeDomain]
       recordVariableDefaultsToNever 0
       openGeneralVariableId <- defaultOpenVariables
-      defaultedType <- tcTypeToLeafType (TcVariable AnyTypeDomain 0)
+      defaultedType <- tcTypeToLeafType (TcVariable GeneralTypeDomain 0)
       pure (openGeneralVariableId, defaultedType)) `shouldBe`
       Right (Just 1, LeafNeverType)
 
   test "a variable that defaults to `!` keeps the type it was fixed to before" $
     resultFromEmptyState (do
-      freshTypeVariables [AnyTypeDomain]
+      freshTypeVariables [GeneralTypeDomain]
       recordVariableDefaultsToNever 0
-      unify inferenceTestSpan (TcPrimitiveType TypPrimU8) (TcVariable AnyTypeDomain 0)
+      unify inferenceTestSpan (TcPrimitiveType TypPrimU8) (TcVariable GeneralTypeDomain 0)
       openGeneralVariableId <- defaultOpenVariables
-      variableType <- tcTypeToLeafType (TcVariable AnyTypeDomain 0)
+      variableType <- tcTypeToLeafType (TcVariable GeneralTypeDomain 0)
       pure (openGeneralVariableId, variableType)) `shouldBe`
       Right (Nothing, u8Type)
 
@@ -509,8 +509,8 @@ runInferenceVariableTests = runTests $ Test.do
   test "two merged variables may become a slice only when both could" $
     ( sliceTypeOfTwoMergedVariables (freshTypeVariableThatMayBecomeSlice inferenceTestSpan) True
     , sliceTypeOfTwoMergedVariables (freshTypeVariableThatMayBecomeSlice inferenceTestSpan) False
-    , sliceTypeOfTwoMergedVariables (freshTypeVariable inferenceTestSpan AnyTypeDomain) True
-    , sliceTypeOfTwoMergedVariables (freshTypeVariable inferenceTestSpan AnyTypeDomain) False
+    , sliceTypeOfTwoMergedVariables (freshTypeVariable inferenceTestSpan GeneralTypeDomain) True
+    , sliceTypeOfTwoMergedVariables (freshTypeVariable inferenceTestSpan GeneralTypeDomain) False
     ) `shouldBe`
       ( Right (LeafSliceType i32Type)
       , Right (LeafSliceType i32Type)
@@ -520,7 +520,7 @@ runInferenceVariableTests = runTests $ Test.do
 
   test "a variable that may not become a slice keeps a later one that could from becoming one" $
     resultFromEmptyState (do
-      sizedType <- freshTypeVariable inferenceTestSpan AnyTypeDomain
+      sizedType <- freshTypeVariable inferenceTestSpan GeneralTypeDomain
       indexingResultType <- freshTypeVariableThatMayBecomeSlice inferenceTestSpan
       unify inferenceTestSpan sizedType indexingResultType
       unify inferenceTestSpan indexingResultType (TcSliceType (TcPrimitiveType TypPrimI32))) `shouldBe`
@@ -538,8 +538,8 @@ runInferenceVariableTests = runTests $ Test.do
 
   test "opening any other type leaves it as it is" $
     resultFromEmptyState (do
-      freshTypeVariables [AnyTypeDomain]
-      ignore (openTypeIfNever inferenceTestSpan (TcVariable AnyTypeDomain 0))
+      freshTypeVariables [GeneralTypeDomain]
+      ignore (openTypeIfNever inferenceTestSpan (TcVariable GeneralTypeDomain 0))
       openedTuple <- openTypeIfNever inferenceTestSpan (TcTupleType (TcNeverType ::: []))
       openGeneralVariableId <- defaultOpenVariables
       tupleType <- tcTypeToLeafType openedTuple
@@ -548,51 +548,51 @@ runInferenceVariableTests = runTests $ Test.do
 
   test "an error shows every open part that has a default as its default, without deciding it" $
     ( resultFromEmptyState (do
-        freshTypeVariables [AnyTypeDomain, IntegerLiteralDomain]
+        freshTypeVariables [GeneralTypeDomain, IntegerLiteralDomain]
         recordVariableDefaultsToNever 0
-        show <$> typeToShowInError (TcTupleType (TcVariable AnyTypeDomain 0 ::: [TcVariable IntegerLiteralDomain 1])))
+        show <$> typeToShowInError (TcTupleType (TcVariable GeneralTypeDomain 0 ::: [TcVariable IntegerLiteralDomain 1])))
     , variableStatesFromEmptyState (do
-        freshTypeVariables [AnyTypeDomain, IntegerLiteralDomain]
+        freshTypeVariables [GeneralTypeDomain, IntegerLiteralDomain]
         recordVariableDefaultsToNever 0
-        typeToShowInError (TcVariable AnyTypeDomain 0)) ) `shouldBe`
+        typeToShowInError (TcVariable GeneralTypeDomain 0)) ) `shouldBe`
       ( Right "(!, i32)"
       , Right [(0, "open general"), (1, "open integer")] )
 
   test "an error shows an open part that has no default as `_`" $
     resultFromEmptyState (do
-      freshTypeVariables [AnyTypeDomain]
-      show <$> typeToShowInError (TcArrayType (TcVariable AnyTypeDomain 0) 2)) `shouldBe`
+      freshTypeVariables [GeneralTypeDomain]
+      show <$> typeToShowInError (TcArrayType (TcVariable GeneralTypeDomain 0) 2)) `shouldBe`
       Right "[_; 2]"
 
   -- The occurs check
 
   test "a variable inside its own array type is an infinite type" $
     resultFromEmptyState (do
-      freshTypeVariables [AnyTypeDomain]
-      checkVariableDoesNotOccurInType inferenceTestSpan 0 (TcArrayType (TcVariable AnyTypeDomain 0) 2)) `shouldBe`
+      freshTypeVariables [GeneralTypeDomain]
+      checkVariableDoesNotOccurInType inferenceTestSpan 0 (TcArrayType (TcVariable GeneralTypeDomain 0) 2)) `shouldBe`
       Left (show (CannotInferType inferenceTestSpan))
 
   test "a variable inside its own function type is an infinite type" $
     resultFromEmptyState (do
-      freshTypeVariables [AnyTypeDomain]
-      checkVariableDoesNotOccurInType inferenceTestSpan 0 (TcFunctionType EffectClassical [] [TcVariable AnyTypeDomain 0] TcUnitType)) `shouldBe`
+      freshTypeVariables [GeneralTypeDomain]
+      checkVariableDoesNotOccurInType inferenceTestSpan 0 (TcFunctionType EffectClassical [] [TcVariable GeneralTypeDomain 0] TcUnitType)) `shouldBe`
       Left (show (CannotInferType inferenceTestSpan))
 
   test "the occurs check finds a variable merged with the one being fixed" $
     resultFromEmptyState (do
-      freshTypeVariables [AnyTypeDomain, AnyTypeDomain]
-      unify inferenceTestSpan (TcVariable AnyTypeDomain 0) (TcVariable AnyTypeDomain 1)
-      unify inferenceTestSpan (TcVariable AnyTypeDomain 0) (TcTupleType (TcUnitType ::: [TcVariable AnyTypeDomain 1]))) `shouldBe`
+      freshTypeVariables [GeneralTypeDomain, GeneralTypeDomain]
+      unify inferenceTestSpan (TcVariable GeneralTypeDomain 0) (TcVariable GeneralTypeDomain 1)
+      unify inferenceTestSpan (TcVariable GeneralTypeDomain 0) (TcTupleType (TcUnitType ::: [TcVariable GeneralTypeDomain 1]))) `shouldBe`
       Left (show (CannotInferType inferenceTestSpan))
 
   test "the occurs check accepts a type that contains another variable" $
     resultFromEmptyState (do
-      freshTypeVariables [AnyTypeDomain, AnyTypeDomain]
-      checkVariableDoesNotOccurInType inferenceTestSpan 0 (TcArrayType (TcVariable AnyTypeDomain 1) 2)) `shouldBe`
+      freshTypeVariables [GeneralTypeDomain, GeneralTypeDomain]
+      checkVariableDoesNotOccurInType inferenceTestSpan 0 (TcArrayType (TcVariable GeneralTypeDomain 1) 2)) `shouldBe`
       Right ()
 
   test "the occurs check accepts the variable itself" $
     resultFromEmptyState (do
-      freshTypeVariables [AnyTypeDomain]
-      checkVariableDoesNotOccurInType inferenceTestSpan 0 (TcVariable AnyTypeDomain 0)) `shouldBe`
+      freshTypeVariables [GeneralTypeDomain]
+      checkVariableDoesNotOccurInType inferenceTestSpan 0 (TcVariable GeneralTypeDomain 0)) `shouldBe`
       Right ()
