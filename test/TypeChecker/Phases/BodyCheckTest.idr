@@ -7043,6 +7043,97 @@ referenceJoinTests = Test.do
       , rejectedWith (TypeMismatch (array (ref (slice i32)) 3) (array (ref (array i32 2)) 3) (spanAt 1 109))
       ]
 
+  test "a repetition that is a later break value of a loop after values of type ! takes nothing from the type of the first break value" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = [return, loop { if c { break [s; 3]; } break [a; 3]; }]; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = [return, loop { if c { break [s; 3]; } break { [a; 3] }; }]; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = [return, loop { if c { break [s; 3]; } break { { let x = 1; [a; 3] } }; }]; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = [return, return, loop { if c { break [s; 3]; } break [a; 3]; }]; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = [loop { }, loop { if c { break [s; 3]; } break [a; 3]; }]; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = [return, loop { if c { break return; } if c { break [s; 3]; } break [a; 3]; }]; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = [return, loop { if c { break [s, s, s]; } break [a; 3]; }]; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = loop { if c { break return; } break loop { if c { break [s; 3]; } break [a; 3]; }; }; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (array (ref (slice i32)) 3) (array (ref (array i32 2)) 3) (spanAt 1 95))
+      , rejectedWith (TypeMismatch (array (ref (slice i32)) 3) (array (ref (array i32 2)) 3) (spanAt 1 97))
+      , rejectedWith (TypeMismatch (array (ref (slice i32)) 3) (array (ref (array i32 2)) 3) (spanAt 1 110))
+      , rejectedWith (TypeMismatch (array (ref (slice i32)) 3) (array (ref (array i32 2)) 3) (spanAt 1 103))
+      , rejectedWith (TypeMismatch (array (ref (slice i32)) 3) (array (ref (array i32 2)) 3) (spanAt 1 97))
+      , rejectedWith (TypeMismatch (array (ref (slice i32)) 3) (array (ref (array i32 2)) 3) (spanAt 1 118))
+      , rejectedWith (TypeMismatch (array (ref (slice i32)) 3) (array (ref (array i32 2)) 3) (spanAt 1 98))
+      , rejectedWith (TypeMismatch (array (ref (slice i32)) 3) (array (ref (array i32 2)) 3) (spanAt 1 122))
+      ]
+
+  test "a repetition that is a later break value of a loop after a value of still open type takes nothing from the type of the first break value" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = [{ return }, loop { if c { break [s; 3]; } break [a; 3]; }]; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = [loop { break return; }, loop { if c { break [s; 3]; } break [a; 3]; }]; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = [if c { return } else { return }, loop { if c { break [s; 3]; } break [a; 3]; }]; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let x = return; let t = [x, loop { if c { break [s; 3]; } break [a; 3]; }]; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let x = return; let t = [x, loop { if c { break [s; 3]; } break { [a; 3] }; }]; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { for k in [] { let t = [k, loop { if c { break [s; 3]; } break [a; 3]; }]; } }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (array (ref (slice i32)) 3) (array (ref (array i32 2)) 3) (spanAt 1 99))
+      , rejectedWith (TypeMismatch (array (ref (slice i32)) 3) (array (ref (array i32 2)) 3) (spanAt 1 111))
+      , rejectedWith (TypeMismatch (array (ref (slice i32)) 3) (array (ref (array i32 2)) 3) (spanAt 1 120))
+      , rejectedWith (TypeMismatch (array (ref (slice i32)) 3) (array (ref (array i32 2)) 3) (spanAt 1 106))
+      , rejectedWith (TypeMismatch (array (ref (slice i32)) 3) (array (ref (array i32 2)) 3) (spanAt 1 108))
+      , rejectedWith (TypeMismatch (array (ref (slice i32)) 3) (array (ref (array i32 2)) 3) (spanAt 1 104))
+      ]
+
+  test "a repetition in any other part of a later break value of such a loop takes the type of that part of the first break value" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = [return, loop { if c { break [s; 3]; } break if c { [a; 3] } else { [a; 3] }; }]; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = [return, loop { if c { break [s; 3]; } break loop { break [a; 3]; }; }]; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = [return, loop { if c { break ([s; 3], 1); } break ([a; 3], 1); }]; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = [return, loop { if c { break &[s; 3]; } break &[a; 3]; }]; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = [return, loop { if c { break [[s; 3], [s; 3]]; } break [[a; 3], [a; 3]]; }]; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let x = return; let t = [x, loop { if c { break [s; 3]; } break if c { [a; 3] } else { [a; 3] }; }]; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let x = return; let t = [x, loop { if c { break [s; 3]; } break loop { break [a; 3]; }; }]; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let x = return; let t = [x, loop { if c { break ([s; 3], 1); } break ([a; 3], 1); }]; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let x = return; let t = [x, loop { if c { break &[s; 3]; } break &[a; 3]; }]; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let x = return; let t = [x, loop { if c { break [[s; 3], [s; 3]]; } break [[a; 3], [a; 3]]; }]; }"
+      ] `shouldBe` replicate 10 accepted
+
+  -- The type of `x` is still open where the loop begins, and is decided before the break.
+  test "a repetition that is the first break value of a loop takes nothing from an earlier value whose type the loop itself decides" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(a: &[i32; 2]) { let x = return; let t = [x, loop { let _: [&[i32]; 3] = x; break [a; 3]; }]; }"
+      , "fn f(a: &[i32; 2]) { let x = return; let t = [x, loop { let _: [&[i32]; 3] = x; break { [a; 3] }; }]; }"
+      , "fn f(a: &[i32; 2]) { for k in [] { let t = [k, loop { let _: [&[i32]; 3] = k; break [a; 3]; }]; } }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (array (ref (slice i32)) 3) (array (ref (array i32 2)) 3) (spanAt 1 87))
+      , rejectedWith (TypeMismatch (array (ref (slice i32)) 3) (array (ref (array i32 2)) 3) (spanAt 1 89))
+      , rejectedWith (TypeMismatch (array (ref (slice i32)) 3) (array (ref (array i32 2)) 3) (spanAt 1 85))
+      ]
+
+  test "the first break value of a loop still takes the type of an earlier value in its other parts, or when that type is decided before the loop" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(a: &[i32; 2]) { let x = return; let t = [x, loop { let _: [&[i32]; 3] = x; break [a, a, a]; }]; }"
+      , "fn f(a: &[i32; 2]) { let x = return; let t = [x, loop { let _: [&[i32]; 3] = x; break if true { [a; 3] } else { [a; 3] }; }]; }"
+      , "fn f(a: &[i32; 2]) { let x = return; let _: [&[i32]; 3] = x; let t = [x, loop { break [a; 3]; }]; }"
+      ] `shouldBe` replicate 3 accepted
+
+  test "a repetition that is a later break value of a loop takes the type of the value before the loop when that type is known or open only in part" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = [return, [s; 3], loop { if c { break [s; 3]; } break [a; 3]; }]; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let x = return; let t = [[x; 3], loop { if c { break [s; 3]; } break [a; 3]; }]; }"
+      ] `shouldBe` replicate 2 accepted
+
+  test "a repetition that is a later break value of a loop after a value of type ! still joins with the first one of the same type" $
+    map (bimap show (localBindingTypes "t") . signaturesAndBodiesTables)
+      [ "fn f(c: bool) { let t = [return, loop { if c { break [1u8; 2]; } break [2; 2]; }]; }"
+      , "fn f(c: bool) { let t = [return, loop { if c { break [1u8; 2]; } break { [2; 2] }; }]; }"
+      ] `shouldBe` replicate 2 (Right [array (array u8 2) 2])
+
+  test "references in a loop after a value of type ! or of still open type join in either direction" $
+    map (bimap show (localBindingTypes "t") . signaturesAndBodiesTables)
+      [ "fn f(c: bool, m: &mut i32, s: &i32) { let t = [return, loop { if c { break m; } break s; }]; }"
+      , "fn f(c: bool, m: &mut i32, s: &i32) { let t = [return, loop { if c { break s; } break m; }]; }"
+      , "fn f(c: bool, m: &mut i32, s: &i32) { let x = return; let t = [x, loop { if c { break m; } break s; }]; }"
+      , "fn f(c: bool, m: &mut i32, s: &i32) { let x = return; let t = [x, loop { if c { break s; } break m; }]; }"
+      ] `shouldBe` replicate 4 (Right [array (ref i32) 2])
+
   test "a repetition in any other part of a later array element or break value takes the type of that part of the first one" $
     map signaturesAndBodiesOutcome
       [ "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = [[s; 3], if c { [a; 3] } else { { [a; 3] } }]; }"

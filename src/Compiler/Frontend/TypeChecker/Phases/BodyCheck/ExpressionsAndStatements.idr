@@ -631,7 +631,7 @@ mutual
             (Just value, ValueLoopWithTypeExpectation earlierBreakValues NoTypeExpected aBreakHasBeenSeen) =>
               case (earlierBreakValues.typeOfFirstValue, aBreakHasBeenSeen) of
                 (TcNeverType, False) => inferExpression NoTypeExpected (assert_smaller breakValue value)
-                (typeOfFirstValue, _) => inferLaterJoinedValue typeOfFirstValue (assert_smaller breakValue value) {aRepetitionIsTypedByItself = False}
+                (typeOfFirstValue, _) => inferLaterJoinedValue typeOfFirstValue (assert_smaller breakValue value) {aRepetitionIsTypedByItself = True}
             (Just _, ValueLoopWithTypeExpectation _ ConditionExpected _) => notImplemented __FILE__ {function = "inferBreakType"} {feature = "a break value in a condition"}
             (Just _, UnitLoop) => unreachable __FILE__ {function = "inferBreakType"} {reason = "a break value in a while or for was not reported"}
         traverse_ (checkUnaryOperationsWhereTypeIsExpected False) breakValue
@@ -976,10 +976,12 @@ mutual
   ||| value of a `loop` without a suggested type, takes nothing from the first value, and
   ||| neither does one that is the final expression of a block there: with `s: &[i32]` and
   ||| `a: &[i32; 2]`, `[[s; 2], [a; 2]]` is a TypeMismatch at `[a; 2]`, though
-  ||| `[[s, s], [a, a]]` is accepted. These callers set `aRepetitionIsTypedByItself`. A
-  ||| repetition in any other part of a later value, such as a branch of an `if`, or in a
-  ||| `break` value of a `loop` with a suggested type, is checked against the type that the
-  ||| first value has there.
+  ||| `[[s, s], [a, a]]` is accepted. The same holds in a `loop` whose suggested type tells
+  ||| nothing, since it is `!` or still open as a whole: in `[return, loop { if c { break
+  ||| [s; 2]; } break [a; 2]; }]`, `[a; 2]` is a TypeMismatch too. These callers set
+  ||| `aRepetitionIsTypedByItself`. A repetition in any other part of a later value, such as
+  ||| a branch of an `if`, or in a `break` value of a `loop` with any other suggested type, is
+  ||| checked against the type that the first value has there.
   inferLaterJoinedValue : (firstValueType : TcType) -> (laterValue : ResolvedExpr) -> (aRepetitionIsTypedByItself : Bool) -> StateT TypeCheckerState (Either CheckFailure) TcType
   inferLaterJoinedValue firstValueType laterValue@(MkAstNode valueInfo _ valueNode) aRepetitionIsTypedByItself = do
     completePendingOperations
@@ -990,7 +992,10 @@ mutual
     case valueNode of
       ExprLoop loopBody => do
         let suggestedValues = MkValuesJoinedSoFar {commonType = resolvedFirstValueType} {typeOfFirstValue = resolvedFirstValueType} {values = []}
-        let expectedOfBreakValues = if firstValueTypeIsExpectedOfParts then TypeExpected resolvedFirstValueType else NoTypeExpected
+        let expectedOfBreakValues =
+              case resolvedFirstValueType of
+                TcVariable GeneralTypeDomain _ => NoTypeExpected
+                _ => if firstValueTypeIsExpectedOfParts then TypeExpected resolvedFirstValueType else NoTypeExpected
         loopType <- inferLoopType (ValueLoopWithTypeExpectation suggestedValues expectedOfBreakValues False) valueInfo.span loopBody
         recordExpressionType valueInfo.nodeId loopType
         pure loopType
