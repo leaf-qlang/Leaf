@@ -364,6 +364,8 @@ mutual
               referenceTypesBorrowedThrough <- referenceTypesToReachPlace operand
               recordAccessThroughReferencesCheck (MutableBorrowThroughReferencesCheck expressionInfo.span referenceTypesBorrowedThrough)
             pure referenceType
+      ExprBinary (MkAstNode _ _ BinaryLogicalAnd) left right => inferLogicalOperationType left right
+      ExprBinary (MkAstNode _ _ BinaryLogicalOr) left right => inferLogicalOperationType left right
       ExprBinary (MkAstNode _ _ binaryOperator) left right => inferBinaryOperationType expressionInfo binaryOperator left right
       ExprRange maybeStart (MkAstNode _ _ rangeOperator) maybeEnd => inferRangeType maybeStart rangeOperator maybeEnd
       ExprCast operand target => do
@@ -573,26 +575,32 @@ mutual
             elementType <- openTypeIfNever arrayInfo.span joinedElements.commonType
             pure (TcArrayType elementType (length elements))
 
-  ||| The right operand of `&&` and `||` may not run, so, as in Rust, the path after the
-  ||| operator has diverged only when it had diverged after the left operand.
+  ||| `a && b` and `a || b` need two `bool` operands and are `bool`; `bit` is not accepted. As
+  ||| in Rust, the left operand must be a `bool` before the right one is typed: with `x: i32`,
+  ||| `x && { x }` is an error at the first `x`. An operand of type `!` never produces a value,
+  ||| so it fits `bool`, as in `c || return false`. The right operand may not run, so the path
+  ||| after the operator has diverged only when it had diverged after the left operand.
+  inferLogicalOperationType : (left : ResolvedExpr) -> (right : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
+  inferLogicalOperationType left right = do
+    checkExpression (TcPrimitiveType TypPrimBool) left
+    checkerStateAfterLeftOperand <- get
+    checkExpression (TcPrimitiveType TypPrimBool) right
+    setCurrentPathDiverges checkerStateAfterLeftOperand.inferenceState.currentPathDiverges
+    pure (TcPrimitiveType TypPrimBool)
+
+  ||| The type of `a op b` for an operator other than `&&` and `||`. As in Rust, an operand of
+  ||| type `!` of a comparison has an open type, which defaults to `!`. A right one takes the
+  ||| type that the left one compares with, as in `c == return`. A left one decides nothing
+  ||| before that default, so `(return) == x` leaves the type of `x` to other code, and is an
+  ||| error when that gives it another type than `!`.
   inferBinaryOperationType : (operationInfo : AstInfo) -> BinaryOperator -> (left : ResolvedExpr) -> (right : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
   inferBinaryOperationType operationInfo binaryOperator left right = do
-    let operandsAreExpectedToBeBool = binaryOperator `elem` [BinaryLogicalAnd, BinaryLogicalOr]
     let operandsAreCompared = binaryOperator `elem` [BinaryEqual, BinaryNotEqual, BinaryLess, BinaryLessEqual, BinaryGreater, BinaryGreaterEqual]
-    -- As in Rust, an operand of type `!` of a comparison has an open type, which defaults to
-    -- `!`. A right one takes the type that the left one compares with, as in `c == return`. A
-    -- left one decides nothing before that default, so `(return) == x` leaves the type of `x`
-    -- to other code, and is an error when that gives it another type than `!`.
+    inferredLeftType <- inferExpression NoTypeExpected left
     leftType : TcType <-
-      if operandsAreExpectedToBeBool
-        then inferOperandOfLogicalOperation left
-        else do
-          inferredLeftType <- inferExpression NoTypeExpected left
-          if operandsAreCompared
-            then openTypeIfNever left.astInfo.span inferredLeftType
-            else pure inferredLeftType
-    checkerStateAfterLeftOperand <- get
-    let pathDivergedAfterLeftOperand = checkerStateAfterLeftOperand.inferenceState.currentPathDiverges
+      if operandsAreCompared
+        then openTypeIfNever left.astInfo.span inferredLeftType
+        else pure inferredLeftType
     resolvedLeftType <- resolveTcTypeThroughFixedVariables leftType
     maybeTypeToCheckRightAgainst : Maybe TcType <- if operandsAreCompared then typeRightOperandOfComparisonIsCheckedAgainst binaryOperator right.astInfo.span resolvedLeftType else pure Nothing
     rightType : TcType <-
@@ -600,24 +608,12 @@ mutual
         Just expectedRightType => do
           checkExpression expectedRightType right
           pure expectedRightType
-        Nothing =>
-          if operandsAreExpectedToBeBool
-            then inferOperandOfLogicalOperation right
-            else do
-              inferredRightType <- inferExpressionWhereOpenTypeIsExpected right
-              if operandsAreCompared
-                then openTypeIfNever right.astInfo.span inferredRightType
-                else pure inferredRightType
-    when operandsAreExpectedToBeBool $
-      setCurrentPathDiverges pathDivergedAfterLeftOperand
+        Nothing => do
+          inferredRightType <- inferExpressionWhereOpenTypeIsExpected right
+          if operandsAreCompared
+            then openTypeIfNever right.astInfo.span inferredRightType
+            else pure inferredRightType
     applyTypingRule (BinaryOperationRule operationInfo.span (show binaryOperator) binaryOperator leftType rightType)
-    where
-      -- The operator's rule tells whether the operand itself is a `bool`.
-      inferOperandOfLogicalOperation : (operand : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
-      inferOperandOfLogicalOperation operand = do
-        operandType <- inferExpression (TypeExpected (TcPrimitiveType TypPrimBool)) operand
-        giveExpectedTypeToOpenType operand.astInfo.span (TcPrimitiveType TypPrimBool) operandType
-        pure operandType
 
   ||| As in Rust, both endpoints have one type, the range's element type: the end is
   ||| checked against the start's type. Endpoints may have any type; `for` and
@@ -1122,14 +1118,18 @@ mutual
   ||| Checks an expression against an expected type and records the expression's own type.
   ||| inferExpression passes the expected type into the expression's parts, and the expression's
   ||| own type must then fit it, as coerceExpressionToExpectedType says. A coercion or a join
-  ||| just before may have decided the operand types of earlier operations, so these are
-  ||| completed before the expected type is read: with `a: [&[i32]; 1]`, a `k` whose type is open
-  ||| and `let mut t = (k, a[k]);`, the `u` in `t = (u, if c { &[1] } else { &[1, 2] });`
-  ||| decides the type of `k`, and so the one expected of the `if`.
+  ||| just before may have decided the operand types of earlier operations. Where a part of the
+  ||| expected type is open, these are completed before it is read: with `a: [&[i32]; 1]`, a `k`
+  ||| whose type is open and `let mut t = (k, a[k]);`, the `u` in
+  ||| `t = (u, if c { &[1] } else { &[1, 2] });` decides the type of `k`, and so the one
+  ||| expected of the `if`. Otherwise they tell nothing about the expected type, so, as in Rust,
+  ||| they wait for the first part of the expression that completes them, and with `a: [i32; 1]`
+  ||| and `let x = a[k];`, `k && {}` is an error at `{}`.
   export
   checkExpression : (expected : TcType) -> ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) ()
   checkExpression expectedType resolvedExpression = do
-    completePendingOperations
+    expectedTypeIsKnown <- typeHoldsNoOpenGeneralVariable expectedType
+    unless expectedTypeIsKnown completePendingOperations
     expressionType <- inferExpression (TypeExpected expectedType) resolvedExpression
     coerceExpressionToExpectedType expectedType resolvedExpression expressionType
 

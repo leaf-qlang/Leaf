@@ -14,6 +14,7 @@ import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Token
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Unification
 import Compiler.Frontend.TypeChecker.TypeError
+import Compiler.Helper
 
 %default total
 
@@ -178,23 +179,6 @@ typeBitwiseOperation writtenOperator operationSpan leftType rightType = do
     TcVariable IntegerLiteralDomain _ => pure (GivesType resolvedOperandType)
     TcVariable FloatLiteralDomain _ => reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
     _ => reportInvalidBinaryOperands writtenOperator operationSpan leftValueType rightValueType
-
-||| `a && b` and `a || b` need two `bool` operands and are `bool`; `bit` is not accepted.
-||| As in Rust, an operand of type `!` is accepted: it never produces a value, so it fits
-||| `bool`, as in `c || return false`.
-typeLogicalOperation : BinaryOperator -> (operationSpan : SourceSpan) -> (leftType : TcType) -> (rightType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TypingRuleAnswer
-typeLogicalOperation logicalOperator operationSpan leftType rightType = do
-  resolvedLeftType <- resolveTcTypeThroughFixedVariables leftType
-  resolvedRightType <- resolveTcTypeThroughFixedVariables rightType
-  let isBoolOrNever : TcType -> Bool
-      isBoolOrNever resolvedOperandType =
-        case resolvedOperandType of
-          TcPrimitiveType TypPrimBool => True
-          TcNeverType => True
-          _ => False
-  if isBoolOrNever resolvedLeftType && isBoolOrNever resolvedRightType
-    then pure (GivesType (TcPrimitiveType TypPrimBool))
-    else reportInvalidBinaryOperands (show logicalOperator) operationSpan leftType rightType
 
 ||| The left operand's type, with a fresh variable in place of a general variable that it
 ||| reaches through references alone. As in Rust, two references compare by `<`, `<=`, `>` and
@@ -385,20 +369,13 @@ decideOpenRightOperandOfComparison comparisonOperator operationSpan resolvedLeft
             _ => pure ()
 
 ||| Decides the open operand types that the operator itself decides, and returns whether both
-||| operand types are then known. An open operand of `&&` and `||` becomes `bool`, and neither
-||| takes a reference, whatever it refers to, so nothing is left open. What a comparison
-||| decides, decideOpenRightOperandOfComparison says. A comparison compares the parts of its
-||| operands too, so it needs every part of their types. As in Rust, every other operator
-||| leaves an open operand to other code: `x + v[i]` with `x: i32` may add an `i32` or a
-||| `&i32`.
+||| operand types are then known. What a comparison decides, decideOpenRightOperandOfComparison
+||| says. A comparison compares the parts of its operands too, so it needs every part of their
+||| types. As in Rust, every other operator leaves an open operand to other code: `x + v[i]`
+||| with `x: i32` may add an `i32` or a `&i32`.
 decideOpenOperandTypesAndReturnWhetherBothAreKnown : BinaryOperator -> (operationSpan : SourceSpan) -> (leftType : TcType) -> (rightType : TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
 decideOpenOperandTypesAndReturnWhetherBothAreKnown binaryOperator operationSpan leftType rightType = do
-  if binaryOperator `elem` [BinaryLogicalAnd, BinaryLogicalOr]
-    then do
-      giveExpectedTypeToOpenType operationSpan (TcPrimitiveType TypPrimBool) leftType
-      giveExpectedTypeToOpenType operationSpan (TcPrimitiveType TypPrimBool) rightType
-      pure True
-    else if binaryOperator `elem` [BinaryEqual, BinaryNotEqual, BinaryLess, BinaryLessEqual, BinaryGreater, BinaryGreaterEqual]
+  if binaryOperator `elem` [BinaryEqual, BinaryNotEqual, BinaryLess, BinaryLessEqual, BinaryGreater, BinaryGreaterEqual]
     then do
       resolvedLeftType <- resolveTcTypeThroughFixedVariables leftType
       resolvedRightType <- resolveTcTypeThroughFixedVariables rightType
@@ -411,7 +388,8 @@ decideOpenOperandTypesAndReturnWhetherBothAreKnown binaryOperator operationSpan 
       rightTypeIsKnown <- operandTypeIsKnown rightType
       pure (leftTypeIsKnown && rightTypeIsKnown)
 
-||| The type of `a op b`. The operation waits while an operand's type is open.
+||| The type of `a op b`. The operation waits while an operand's type is open. The operands of
+||| `&&` and `||` are checked against `bool` where they are typed, so these have no rule here.
 export
 typeBinaryOperation : (writtenOperator : String) -> BinaryOperator -> (operationSpan : SourceSpan) -> (leftType : TcType) -> (rightType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TypingRuleAnswer
 typeBinaryOperation writtenOperator binaryOperator operationSpan leftType rightType = do
@@ -427,8 +405,8 @@ typeBinaryOperation writtenOperator binaryOperator operationSpan leftType rightT
         BinaryBitAnd => typeBitwiseOperation writtenOperator operationSpan leftType rightType
         BinaryBitOr => typeBitwiseOperation writtenOperator operationSpan leftType rightType
         BinaryBitXor => typeBitwiseOperation writtenOperator operationSpan leftType rightType
-        BinaryLogicalAnd => typeLogicalOperation binaryOperator operationSpan leftType rightType
-        BinaryLogicalOr => typeLogicalOperation binaryOperator operationSpan leftType rightType
+        BinaryLogicalAnd => unreachable __FILE__ {function = "typeBinaryOperation"} {reason = "the traversal checks the operands of && against bool"}
+        BinaryLogicalOr => unreachable __FILE__ {function = "typeBinaryOperation"} {reason = "the traversal checks the operands of || against bool"}
         BinaryEqual => typeComparisonOperation binaryOperator operationSpan leftType rightType
         BinaryNotEqual => typeComparisonOperation binaryOperator operationSpan leftType rightType
         BinaryGreater => typeComparisonOperation binaryOperator operationSpan leftType rightType
