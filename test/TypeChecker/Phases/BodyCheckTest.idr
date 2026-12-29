@@ -2,6 +2,7 @@ module TypeChecker.Phases.BodyCheckTest
 
 import Data.List
 import Data.SortedMap
+import Data.String
 import Compiler.Frontend.ASTData
 import TestFramework
 
@@ -242,6 +243,10 @@ literalTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let x: u8 = -1; }"
       `shouldBe` rejectedWith (InvalidUnaryOperand "-" u8 (spanAt 1 22))
 
+  test "a negated literal that cannot take its annotated type is reported before an error in a later statement" $
+    signaturesAndBodiesOutcome "fn f() { let x: u8 = -1; let y: bool = 1; }"
+      `shouldBe` rejectedWith (InvalidUnaryOperand "-" u8 (spanAt 1 22))
+
   test "a negated usize or bit literal is rejected, even for zero" $
     (signaturesAndBodiesOutcome "fn f() { let x: usize = -0; }", signaturesAndBodiesOutcome "fn f() { let b: bit = -1; }")
       `shouldBe` (rejectedWith (InvalidUnaryOperand "-" usize (spanAt 1 25)), rejectedWith (InvalidUnaryOperand "-" bit (spanAt 1 23)))
@@ -300,6 +305,34 @@ describeCallResolutions typeTables = map describeCallResolution (values typeTabl
     describeCallResolution : CallResolution -> String
     describeCallResolution (MkCallResolution callee argumentPassing) =
       describeCallee callee ++ ", arguments " ++ show (map describeArgumentPassing argumentPassing)
+
+||| The type recorded for each expression of a body, in node order, so that a test can compare
+||| every type and coercion at once. An expression comes before its parts, but after its first
+||| part when it starts with that part, as an operation, a cast, a range and a place in a
+||| tuple or an array do. An array length is an expression too, also in an annotation. The
+||| type of an expression that is coerced is followed by the names of its coercions:
+||| `"&[i32; 2] (ArrayToSlice 2)"`. The program is one function whose body has no final
+||| expression, so desugaring appends a `return ();` to it. The nodes of that `return` come
+||| before those of the body, and are left out.
+describeTypesAndCoercionsInBody : TypeTables -> List String
+describeTypesAndCoercionsInBody typeTables =
+  map describeExpression (drop 1 (dropWhile (\(_, expressionType) => expressionType /= unit) (Data.SortedMap.toList typeTables.expressionTypes)))
+  where
+    describeCoercion : Coercion -> String
+    describeCoercion (ArrayToSlice arrayLength) = "ArrayToSlice " ++ show arrayLength
+    describeCoercion MutableToSharedReference = "MutableToSharedReference"
+    describeCoercion ReferenceToInnerReference = "ReferenceToInnerReference"
+    describeCoercion BitToBool = "BitToBool"
+    describeCoercion Reborrow = "Reborrow"
+
+    describeExpression : (NodeId, LeafType) -> String
+    describeExpression (nodeId, expressionType) =
+      case lookup nodeId typeTables.coercions of
+        Nothing => show expressionType
+        Just coercions => show expressionType ++ " (" ++ joinBy ", " (map describeCoercion coercions) ++ ")"
+
+typesAndCoercionsInBody : String -> Either String (List String)
+typesAndCoercionsInBody program = bimap show describeTypesAndCoercionsInBody (signaturesAndBodiesTables program)
 
 -- Param and string literals
 paramAndStringTests : List TestResult
@@ -3775,6 +3808,137 @@ conditionalTests = Test.do
     bimap show recordedCoercionsAreOneBitToBool (signaturesAndBodiesTables "fn f(b: bit) { if b { } }")
       `shouldBe` Right True
 
+  -- The coercion belongs to the whole condition, not to the value inside it.
+  test "a bit that a block, an if or a loop gives an if condition is coerced at the condition, also under a !" $
+    map typesAndCoercionsInBody
+      [ "fn f(b: bit) { if { b } { }; }"
+      , "fn f(b: bit) { if !{ b } { }; }"
+      , "fn f(c: bool, b: bit, d: bit) { if if c { b } else { d } { }; }"
+      , "fn f(c: bool, b: bit, d: bit) { if !if c { b } else { d } { }; }"
+      , "fn f(b: bit) { if loop { break b; } { }; }"
+      , "fn f(b: bit) { if !loop { break b; } { }; }"
+      ] `shouldBe`
+      [ Right ["()", "()", "bit (BitToBool)", "bit"]
+      , Right ["()", "()", "bit (BitToBool)", "bit", "bit"]
+      , Right ["()", "()", "bit (BitToBool)", "bool", "bit", "bit"]
+      , Right ["()", "()", "bit (BitToBool)", "bit", "bool", "bit", "bit"]
+      , Right ["()", "()", "bit (BitToBool)", "!", "bit"]
+      , Right ["()", "()", "bit (BitToBool)", "bit", "!", "bit"]
+      ]
+
+  test "a bit that a block, an if or a loop gives a while condition is coerced at the condition, also under a !" $
+    map typesAndCoercionsInBody
+      [ "fn f(b: bit) { while { b } { }; }"
+      , "fn f(b: bit) { while !{ b } { }; }"
+      , "fn f(c: bool, b: bit, d: bit) { while if c { b } else { d } { }; }"
+      , "fn f(c: bool, b: bit, d: bit) { while !if c { b } else { d } { }; }"
+      , "fn f(b: bit) { while loop { break b; } { }; }"
+      , "fn f(b: bit) { while !loop { break b; } { }; }"
+      ] `shouldBe`
+      [ Right ["()", "bit (BitToBool)", "bit"]
+      , Right ["()", "bit (BitToBool)", "bit", "bit"]
+      , Right ["()", "bit (BitToBool)", "bool", "bit", "bit"]
+      , Right ["()", "bit (BitToBool)", "bit", "bool", "bit", "bit"]
+      , Right ["()", "bit (BitToBool)", "!", "bit"]
+      , Right ["()", "bit (BitToBool)", "bit", "!", "bit"]
+      ]
+
+  test "a bit that reaches a condition through a block, an if, a loop and a ! inside each other is coerced at the condition" $
+    typesAndCoercionsInBody "fn f(c: bool, b: bit, d: bit) { if { if c { !{ b } } else { loop { break d; } } } { }; }"
+      `shouldBe` Right ["()", "()", "bit (BitToBool)", "bit", "bool", "bit", "bit", "bit", "bit", "!", "bit"]
+
+  test "a bit is not coerced to the bool that a let expects, or to that of an earlier element" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(b: bit) { let c: bool = b; }"
+      , "fn f(b: bit) { let c: bool = { b }; }"
+      , "fn f(b: bit, d: bool) { let c: bool = if d { b } else { b }; }"
+      , "fn f(b: bit) { let c: bool = loop { break b; }; }"
+      , "fn f(b: bit) { let c = [true, { b }]; }"
+      , "fn f(b: bit) { let c = [true, loop { break b; }]; }"
+      , "fn f(b: bit) { if { let c: bool = b; c } { }; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch bool bit (spanAt 1 30))
+      , rejectedWith (TypeMismatch bool bit (spanAt 1 32))
+      , rejectedWith (TypeMismatch bool bit (spanAt 1 46))
+      , rejectedWith (TypeMismatch bool bit (spanAt 1 43))
+      , rejectedWith (TypeMismatch bool bit (spanAt 1 31))
+      , rejectedWith (TypeMismatch bool bit (spanAt 1 44))
+      , rejectedWith (TypeMismatch bool bit (spanAt 1 35))
+      ]
+
+  test "a bit condition is coerced where nothing is expected of the if, where a type is, and where the if joins an earlier value" $
+    map typesAndCoercionsInBody
+      [ "fn f(b: bit) { let t = if { b } { 1 } else { 2 }; }"
+      , "fn f(b: bit) { let t: u8 = if { b } { 1 } else { 2 }; }"
+      , "fn f(b: bit, r: &i32) { let t = [r, if { b } { r } else { r }]; }"
+      ] `shouldBe`
+      [ Right ["i32", "bit (BitToBool)", "bit", "i32", "i32"]
+      , Right ["u8", "bit (BitToBool)", "bit", "u8", "u8"]
+      , Right ["[&i32; 2]", "&i32", "&i32", "bit (BitToBool)", "bit", "&i32", "&i32"]
+      ]
+
+  test "the branches or the break values that give a condition its value may not mix a bool and a bit" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, b: bit) { if if c { true } else { b } { } }"
+      , "fn f(c: bool, b: bit) { if if c { b } else { true } { } }"
+      , "fn f(c: bool, b: bit) { if loop { if c { break true; } break b; } { } }"
+      , "fn f(c: bool, b: bit) { if loop { if c { break b; } break true; } { } }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch bool bit (spanAt 1 49))
+      , rejectedWith (TypeMismatch bit bool (spanAt 1 46))
+      , rejectedWith (TypeMismatch bool bit (spanAt 1 62))
+      , rejectedWith (TypeMismatch bit bool (spanAt 1 59))
+      ]
+
+  test "an unsuffixed integer that a block, an if or a loop gives a condition may still become a bit" $
+    map typesAndCoercionsInBody
+      [ "fn f() { let x = 1; if { x } { }; let b: bit = x; }"
+      , "fn f() { let x = 1; if !{ x } { }; let b: bit = x; }"
+      , "fn f(c: bool) { let x = 1; if if c { x } else { x } { }; let b: bit = x; }"
+      , "fn f(c: bool) { let x = 1; if !if c { x } else { x } { }; let b: bit = x; }"
+      , "fn f() { let x = 1; if loop { break x; } { }; let b: bit = x; }"
+      , "fn f() { let x = 1; if !loop { break x; } { }; let b: bit = x; }"
+      ] `shouldBe`
+      [ Right ["bit", "()", "()", "bit (BitToBool)", "bit", "bit"]
+      , Right ["bit", "()", "()", "bit (BitToBool)", "bit", "bit", "bit"]
+      , Right ["bit", "()", "()", "bit (BitToBool)", "bool", "bit", "bit", "bit"]
+      , Right ["bit", "()", "()", "bit (BitToBool)", "bit", "bool", "bit", "bit", "bit"]
+      , Right ["bit", "()", "()", "bit (BitToBool)", "!", "bit", "bit"]
+      , Right ["bit", "()", "()", "bit (BitToBool)", "bit", "!", "bit", "bit"]
+      ]
+
+  test "a condition makes the open type of a value that a block, an if or a loop gives it bool" $
+    map typesAndCoercionsInBody
+      [ "fn f(i: usize) { let v = []; if { v[i] } { }; }"
+      , "fn f(i: usize) { let v = []; if !{ v[i] } { }; }"
+      , "fn f(i: usize, c: bool) { let v = []; if if c { v[i] } else { v[i] } { }; }"
+      , "fn f(i: usize, c: bool) { let v = []; if !if c { v[i] } else { v[i] } { }; }"
+      , "fn f(i: usize) { let v = []; if loop { break v[i]; } { }; }"
+      , "fn f(i: usize) { let v = []; if !loop { break v[i]; } { }; }"
+      ] `shouldBe`
+      [ Right ["[bool; 0]", "()", "()", "bool", "[bool; 0]", "bool", "usize"]
+      , Right ["[bool; 0]", "()", "()", "bool", "bool", "[bool; 0]", "bool", "usize"]
+      , Right ["[bool; 0]", "()", "()", "bool", "bool", "[bool; 0]", "bool", "usize", "[bool; 0]", "bool", "usize"]
+      , Right ["[bool; 0]", "()", "()", "bool", "bool", "bool", "[bool; 0]", "bool", "usize", "[bool; 0]", "bool", "usize"]
+      , Right ["[bool; 0]", "()", "()", "bool", "!", "[bool; 0]", "bool", "usize"]
+      , Right ["[bool; 0]", "()", "()", "bool", "bool", "!", "[bool; 0]", "bool", "usize"]
+      ]
+
+  test "a condition whose value never finishes is a bool, a loop without a break is !, and a bit in another branch makes it a bit" $
+    map typesAndCoercionsInBody
+      [ "fn f() { if { return } { }; }"
+      , "fn f(c: bool) { if if c { return } else { return } { }; }"
+      , "fn f() { if loop { break return; } { }; }"
+      , "fn f() { if loop { return; } { }; }"
+      , "fn f(c: bool, b: bit) { if if c { return } else { b } { }; }"
+      ] `shouldBe`
+      [ Right ["()", "()", "bool", "!", "()"]
+      , Right ["()", "()", "bool", "bool", "!", "()", "!", "()"]
+      , Right ["()", "()", "bool", "!", "!", "()"]
+      , Right ["()", "()", "!", "!", "()"]
+      , Right ["()", "()", "bit (BitToBool)", "bool", "!", "()", "bit"]
+      ]
+
   test "an unsuffixed integer literal that defaults to i32 is not a condition" $
     signaturesAndBodiesOutcome "fn f() { if 1 { } }"
       `shouldBe` rejectedWith (InvalidConditionType "if" i32 (spanAt 1 13))
@@ -6751,9 +6915,84 @@ referenceJoinTests = Test.do
     signaturesAndBodiesOutcome "fn f() { let a = [&[1, 2], &[3]]; }"
       `shouldBe` rejectedWith (TypeMismatch (ref (array i32 2)) (ref (array i32 1)) (spanAt 1 28))
 
-  test "a repeated element takes the reference type of the elements in the earlier array" $
-    bimap show (localBindingTypes "a") (signaturesAndBodiesTables "fn f(s: &[i32]) { let a = [[s, s], [&[1, 2]; 2]]; }")
-      `shouldBe` Right [array (array (ref (slice i32)) 2) 2]
+  test "a repetition that is a later array element takes nothing from the type of the first element" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(a: &[i32; 2], s: &[i32]) { let t = [[s; 3], [a; 3]]; }"
+      , "fn f(a: &[i32; 2], s: &[i32]) { let t = [[s, s], [a; 2]]; }"
+      , "fn f(a: &[i32; 2], s: &[i32]) { let t = [return, [s; 3], [a; 3]]; }"
+      , "fn f(a: &[i32; 2], s: &[i32]) { let t = [[[s; 3]; 2], [[a; 3]; 2]]; }"
+      , "fn f(a: &[i32; 2], s: &[i32]) { let t = [[(s, 1u8); 2], [(a, 1u8); 2]]; }"
+      , "fn f(a: &[i32; 2], s: &[i32]) { for k in [] { let t = [[k; 2], [s; 2], [a; 2]]; }; }"
+      , "fn f(a: &[i32; 2], s: &[i32]) { for k in [] { let mut t = [k; 2]; t = [[s; 3], [a; 3]]; }; }"
+      , "fn f(s: &[i32]) { let t = [[s; 2], [1i64; 2]]; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (array (ref (slice i32)) 3) (array (ref (array i32 2)) 3) (spanAt 1 50))
+      , rejectedWith (TypeMismatch (array (ref (slice i32)) 2) (array (ref (array i32 2)) 2) (spanAt 1 50))
+      , rejectedWith (TypeMismatch (array (ref (slice i32)) 3) (array (ref (array i32 2)) 3) (spanAt 1 58))
+      , rejectedWith (TypeMismatch (array (array (ref (slice i32)) 3) 2) (array (array (ref (array i32 2)) 3) 2) (spanAt 1 55))
+      , rejectedWith (TypeMismatch (array (tuple [ref (slice i32), u8]) 2) (array (tuple [ref (array i32 2), u8]) 2) (spanAt 1 57))
+      , rejectedWith (TypeMismatch (array (ref (slice i32)) 2) (array (ref (array i32 2)) 2) (spanAt 1 72))
+      , rejectedWith (TypeMismatch (array (ref (slice i32)) 3) (array (ref (array i32 2)) 3) (spanAt 1 80))
+      , rejectedWith (TypeMismatch (array (ref (slice i32)) 2) (array i64 2) (spanAt 1 36))
+      ]
+
+  test "a repetition that is the final expression of a block in a later array element takes nothing from the type of the first element" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(a: &[i32; 2], s: &[i32]) { let t = [[s; 3], { [a; 3] }]; }"
+      , "fn f(a: &[i32; 2], s: &[i32]) { let t = [[s; 3], { { let x = 1; [a; 3] } }]; }"
+      , "fn f(a: &[i32; 2], s: &[i32]) { for k in [] { let t = [[k; 2], [s; 2], { [a; 2] }]; }; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (array (ref (slice i32)) 3) (array (ref (array i32 2)) 3) (spanAt 1 52))
+      , rejectedWith (TypeMismatch (array (ref (slice i32)) 3) (array (ref (array i32 2)) 3) (spanAt 1 65))
+      , rejectedWith (TypeMismatch (array (ref (slice i32)) 2) (array (ref (array i32 2)) 2) (spanAt 1 74))
+      ]
+
+  test "a repetition that is a later break value, or the final expression of a block there, takes nothing from the type of the first one" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = loop { if c { break [s; 3]; } break [a; 3]; }; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = loop { if c { break [s; 3]; } break { [a; 3] }; }; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = loop { if c { break return; } if c { break [s; 3]; } break [a; 3]; }; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (array (ref (slice i32)) 3) (array (ref (array i32 2)) 3) (spanAt 1 86))
+      , rejectedWith (TypeMismatch (array (ref (slice i32)) 3) (array (ref (array i32 2)) 3) (spanAt 1 88))
+      , rejectedWith (TypeMismatch (array (ref (slice i32)) 3) (array (ref (array i32 2)) 3) (spanAt 1 109))
+      ]
+
+  test "a repetition in any other part of a later array element or break value takes the type of that part of the first one" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = [[s; 3], if c { [a; 3] } else { { [a; 3] } }]; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = [[s; 3], { if c { [a; 3] } else { [a; 3] } }]; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = [[s; 3], loop { if c { break [a; 3]; } break { [a; 3] }; }]; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = [[s; 3], { loop { break [a; 3]; } }]; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = loop { if c { break [s; 3]; } break loop { break [a; 3]; }; }; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = loop { if c { break [s; 3]; } break if c { [a; 3] } else { [a; 3] }; }; }"
+      , "fn f(a: &[i32; 2], s: &[i32]) { let t = [&[s; 3], &{ [a; 3] }, &loop { break [a; 3]; }]; }"
+      , "fn f(a: &[i32; 2], s: &[i32]) { let t = [&&[s; 3], &&[a; 3]]; }"
+      , "fn f(a: &[i32; 2], s: &[i32]) { let t = [([s; 3], 1), ({ [a; 3] }, 1)]; }"
+      , "fn f(a: &[i32; 2], s: &[i32]) { let t = [[[s; 3]; 2], [[a; 3], { [a; 3] }]]; }"
+      ] `shouldBe` replicate 10 accepted
+
+  test "a repetition takes the type expected of the array or loop around it" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(a: &[i32; 2], s: &[i32]) { let t: [[&[i32]; 3]; 2] = [[s; 3], { [a; 3] }]; }"
+      , "fn f(a: &[i32; 2], s: &[i32]) { let mut t; t = [s; 3]; t = [a; 3]; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t: [&[i32]; 3] = loop { if c { break [s; 3]; } break [a; 3]; }; }"
+      ] `shouldBe` replicate 3 accepted
+
+  test "a repetition that is a later array element still joins with an earlier one of the same type" $
+    ( map (bimap show (localBindingTypes "t") . signaturesAndBodiesTables)
+        [ "fn f() { let t = [[1u8; 2], [2; 2]]; }"
+        , "fn f(s: &[i32]) { let t = [[s; 2], { [s; 2] }]; }"
+        , "fn f(s: &[i32]) { for i in [] { let t = [[i; 2], { [s; 2] }]; }; }"
+        ]
+    , signaturesAndBodiesOutcome "classical fn pure_value(x: i32) -> i32 { x } fn general_value(x: i32) -> i32 { x } fn f() { let fs = [[pure_value; 2], [general_value; 2]]; }"
+    ) `shouldBe`
+      ( [ Right [array (array u8 2) 2]
+        , Right [array (array (ref (slice i32)) 2) 2]
+        , Right [array (array (ref (slice i32)) 2) 2]
+        ]
+      , accepted
+      )
 
   -- The one coercion is that of `m`.
   test "a block that never finishes is not coerced to the type of the elements around it" $
@@ -6775,6 +7014,496 @@ referenceJoinTests = Test.do
   test "a component of a tuple does not coerce when two tuples join" $
     signaturesAndBodiesOutcome "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let r = if c { (a, 1) } else { (s, 1) }; }"
       `shouldBe` rejectedWith (TypeMismatch (tuple [ref (array i32 2), i32]) (tuple [ref (slice i32), i32]) (spanAt 1 73))
+
+-- Each construct in three situations: nothing is expected of it, a type is expected of it,
+-- and it is joined with an earlier value. A test with one program for each of them has them
+-- in this order.
+constructSituationTests : List TestResult
+constructSituationTests = Test.do
+  test "a number literal, also under a minus, takes the type expected of it or that of an earlier element" $
+    map typesAndCoercionsInBody
+      [ "fn f() { let i = 1; let j = -1; let x = 1.5; let y = -1.5; }"
+      , "fn f() { let t: (u8, i8, f32, f32) = (1, -1, 1.5, -1.5); }"
+      , "fn f() { let i = [1u8, 2]; let j = [1i8, -2]; let x = [1.5f32, 2.5]; let y = [1.5f32, -2.5]; }"
+      ] `shouldBe`
+      [ Right ["i32", "i32", "i32", "f64", "f64", "f64"]
+      , Right ["(u8, i8, f32, f32)", "u8", "i8", "i8", "f32", "f32", "f32"]
+      , Right ["[u8; 2]", "u8", "u8", "[i8; 2]", "i8", "i8", "i8", "[f32; 2]", "f32", "f32", "[f32; 2]", "f32", "f32", "f32"]
+      ]
+
+  test "a component of a tuple is coerced to the type expected of it" $
+    map typesAndCoercionsInBody
+      [ "fn f(a: &[i32; 2]) { let t = (a, 1); }"
+      , "fn f(a: &[i32; 2]) { let t: (&[i32], u8) = (a, 1); }"
+      , "fn f(a: &[i32; 2], s: &[i32]) { let t = [(s, 1u8), (a, 2)]; }"
+      ] `shouldBe`
+      [ Right ["(&[i32; 2], i32)", "&[i32; 2]", "i32"]
+      , Right ["(&[i32], u8)", "&[i32; 2] (ArrayToSlice 2)", "u8"]
+      , Right ["[(&[i32], u8); 2]", "(&[i32], u8)", "&[i32]", "u8", "(&[i32], u8)", "&[i32; 2] (ArrayToSlice 2)", "u8"]
+      ]
+
+  test "an element of an array is coerced to the common type, or to the type expected of it" $
+    map typesAndCoercionsInBody
+      [ "fn f(a: &[i32; 2], s: &[i32]) { let t = [a, s]; }"
+      , "fn f(a: &[i32; 2], b: &[i32; 3]) { let t: [&[i32]; 2] = [a, b]; }"
+      , "fn f(a: &[i32; 2], b: &[i32; 3], s: &[i32]) { let t = [[s, s], [a, b]]; }"
+      ] `shouldBe`
+      [ Right ["[&[i32]; 2]", "&[i32; 2] (ArrayToSlice 2)", "&[i32]"]
+      , Right ["usize", "[&[i32]; 2]", "&[i32; 2] (ArrayToSlice 2)", "&[i32; 3] (ArrayToSlice 3)"]
+      , Right ["[[&[i32]; 2]; 2]", "[&[i32]; 2]", "&[i32]", "&[i32]", "[&[i32]; 2]", "&[i32; 2] (ArrayToSlice 2)", "&[i32; 3] (ArrayToSlice 3)"]
+      ]
+
+  test "the element of a repetition is coerced to the type expected of it" $
+    map typesAndCoercionsInBody
+      [ "fn f(a: &[i32; 2]) { let t = [a; 3]; }"
+      , "fn f(a: &[i32; 2]) { let t: [&[i32]; 3] = [a; 3]; }"
+      , "fn f(a: &[i32; 2], s: &[i32]) { let t = [([s; 3], 1), ([a; 3], 1)]; }"
+      ] `shouldBe`
+      [ Right ["[&[i32; 2]; 3]", "&[i32; 2]", "usize"]
+      , Right ["usize", "[&[i32]; 3]", "&[i32; 2] (ArrayToSlice 2)", "usize"]
+      , Right ["[([&[i32]; 3], i32); 2]", "([&[i32]; 3], i32)", "[&[i32]; 3]", "&[i32]", "usize", "i32", "([&[i32]; 3], i32)", "[&[i32]; 3]", "&[i32; 2] (ArrayToSlice 2)", "usize", "i32"]
+      ]
+
+  -- As in Rust, `n` is moved into a repetition that is itself the later value.
+  test "a mutable reference in a repetition is reborrowed only where a type is expected of the repetition" $
+    map typesAndCoercionsInBody
+      [ "fn f(m: &mut i32, n: &mut i32) { let t = [[m; 1], [n; 1]]; }"
+      , "fn f(m: &mut i32, n: &mut i32) { let t = [[m; 1], { [n; 1] }]; }"
+      , "fn f(m: &mut i32, n: &mut i32) { let t = [[m; 1], loop { break [n; 1]; }]; }"
+      , "fn f(m: &mut i32, n: &mut i32) { let t: [[&mut i32; 1]; 2] = [[m; 1], [n; 1]]; }"
+      ] `shouldBe`
+      [ Right ["[[&mut i32; 1]; 2]", "[&mut i32; 1]", "&mut i32", "usize", "[&mut i32; 1]", "&mut i32", "usize"]
+      , Right ["[[&mut i32; 1]; 2]", "[&mut i32; 1]", "&mut i32", "usize", "[&mut i32; 1]", "[&mut i32; 1]", "&mut i32", "usize"]
+      , Right ["[[&mut i32; 1]; 2]", "[&mut i32; 1]", "&mut i32", "usize", "[&mut i32; 1]", "!", "[&mut i32; 1]", "&mut i32 (Reborrow)", "usize"]
+      , Right ["usize", "usize", "[[&mut i32; 1]; 2]", "[&mut i32; 1]", "&mut i32 (Reborrow)", "usize", "[&mut i32; 1]", "&mut i32 (Reborrow)", "usize"]
+      ]
+
+  test "the final expression of a block is coerced to the type expected of the block" $
+    map typesAndCoercionsInBody
+      [ "fn f(a: &[i32; 2]) { let t = { a }; }"
+      , "fn f(a: &[i32; 2]) { let t: &[i32] = { a }; }"
+      , "fn f(a: &[i32; 2], s: &[i32]) { let t = [s, { a }]; }"
+      ] `shouldBe`
+      [ Right ["&[i32; 2]", "&[i32; 2]"]
+      , Right ["&[i32]", "&[i32; 2] (ArrayToSlice 2)"]
+      , Right ["[&[i32]; 2]", "&[i32]", "&[i32]", "&[i32; 2] (ArrayToSlice 2)"]
+      ]
+
+  test "the value of each branch of an if is coerced to the common type, or to the type expected of the if" $
+    map typesAndCoercionsInBody
+      [ "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = if c { a } else { s }; }"
+      , "fn f(c: bool, a: &[i32; 2], b: &[i32; 3]) { let t: &[i32] = if c { a } else { b }; }"
+      , "fn f(c: bool, a: &[i32; 2], b: &[i32; 3], s: &[i32]) { let t = [s, if c { a } else { b }]; }"
+      ] `shouldBe`
+      [ Right ["&[i32]", "bool", "&[i32; 2] (ArrayToSlice 2)", "&[i32]"]
+      , Right ["&[i32]", "bool", "&[i32; 2] (ArrayToSlice 2)", "&[i32; 3] (ArrayToSlice 3)"]
+      , Right ["[&[i32]; 2]", "&[i32]", "&[i32]", "bool", "&[i32; 2] (ArrayToSlice 2)", "&[i32; 3] (ArrayToSlice 3)"]
+      ]
+
+  test "the value of each branch of an else-if chain is coerced to the common type, or to the type expected of the if" $
+    map typesAndCoercionsInBody
+      [ "fn f(c: bool, a: &[i32; 2], b: &[i32; 3], s: &[i32]) { let t = if c { a } else if c { b } else { s }; }"
+      , "fn f(c: bool, a: &[i32; 2], b: &[i32; 3], d: &[i32; 4]) { let t: &[i32] = if c { a } else if c { b } else { d }; }"
+      , "fn f(c: bool, a: &[i32; 2], b: &[i32; 3], d: &[i32; 4], s: &[i32]) { let t = [s, if c { a } else if c { b } else { d }]; }"
+      ] `shouldBe`
+      [ Right ["&[i32]", "bool", "&[i32; 2] (ArrayToSlice 2)", "bool", "&[i32; 3] (ArrayToSlice 3)", "&[i32]"]
+      , Right ["&[i32]", "bool", "&[i32; 2] (ArrayToSlice 2)", "bool", "&[i32; 3] (ArrayToSlice 3)", "&[i32; 4] (ArrayToSlice 4)"]
+      , Right ["[&[i32]; 2]", "&[i32]", "&[i32]", "bool", "&[i32; 2] (ArrayToSlice 2)", "bool", "&[i32; 3] (ArrayToSlice 3)", "&[i32; 4] (ArrayToSlice 4)"]
+      ]
+
+  test "an if without an else is unit in every situation" $
+    map typesAndCoercionsInBody
+      [ "fn f(c: bool) { let t = if c { }; }"
+      , "fn f(c: bool) { let t: () = if c { }; }"
+      , "fn f(c: bool) { let t = [(), if c { }]; }"
+      ] `shouldBe`
+      [ Right ["()", "()", "bool"]
+      , Right ["()", "()", "bool"]
+      , Right ["[(); 2]", "()", "()", "()", "bool"]
+      ]
+
+  test "a break value of a loop is coerced to the type of the first one, or to the type expected of the loop" $
+    map typesAndCoercionsInBody
+      [ "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = loop { if c { break s; } break a; }; }"
+      , "fn f(c: bool, a: &[i32; 2], b: &[i32; 3]) { let t: &[i32] = loop { if c { break a; } break b; }; }"
+      , "fn f(c: bool, a: &[i32; 2], b: &[i32; 3], s: &[i32]) { let t = [s, loop { if c { break a; } break b; }]; }"
+      ] `shouldBe`
+      [ Right ["&[i32]", "()", "()", "bool", "!", "&[i32]", "!", "&[i32; 2] (ArrayToSlice 2)"]
+      , Right ["&[i32]", "()", "()", "bool", "!", "&[i32; 2] (ArrayToSlice 2)", "!", "&[i32; 3] (ArrayToSlice 3)"]
+      , Right ["[&[i32]; 2]", "&[i32]", "&[i32]", "()", "()", "bool", "!", "&[i32; 2] (ArrayToSlice 2)", "!", "&[i32; 3] (ArrayToSlice 3)"]
+      ]
+
+  test "a loop with a bare break is unit in every situation" $
+    map typesAndCoercionsInBody
+      [ "fn f() { let t = loop { break; }; }"
+      , "fn f() { let t: () = loop { break; }; }"
+      , "fn f() { let t = [(), loop { break; }]; }"
+      ] `shouldBe`
+      [ Right ["()", "!"]
+      , Right ["()", "!"]
+      , Right ["[(); 2]", "()", "()", "!"]
+      ]
+
+  -- Every other test joins a value with an earlier array element.
+  test "a part of a later break value is coerced to the type of that part of the first one" $
+    map typesAndCoercionsInBody
+      [ "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = loop { if c { break (s, 1u8); } break (a, 2); }; }"
+      , "fn f(c: bool, a: &[i32; 2], b: &[i32; 3], s: &[i32]) { let t = loop { if c { break [s, s]; } break [a, b]; }; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = loop { if c { break ([s; 3], 1); } break ([a; 3], 1); }; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = loop { if c { break s; } break { a }; }; }"
+      , "fn f(c: bool, a: &[i32; 2], b: &[i32; 3], s: &[i32]) { let t = loop { if c { break s; } break if c { a } else { b }; }; }"
+      , "fn f(c: bool, a: &[i32; 2], b: &[i32; 3], s: &[i32]) { let t = loop { if c { break s; } break loop { if c { break a; } break b; }; }; }"
+      , "fn f(c: bool, r: &[&[i32]]) { let t = loop { if c { break r; } break &[&[1, 2], &[3]]; }; }"
+      , "fn f(c: bool, m: &mut i32, n: &mut i32) { let t = loop { if c { break (m, 1); } break (n, 1); }; }"
+      ] `shouldBe`
+      [ Right ["(&[i32], u8)", "()", "()", "bool", "!", "(&[i32], u8)", "&[i32]", "u8", "!", "(&[i32], u8)", "&[i32; 2] (ArrayToSlice 2)", "u8"]
+      , Right ["[&[i32]; 2]", "()", "()", "bool", "!", "[&[i32]; 2]", "&[i32]", "&[i32]", "!", "[&[i32]; 2]", "&[i32; 2] (ArrayToSlice 2)", "&[i32; 3] (ArrayToSlice 3)"]
+      , Right ["([&[i32]; 3], i32)", "()", "()", "bool", "!", "([&[i32]; 3], i32)", "[&[i32]; 3]", "&[i32]", "usize", "i32", "!", "([&[i32]; 3], i32)", "[&[i32]; 3]", "&[i32; 2] (ArrayToSlice 2)", "usize", "i32"]
+      , Right ["&[i32]", "()", "()", "bool", "!", "&[i32]", "!", "&[i32]", "&[i32; 2] (ArrayToSlice 2)"]
+      , Right ["&[i32]", "()", "()", "bool", "!", "&[i32]", "!", "&[i32]", "bool", "&[i32; 2] (ArrayToSlice 2)", "&[i32; 3] (ArrayToSlice 3)"]
+      , Right ["&[i32]", "()", "()", "bool", "!", "&[i32]", "!", "&[i32]", "()", "()", "bool", "!", "&[i32; 2] (ArrayToSlice 2)", "!", "&[i32; 3] (ArrayToSlice 3)"]
+      , Right ["&[&[i32]]", "()", "()", "bool", "!", "&[&[i32]]", "!", "&[&[i32]; 2] (ArrayToSlice 2)", "[&[i32]; 2]", "&[i32; 2] (ArrayToSlice 2)", "[i32; 2]", "i32", "i32", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+      , Right ["(&mut i32, i32)", "()", "()", "bool", "!", "(&mut i32, i32)", "&mut i32", "i32", "!", "(&mut i32, i32)", "&mut i32 (Reborrow)", "i32"]
+      ]
+
+  test "an expected type or that of an earlier element reaches a value through a block, an if, a loop, a tuple and an array inside each other" $
+    map typesAndCoercionsInBody
+      [ "fn f(c: bool, a: &[i32; 2]) { let t = { if c { ([a, a], 1) } else { loop { break ([a, a], 2); } } }; }"
+      , "fn f(c: bool, a: &[i32; 2], b: &[i32; 3]) { let t: ([&[i32]; 2], u8) = { if c { ([a, b], 1) } else { loop { break ([b, a], 2); } } }; }"
+      , "fn f(c: bool, a: &[i32; 2], b: &[i32; 3], s: &[i32]) { let t = [([s, s], 1u8), { if c { ([a, b], 1) } else { loop { break ([b, a], 2); } } }]; }"
+      ] `shouldBe`
+      [ Right
+          [ "([&[i32; 2]; 2], i32)", "([&[i32; 2]; 2], i32)", "bool"
+          , "([&[i32; 2]; 2], i32)", "[&[i32; 2]; 2]", "&[i32; 2]", "&[i32; 2]", "i32"
+          , "([&[i32; 2]; 2], i32)", "!", "([&[i32; 2]; 2], i32)", "[&[i32; 2]; 2]", "&[i32; 2]", "&[i32; 2]", "i32"
+          ]
+      , Right
+          [ "usize", "([&[i32]; 2], u8)", "([&[i32]; 2], u8)", "bool"
+          , "([&[i32]; 2], u8)", "[&[i32]; 2]", "&[i32; 2] (ArrayToSlice 2)", "&[i32; 3] (ArrayToSlice 3)", "u8"
+          , "([&[i32]; 2], u8)", "!", "([&[i32]; 2], u8)", "[&[i32]; 2]", "&[i32; 3] (ArrayToSlice 3)", "&[i32; 2] (ArrayToSlice 2)", "u8"
+          ]
+      , Right
+          [ "[([&[i32]; 2], u8); 2]", "([&[i32]; 2], u8)", "[&[i32]; 2]", "&[i32]", "&[i32]", "u8"
+          , "([&[i32]; 2], u8)", "([&[i32]; 2], u8)", "bool"
+          , "([&[i32]; 2], u8)", "[&[i32]; 2]", "&[i32; 2] (ArrayToSlice 2)", "&[i32; 3] (ArrayToSlice 3)", "u8"
+          , "([&[i32]; 2], u8)", "!", "([&[i32]; 2], u8)", "[&[i32]; 2]", "&[i32; 3] (ArrayToSlice 3)", "&[i32; 2] (ArrayToSlice 2)", "u8"
+          ]
+      ]
+
+  -- Only the type of `k` is open, and the tuple is checked against the rest of the type.
+  test "a tuple, a block, an array and a repetition are checked against an expected type that has an open part" $
+    map typesAndCoercionsInBody
+      [ "fn f(a: &[i32; 2], s: &[i32]) { for k in [] { let mut t = (k, s); t = (1, a); }; }"
+      , "fn f(a: &[i32; 2], s: &[i32]) { for k in [] { let mut t = (k, s); t = { (1, a) }; }; }"
+      , "fn f(a: &[i32; 2], s: &[i32]) { for k in [] { let mut t = [(k, s); 2]; t = [(1, a), (2, a)]; }; }"
+      , "fn f(a: &[i32; 2], s: &[i32]) { for k in [] { let mut t = [(k, s); 2]; t = [(1, a); 2]; }; }"
+      ] `shouldBe`
+      [ Right ["()", "[i32; 0]", "(i32, &[i32])", "i32", "&[i32]", "(i32, &[i32])", "(i32, &[i32])", "i32", "&[i32; 2] (ArrayToSlice 2)"]
+      , Right ["()", "[i32; 0]", "(i32, &[i32])", "i32", "&[i32]", "(i32, &[i32])", "(i32, &[i32])", "(i32, &[i32])", "i32", "&[i32; 2] (ArrayToSlice 2)"]
+      , Right
+          [ "()", "[i32; 0]", "[(i32, &[i32]); 2]", "(i32, &[i32])", "i32", "&[i32]", "usize", "[(i32, &[i32]); 2]"
+          , "[(i32, &[i32]); 2]", "(i32, &[i32])", "i32", "&[i32; 2] (ArrayToSlice 2)", "(i32, &[i32])", "i32", "&[i32; 2] (ArrayToSlice 2)"
+          ]
+      , Right
+          [ "()", "[i32; 0]", "[(i32, &[i32]); 2]", "(i32, &[i32])", "i32", "&[i32]", "usize", "[(i32, &[i32]); 2]"
+          , "[(i32, &[i32]); 2]", "(i32, &[i32])", "i32", "&[i32; 2] (ArrayToSlice 2)", "usize"
+          ]
+      ]
+
+  test "a borrowed tuple passes on the type expected of each component" $
+    map typesAndCoercionsInBody
+      [ "fn f(a: &[i32; 2]) { let t = &(a, 1); }"
+      , "fn f(a: &[i32; 2]) { let t: &(&[i32], u8) = &(a, 1); }"
+      , "fn f(a: &[i32; 2], r: &(&[i32], u8)) { let t = [r, &(a, 1)]; }"
+      ] `shouldBe`
+      [ Right ["&(&[i32; 2], i32)", "(&[i32; 2], i32)", "&[i32; 2]", "i32"]
+      , Right ["&(&[i32], u8)", "(&[i32], u8)", "&[i32; 2] (ArrayToSlice 2)", "u8"]
+      , Right ["[&(&[i32], u8); 2]", "&(&[i32], u8)", "&(&[i32], u8)", "(&[i32], u8)", "&[i32; 2] (ArrayToSlice 2)", "u8"]
+      ]
+
+  test "a borrowed array passes on the type expected of its elements, and is itself coerced to a slice" $
+    map typesAndCoercionsInBody
+      [ "fn f(a: &[i32; 2]) { let t = &[a, a]; }"
+      , "fn f(a: &[i32; 2]) { let t: &[&[i32]] = &[a, a]; }"
+      , "fn f(a: &[i32; 2], r: &[&[i32]]) { let t = [r, &[a, a]]; }"
+      ] `shouldBe`
+      [ Right ["&[&[i32; 2]; 2]", "[&[i32; 2]; 2]", "&[i32; 2]", "&[i32; 2]"]
+      , Right ["&[&[i32]; 2] (ArrayToSlice 2)", "[&[i32]; 2]", "&[i32; 2] (ArrayToSlice 2)", "&[i32; 2] (ArrayToSlice 2)"]
+      , Right ["[&[&[i32]]; 2]", "&[&[i32]]", "&[&[i32]; 2] (ArrayToSlice 2)", "[&[i32]; 2]", "&[i32; 2] (ArrayToSlice 2)", "&[i32; 2] (ArrayToSlice 2)"]
+      ]
+
+  test "a mutably borrowed array passes on the type expected of its elements, and is reborrowed where it joins an earlier value" $
+    map typesAndCoercionsInBody
+      [ "fn f(a: &[i32; 2]) { let t = &mut [a, a]; }"
+      , "fn f(a: &[i32; 2], b: &[i32; 3]) { let t: &mut [&[i32]] = &mut [a, b]; }"
+      , "fn f(a: &[i32; 2], b: &[i32; 3], r: &mut [&[i32]]) { let t = [r, &mut [a, b]]; }"
+      ] `shouldBe`
+      [ Right ["&mut [&[i32; 2]; 2]", "[&[i32; 2]; 2]", "&[i32; 2]", "&[i32; 2]"]
+      , Right ["&mut [&[i32]; 2] (ArrayToSlice 2)", "[&[i32]; 2]", "&[i32; 2] (ArrayToSlice 2)", "&[i32; 3] (ArrayToSlice 3)"]
+      , Right ["[&mut [&[i32]]; 2]", "&mut [&[i32]]", "&mut [&[i32]; 2] (Reborrow, ArrayToSlice 2)", "[&[i32]; 2]", "&[i32; 2] (ArrayToSlice 2)", "&[i32; 3] (ArrayToSlice 3)"]
+      ]
+
+  test "a mutably borrowed array also passes on the type expected of its elements where a shared reference is expected, or is the earlier value" $
+    map typesAndCoercionsInBody
+      [ "fn f(a: &[i32; 2], b: &[i32; 3]) { let t: &[&[i32]] = &mut [a, b]; }"
+      , "fn f(a: &[i32; 2], b: &[i32; 3], r: &[&[i32]]) { let t = [r, &mut [a, b]]; }"
+      ] `shouldBe`
+      [ Right ["&mut [&[i32]; 2] (MutableToSharedReference, ArrayToSlice 2)", "[&[i32]; 2]", "&[i32; 2] (ArrayToSlice 2)", "&[i32; 3] (ArrayToSlice 3)"]
+      , Right ["[&[&[i32]]; 2]", "&[&[i32]]", "&mut [&[i32]; 2] (Reborrow, MutableToSharedReference, ArrayToSlice 2)", "[&[i32]; 2]", "&[i32; 2] (ArrayToSlice 2)", "&[i32; 3] (ArrayToSlice 3)"]
+      ]
+
+  test "a borrowed repetition passes on the type expected of its element" $
+    map typesAndCoercionsInBody
+      [ "fn f(a: &[i32; 2]) { let t = &[a; 3]; }"
+      , "fn f(a: &[i32; 2]) { let t: &[&[i32]; 3] = &[a; 3]; }"
+      , "fn f(a: &[i32; 2], r: &[&[i32]; 3]) { let t = [r, &[a; 3]]; }"
+      ] `shouldBe`
+      [ Right ["&[&[i32; 2]; 3]", "[&[i32; 2]; 3]", "&[i32; 2]", "usize"]
+      , Right ["usize", "&[&[i32]; 3]", "[&[i32]; 3]", "&[i32; 2] (ArrayToSlice 2)", "usize"]
+      , Right ["[&[&[i32]; 3]; 2]", "&[&[i32]; 3]", "&[&[i32]; 3]", "[&[i32]; 3]", "&[i32; 2] (ArrayToSlice 2)", "usize"]
+      ]
+
+  test "a borrowed block passes on the type expected of its final expression" $
+    map typesAndCoercionsInBody
+      [ "fn f(a: &[i32; 2]) { let t = &{ a }; }"
+      , "fn f(a: &[i32; 2]) { let t: & &[i32] = &{ a }; }"
+      , "fn f(a: &[i32; 2], r: & &[i32]) { let t = [r, &{ a }]; }"
+      ] `shouldBe`
+      [ Right ["& &[i32; 2]", "&[i32; 2]", "&[i32; 2]"]
+      , Right ["& &[i32]", "&[i32]", "&[i32; 2] (ArrayToSlice 2)"]
+      , Right ["[& &[i32]; 2]", "& &[i32]", "& &[i32]", "&[i32]", "&[i32; 2] (ArrayToSlice 2)"]
+      ]
+
+  test "a borrowed if passes on the type expected of its branches" $
+    map typesAndCoercionsInBody
+      [ "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t = &if c { a } else { s }; }"
+      , "fn f(c: bool, a: &[i32; 2], b: &[i32; 3]) { let t: & &[i32] = &if c { a } else { b }; }"
+      , "fn f(c: bool, a: &[i32; 2], b: &[i32; 3], r: & &[i32]) { let t = [r, &if c { a } else { b }]; }"
+      ] `shouldBe`
+      [ Right ["& &[i32]", "&[i32]", "bool", "&[i32; 2] (ArrayToSlice 2)", "&[i32]"]
+      , Right ["& &[i32]", "&[i32]", "bool", "&[i32; 2] (ArrayToSlice 2)", "&[i32; 3] (ArrayToSlice 3)"]
+      , Right ["[& &[i32]; 2]", "& &[i32]", "& &[i32]", "&[i32]", "bool", "&[i32; 2] (ArrayToSlice 2)", "&[i32; 3] (ArrayToSlice 3)"]
+      ]
+
+  test "a borrowed loop passes on the type expected of its break values" $
+    map typesAndCoercionsInBody
+      [ "fn f(a: &[i32; 2]) { let t = &loop { break a; }; }"
+      , "fn f(a: &[i32; 2]) { let t: & &[i32] = &loop { break a; }; }"
+      , "fn f(a: &[i32; 2], r: & &[i32]) { let t = [r, &loop { break a; }]; }"
+      ] `shouldBe`
+      [ Right ["& &[i32; 2]", "&[i32; 2]", "!", "&[i32; 2]"]
+      , Right ["& &[i32]", "&[i32]", "!", "&[i32; 2] (ArrayToSlice 2)"]
+      , Right ["[& &[i32]; 2]", "& &[i32]", "& &[i32]", "&[i32]", "!", "&[i32; 2] (ArrayToSlice 2)"]
+      ]
+
+  test "a borrow of a borrow passes on the type expected of the value behind both" $
+    map typesAndCoercionsInBody
+      [ "fn f(a: &[i32; 2]) { let t = & &(a, 1); }"
+      , "fn f(a: &[i32; 2]) { let t: & &(&[i32], u8) = & &(a, 1); }"
+      , "fn f(a: &[i32; 2], r: & &(&[i32], u8)) { let t = [r, & &(a, 1)]; }"
+      ] `shouldBe`
+      [ Right ["& &(&[i32; 2], i32)", "&(&[i32; 2], i32)", "(&[i32; 2], i32)", "&[i32; 2]", "i32"]
+      , Right ["& &(&[i32], u8)", "&(&[i32], u8)", "(&[i32], u8)", "&[i32; 2] (ArrayToSlice 2)", "u8"]
+      , Right ["[& &(&[i32], u8); 2]", "& &(&[i32], u8)", "& &(&[i32], u8)", "&(&[i32], u8)", "(&[i32], u8)", "&[i32; 2] (ArrayToSlice 2)", "u8"]
+      ]
+
+  test "a literal in a block, an if or a loop under a - or a ! takes the type expected of the operation, or that of an earlier element" $
+    map typesAndCoercionsInBody
+      [ "fn f(c: bool) { let t = !{ 1 }; let u = -if c { 2 } else { 3 }; let v = -loop { break 4; }; }"
+      , "fn f(c: bool) { let t: u8 = !{ 1 }; let u: i8 = -if c { 2 } else { 3 }; let v: i64 = -loop { break 4; }; }"
+      , "fn f(c: bool, x: i8) { let t = [x, !{ 1 }, -if c { 2 } else { 3 }, -loop { break 4; }]; }"
+      ] `shouldBe`
+      [ Right ["i32", "i32", "i32", "i32", "i32", "bool", "i32", "i32", "i32", "i32", "!", "i32"]
+      , Right ["u8", "u8", "u8", "i8", "i8", "bool", "i8", "i8", "i64", "i64", "!", "i64"]
+      , Right ["[i8; 4]", "i8", "i8", "i8", "i8", "i8", "i8", "bool", "i8", "i8", "i8", "i8", "!", "i8"]
+      ]
+
+  test "a literal operand of an operation takes the type expected of the operation, or that of an earlier element, but not that of a comparison or a shift amount" $
+    map typesAndCoercionsInBody
+      [ "fn f() { let t = 1 + 2; let u = 1 < 2; let v = 1 << 2; }"
+      , "fn f() { let t: u8 = 1 + 2; let u: bool = 1 < 2; let v: u8 = 1 << 2; }"
+      , "fn f() { let t = [1u8, 1 + 2]; let u = [true, 1 < 2]; let v = [1u8, 1 << 2]; }"
+      ] `shouldBe`
+      [ Right ["i32", "i32", "i32", "i32", "bool", "i32", "i32", "i32", "i32"]
+      , Right ["u8", "u8", "u8", "i32", "bool", "i32", "u8", "u8", "i32"]
+      , Right ["[u8; 2]", "u8", "u8", "u8", "u8", "[bool; 2]", "bool", "i32", "bool", "i32", "[u8; 2]", "u8", "u8", "u8", "i32"]
+      ]
+
+  test "a cast, a range, a while and a for keep their own types in every situation" $
+    map typesAndCoercionsInBody
+      [ "fn f(c: bool, x: i32) { let t = x as u8; let u = x..2; let v = while c { }; let w = for i in 0..x { }; }"
+      , "fn f(c: bool, x: i32) { let t: u8 = x as u8; let mut u = 0..1; u = x..2; let v: () = while c { }; let w: () = for i in 0..x { }; }"
+      , "fn f(c: bool, x: i32) { let t = [1, x as u8]; let u = [0..1, x..2]; let v = [(), while c { }, for i in 0..x { }]; }"
+      ] `shouldBe`
+      [ Right ["i32", "u8", "i32", "Range<a..b, i32>", "i32", "()", "bool", "()", "i32", "Range<a..b, i32>", "i32"]
+      , Right ["i32", "u8", "i32", "Range<a..b, i32>", "i32", "Range<a..b, i32>", "i32", "Range<a..b, i32>", "i32", "()", "bool", "()", "i32", "Range<a..b, i32>", "i32"]
+      , Right ["[u8; 2]", "u8", "i32", "u8", "[Range<a..b, i32>; 2]", "i32", "Range<a..b, i32>", "i32", "i32", "Range<a..b, i32>", "i32", "[(); 3]", "()", "()", "bool", "()", "i32", "Range<a..b, i32>", "i32"]
+      ]
+
+  test "a part of a tuple parameter keeps its own type, and is coerced where another one is expected of it" $
+    map typesAndCoercionsInBody
+      [ "fn f(p: (&[i32; 2], i32)) { let t = p.0; }"
+      , "fn f(p: (&[i32; 2], i32)) { let t: &[i32] = p.0; }"
+      , "fn f(p: (&[i32; 2], i32), s: &[i32]) { let t = [s, p.0]; }"
+      ] `shouldBe`
+      [ Right ["(&[i32; 2], i32)", "&[i32; 2]"]
+      , Right ["(&[i32; 2], i32)", "&[i32; 2] (ArrayToSlice 2)"]
+      , Right ["[&[i32]; 2]", "&[i32]", "(&[i32; 2], i32)", "&[i32; 2] (ArrayToSlice 2)"]
+      ]
+
+  test "a mutable reference in a repetition is reborrowed only where a type is expected of it" $
+    map typesAndCoercionsInBody
+      [ "fn f(m: &mut i32) { let t = [m; 1]; }"
+      , "fn f(m: &mut i32) { let t: [&mut i32; 1] = [m; 1]; }"
+      , "fn f(m: &mut i32, n: &mut i32) { let t = [([m; 1], 1), ([n; 1], 1)]; }"
+      ] `shouldBe`
+      [ Right ["[&mut i32; 1]", "&mut i32", "usize"]
+      , Right ["usize", "[&mut i32; 1]", "&mut i32 (Reborrow)", "usize"]
+      , Right ["[([&mut i32; 1], i32); 2]", "([&mut i32; 1], i32)", "[&mut i32; 1]", "&mut i32", "usize", "i32", "([&mut i32; 1], i32)", "[&mut i32; 1]", "&mut i32 (Reborrow)", "usize", "i32"]
+      ]
+
+  test "a mutable reference in a borrowed if is reborrowed only where a type is expected of it" $
+    map typesAndCoercionsInBody
+      [ "fn f(c: bool, m: &mut i32, n: &mut i32) { let t = &if c { m } else { n }; }"
+      , "fn f(c: bool, m: &mut i32, n: &mut i32) { let t: & &mut i32 = &if c { m } else { n }; }"
+      , "fn f(c: bool, m: &mut i32, n: &mut i32, r: & &mut i32) { let t = [r, &if c { m } else { n }]; }"
+      ] `shouldBe`
+      [ Right ["& &mut i32", "&mut i32", "bool", "&mut i32", "&mut i32"]
+      , Right ["& &mut i32", "&mut i32", "bool", "&mut i32 (Reborrow)", "&mut i32 (Reborrow)"]
+      , Right ["[& &mut i32; 2]", "& &mut i32", "& &mut i32", "&mut i32", "bool", "&mut i32 (Reborrow)", "&mut i32 (Reborrow)"]
+      ]
+
+  -- Checking the tuples in turn would fix the open type of `k` to the type of `h`.
+  test "the elements of a borrowed array are joined when the type expected of the borrow has an open part" $
+    signaturesAndBodiesOutcome "classical fn h(x: i32) -> i32 { x } fn g(x: i32) -> i32 { x } fn f() { for k in [] { let mut t = &[(k, 1), (k, 2)]; t = &[(h, 1), (g, 2)]; } }"
+      `shouldBe` accepted
+
+  test "an unreachable block, if or loop keeps the path diverged" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() -> i32 { return 1; let x = { 2 }; }"
+      , "fn f() -> i32 { return 1; let x: i32 = { 2 }; }"
+      , "fn f(r: &i32) -> i32 { return 1; let x = [r, { r }]; }"
+      , "fn f(c: bool) -> i32 { return 1; let x = if c { 2 } else { 3 }; }"
+      , "fn f(c: bool) -> i32 { return 1; let x: i32 = if c { 2 } else { 3 }; }"
+      , "fn f(c: bool, r: &i32) -> i32 { return 1; let x = [r, if c { r } else { r }]; }"
+      , "fn f() -> i32 { return 1; let x = loop { break 2; }; }"
+      , "fn f() -> i32 { return 1; let x: i32 = loop { break 2; }; }"
+      , "fn f() -> i32 { return 1; let x = [2, loop { break 3; }]; }"
+      ] `shouldBe` replicate 9 accepted
+
+  test "an unreachable empty block is unit, so it does not fit another type" $
+    ( bimap show (localBindingTypes "x") (signaturesAndBodiesTables "fn f() { return; let x = { }; }")
+    , signaturesAndBodiesOutcome "fn f() { return; let x: i32 = { }; }"
+    , signaturesAndBodiesOutcome "fn f(r: &i32) { return; let x = [r, { }]; }"
+    ) `shouldBe`
+      ( Right [unit]
+      , rejectedWith (TypeMismatch i32 unit (spanAt 1 31))
+      , rejectedWith (TypeMismatch (ref i32) unit (spanAt 1 37))
+      )
+
+  test "an if whose condition diverges makes the path diverge" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() -> i32 { let x = if return 1 { 2 } else { 3 }; }"
+      , "fn f() -> i32 { let x: i32 = if return 1 { 2 } else { 3 }; }"
+      , "fn f(r: &i32) -> i32 { let x = [r, if return 1 { r } else { r }]; }"
+      ] `shouldBe` replicate 3 accepted
+
+  test "an if of which a type is expected makes the path diverge only when every branch diverges" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool) -> i32 { let x: i32 = if c { return 1 } else if c { return 2 } else { return 3 }; }"
+      , "fn f(c: bool) -> i32 { let x: i32 = if c { return 1 } else if c { return 2 } else { 3 }; }"
+      , "fn f(c: bool) -> i32 { let x: i32 = if c { return 1 } else { 2 }; }"
+      , "fn f(c: bool) -> i32 { let x: i32 = if c { 2 } else { return 1 }; }"
+      , "fn f(c: bool) -> i32 { let x: () = if c { return 1; }; }"
+      ] `shouldBe` (accepted :: replicate 4 (rejectedWith (TypeMismatch i32 unit (spanAt 1 22))))
+
+  test "an if that joins an earlier value makes the path diverge only when every branch diverges" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, r: &i32) -> i32 { let x = [r, if c { return 1 } else { return 2 }]; }"
+      , "fn f(c: bool, r: &i32) -> i32 { let x = [r, if c { return 1 } else { r }]; }"
+      , "fn f(c: bool, r: &i32) -> i32 { let x = [r, if c { r } else { return 1 }]; }"
+      ] `shouldBe` (accepted :: replicate 2 (rejectedWith (TypeMismatch i32 unit (spanAt 1 31))))
+
+  test "a part of a value that does not fit the type expected of it is a mismatch at that part" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let t: (i32, i32) = (1, 2i64); }"
+      , "fn f() { let t: [i32; 2] = [1, 2i64]; }"
+      , "fn f() { let t: [i32; 2] = [2i64; 2]; }"
+      , "fn f() { let t: i32 = { 2i64 }; }"
+      , "fn f(c: bool) { let t: i32 = if c { 2i64 } else { 1 }; }"
+      , "fn f(c: bool) { let t: i32 = if c { 1 } else if c { 2i64 } else { 3 }; }"
+      , "fn f(c: bool) { let t: i32 = loop { if c { break 1; } break 2i64; }; }"
+      , "fn f() { let t: &i32 = &{ 2i64 }; }"
+      , "fn f() { let t: &(i32, i32) = &(1, 2i64); }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch i32 i64 (spanAt 1 34))
+      , rejectedWith (TypeMismatch i32 i64 (spanAt 1 32))
+      , rejectedWith (TypeMismatch i32 i64 (spanAt 1 29))
+      , rejectedWith (TypeMismatch i32 i64 (spanAt 1 25))
+      , rejectedWith (TypeMismatch i32 i64 (spanAt 1 37))
+      , rejectedWith (TypeMismatch i32 i64 (spanAt 1 53))
+      , rejectedWith (TypeMismatch i32 i64 (spanAt 1 61))
+      , rejectedWith (TypeMismatch i32 i64 (spanAt 1 27))
+      , rejectedWith (TypeMismatch i32 i64 (spanAt 1 36))
+      ]
+
+  test "an if without an else is a mismatch where another type than unit is expected of it, or is that of an earlier value" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool) { let t: i32 = if c { }; }"
+      , "fn f(c: bool) { let t = [1, if c { }]; }"
+      , "fn f(c: bool, r: &i32) { let t = [r, if c { }]; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch i32 unit (spanAt 1 30))
+      , rejectedWith (TypeMismatch i32 unit (spanAt 1 29))
+      , rejectedWith (TypeMismatch (ref i32) unit (spanAt 1 38))
+      ]
+
+  test "a bare break is a mismatch in a loop that joins an earlier value of another type than unit" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let t = [1, loop { break; }]; }"
+      , "fn f(r: &i32) { let t = [r, loop { break; }]; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch i32 unit (spanAt 1 29))
+      , rejectedWith (TypeMismatch (ref i32) unit (spanAt 1 36))
+      ]
+
+  test "the body of a loop that joins an earlier value must be unit" $
+    signaturesAndBodiesOutcome "fn f(c: bool) { let t = [1, loop { if c { break 2; } 3 }]; }"
+      `shouldBe` rejectedWith (TypeMismatch unit i32 (spanAt 1 54))
+
+  test "a later element that does not fit is a mismatch as a whole when the first one holds no reference, and at the part that does not fit when it does" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let t = [1i32, { 2i64 }]; }"
+      , "fn f(r: &i32) { let t = [r, { 2i64 }]; }"
+      , "fn f(c: bool) { let t = [1i32, if c { 2i64 } else { 3i64 }]; }"
+      , "fn f(r: &i32, c: bool) { let t = [r, if c { r } else { 3i64 }]; }"
+      , "fn f() { let t = [(1i32, 1), (2i64, 1)]; }"
+      , "fn f(r: &i32) { let t = [(r, 1i32), (r, 2i64)]; }"
+      , "fn f() { let t = [[1i32, 2], [3i64, 4]]; }"
+      , "fn f(r: &i32) { let t = [[r, r], [3i64, 4]]; }"
+      , "fn f() { let t = [[1i32; 2], [3i64; 2]]; }"
+      , "fn f(r: &i32) { let t = [([r; 2], 1), ([3i64; 2], 1)]; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch i32 i64 (spanAt 1 25))
+      , rejectedWith (TypeMismatch (ref i32) i64 (spanAt 1 31))
+      , rejectedWith (TypeMismatch i32 i64 (spanAt 1 32))
+      , rejectedWith (TypeMismatch (ref i32) i64 (spanAt 1 56))
+      , rejectedWith (TypeMismatch (tuple [i32, i32]) (tuple [i64, i32]) (spanAt 1 30))
+      , rejectedWith (TypeMismatch i32 i64 (spanAt 1 41))
+      , rejectedWith (TypeMismatch (array i32 2) (array i64 2) (spanAt 1 30))
+      , rejectedWith (TypeMismatch (ref i32) i64 (spanAt 1 35))
+      , rejectedWith (TypeMismatch (array i32 2) (array i64 2) (spanAt 1 30))
+      , rejectedWith (TypeMismatch (ref i32) i64 (spanAt 1 41))
+      ]
+
+  test "a break value of a loop that joins an earlier value is a mismatch at the value, whether or not that holds a reference" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let t = [1i32, loop { break 3i64; }]; }"
+      , "fn f(r: &i32) { let t = [r, loop { break 3i64; }]; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch i32 i64 (spanAt 1 38))
+      , rejectedWith (TypeMismatch (ref i32) i64 (spanAt 1 42))
+      ]
 
 -- Reborrows (spec section 51). An exclusive reference that is not reborrowed is moved. As in Rust, the
 -- place a value is used in decides which, not its type.
@@ -8265,6 +8994,7 @@ runBodyCheckTests =
     , dereferenceTests
     , coercionBoundaryTests
     , referenceJoinTests
+    , constructSituationTests
     , reborrowTests
     , callTests
     , functionValueTests

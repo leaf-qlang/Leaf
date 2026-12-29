@@ -69,6 +69,15 @@ blockTailNodeIdOrBlockNodeId (MkAstNode blockInfo _ (MkBlockNode _ _ finalExpres
     Just (MkAstNode tailInfo _ _) => tailInfo.nodeId
     Nothing => blockInfo.nodeId
 
+||| The repetition `[value; count]` that is the value of an expression: the expression itself,
+||| or the final expression of a block, also of a block inside another one. Any other
+||| expression has none, such as an `if` with a repetition in each branch.
+export
+repetitionThatIsTheValueOf : ResolvedExpr -> Maybe ResolvedExpr
+repetitionThatIsTheValueOf repetition@(MkAstNode _ _ (ExprRepeatedArray _ _)) = Just repetition
+repetitionThatIsTheValueOf (MkAstNode _ _ (ExprBlock (MkAstNode _ _ (MkBlockNode _ _ (Just finalExpression))))) = repetitionThatIsTheValueOf finalExpression
+repetitionThatIsTheValueOf _ = Nothing
+
 ||| Where an else branch's value comes from: the else block's tail or block, or the chained `if`.
 export
 elseBranchValueSpan : ClassicalElseNode ResolvedAstPhase -> SourceSpan

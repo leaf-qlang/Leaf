@@ -380,7 +380,7 @@ mutual
         joinedElements <-
           foldlM
             (\elementsJoinedSoFar, laterElement => do
-              laterElementType <- inferLaterJoinedValue elementsJoinedSoFar.typeOfFirstValue (assert_smaller elements laterElement)
+              laterElementType <- inferLaterJoinedValue elementsJoinedSoFar.typeOfFirstValue (assert_smaller elements laterElement) {aRepetitionIsTypedByItself = True}
               checkUnaryOperationsWhereTypeIsExpected False laterElement
               ignore (applyTypingRule (ValueHeldByValueRule laterElement.astInfo.span laterElementType))
               referenceTypesToReachLaterElement <- referenceTypesToReachPlace laterElement
@@ -523,7 +523,7 @@ mutual
           case (breakValue, breakValuesBeforeThisBreak.typeOfFirstValue, aBreakHasBeenSeenBeforeThisBreak) of
             (Nothing, _, _) => pure TcUnitType
             (Just value, TcNeverType, False) => inferExpression (assert_smaller breakValue value)
-            (Just value, typeOfFirstValue, _) => inferLaterJoinedValue typeOfFirstValue (assert_smaller breakValue value)
+            (Just value, typeOfFirstValue, _) => inferLaterJoinedValue typeOfFirstValue (assert_smaller breakValue value) {aRepetitionIsTypedByItself = False}
         traverse_ (checkUnaryOperationsWhereTypeIsExpected False) breakValue
         ignore (applyTypingRule (ValueHeldByValueRule breakValueSpan breakValueType))
         checkerStateAfterBreakValue <- get
@@ -550,7 +550,7 @@ mutual
             (Nothing, _) => pure TcUnitType
             (Just value, Nothing) => inferExpression (assert_smaller breakValue value)
             (Just value, Just TcNeverType) => inferExpression (assert_smaller breakValue value)
-            (Just value, Just typeOfEarlierBreaks) => inferLaterJoinedValue typeOfEarlierBreaks (assert_smaller breakValue value)
+            (Just value, Just typeOfEarlierBreaks) => inferLaterJoinedValue typeOfEarlierBreaks (assert_smaller breakValue value) {aRepetitionIsTypedByItself = True}
         traverse_ (checkUnaryOperationsWhereTypeIsExpected False) breakValue
         ignore (applyTypingRule (ValueHeldByValueRule breakValueSpan breakValueType))
         checkerStateAfterBreakValue <- get
@@ -903,8 +903,17 @@ mutual
   ||| `u` in `[(k, a[k]), (u, &[1])]` decides the type of `a[k]`. The join of the value
   ||| before may have decided the operand types of earlier operations, so, as in
   ||| checkExpression, these are completed before the first value's type is read.
-  inferLaterJoinedValue : (firstValueType : TcType) -> (laterValue : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
-  inferLaterJoinedValue firstValueType laterValue@(MkAstNode valueInfo _ valueNode) = do
+  |||
+  ||| As in Rust, a repetition that is itself a later element of an array, or a later `break`
+  ||| value of a `loop` without a suggested type, takes nothing from the first value, and
+  ||| neither does one that is the final expression of a block there: with `s: &[i32]` and
+  ||| `a: &[i32; 2]`, `[[s; 2], [a; 2]]` is a TypeMismatch at `[a; 2]`, though
+  ||| `[[s, s], [a, a]]` is accepted. These callers set `aRepetitionIsTypedByItself`. A
+  ||| repetition in any other part of a later value, such as a branch of an `if`, or in a
+  ||| `break` value of a `loop` with a suggested type, is checked against the type that the
+  ||| first value has there.
+  inferLaterJoinedValue : (firstValueType : TcType) -> (laterValue : ResolvedExpr) -> (aRepetitionIsTypedByItself : Bool) -> StateT TypeCheckerState (Either CheckFailure) TcType
+  inferLaterJoinedValue firstValueType laterValue@(MkAstNode valueInfo _ valueNode) aRepetitionIsTypedByItself = do
     completePendingOperations
     resolvedFirstValueType <- resolveTcTypeThroughFixedVariables firstValueType
     case valueNode of
@@ -916,23 +925,29 @@ mutual
         if (resolvedTypeHoldsReference resolvedFirstValueType || resolvedTypeHoldsOpenGeneralVariable resolvedFirstValueType)
              && not (resolvedTypeHoldsFunctionValue resolvedFirstValueType)
           then
-            case valueNode of
-              ExprBlock _ => checkAgainstFirstValueType resolvedFirstValueType
-              ExprIf _ => checkAgainstFirstValueType resolvedFirstValueType
-              ExprMatch _ => notImplemented __FILE__ {function = "inferLaterJoinedValue"} {feature = "match"}
-              ExprTuple _ => checkAgainstFirstValueType resolvedFirstValueType
-              ExprArray _ => checkAgainstFirstValueType resolvedFirstValueType
-              ExprRepeatedArray _ _ => checkAgainstFirstValueType resolvedFirstValueType
-              ExprUnary (MkAstNode _ _ (UnaryBorrow borrowKind)) operand => do
-                maybeExpectedOperandType <- expectedTypeOfBorrowedOperand resolvedFirstValueType operand
-                case maybeExpectedOperandType of
-                  Just expectedOperandType => do
-                    operandType <- inferBorrowedOperand expectedOperandType (assert_smaller laterValue operand)
-                    referenceType <- applyTypingRule (BorrowRule valueInfo.span borrowKind operandType)
-                    recordExpressionType valueInfo.nodeId referenceType
-                    pure referenceType
-                  Nothing => inferExpression laterValue
-              _ => inferExpression laterValue
+            case (aRepetitionIsTypedByItself, repetitionThatIsTheValueOf laterValue) of
+              (True, Just repetition) => do
+                laterValueType <- inferExpression laterValue
+                checkAssignabilityAndRecordCoercions repetition.astInfo.span repetition.astInfo.nodeId resolvedFirstValueType laterValueType
+                pure laterValueType
+              _ =>
+                case valueNode of
+                  ExprBlock _ => checkAgainstFirstValueType resolvedFirstValueType
+                  ExprIf _ => checkAgainstFirstValueType resolvedFirstValueType
+                  ExprMatch _ => notImplemented __FILE__ {function = "inferLaterJoinedValue"} {feature = "match"}
+                  ExprTuple _ => checkAgainstFirstValueType resolvedFirstValueType
+                  ExprArray _ => checkAgainstFirstValueType resolvedFirstValueType
+                  ExprRepeatedArray _ _ => checkAgainstFirstValueType resolvedFirstValueType
+                  ExprUnary (MkAstNode _ _ (UnaryBorrow borrowKind)) operand => do
+                    maybeExpectedOperandType <- expectedTypeOfBorrowedOperand resolvedFirstValueType operand
+                    case maybeExpectedOperandType of
+                      Just expectedOperandType => do
+                        operandType <- inferBorrowedOperand expectedOperandType (assert_smaller laterValue operand)
+                        referenceType <- applyTypingRule (BorrowRule valueInfo.span borrowKind operandType)
+                        recordExpressionType valueInfo.nodeId referenceType
+                        pure referenceType
+                      Nothing => inferExpression laterValue
+                  _ => inferExpression laterValue
           else inferExpression laterValue
     where
       -- A block without a tail whose path has diverged is recorded as `!`, not as the first
@@ -946,8 +961,8 @@ mutual
       inferBorrowedOperand : (expectedOperandType : TcType) -> (operand : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
       inferBorrowedOperand expectedOperandType operand@(MkAstNode _ _ operandNode) =
         case operandNode of
-          ExprLoop _ => inferLaterJoinedValue expectedOperandType operand
-          ExprUnary (MkAstNode _ _ (UnaryBorrow _)) _ => inferLaterJoinedValue expectedOperandType operand
+          ExprLoop _ => inferLaterJoinedValue expectedOperandType operand {aRepetitionIsTypedByItself = False}
+          ExprUnary (MkAstNode _ _ (UnaryBorrow _)) _ => inferLaterJoinedValue expectedOperandType operand {aRepetitionIsTypedByItself = False}
           _ => do
             checkExpression expectedOperandType operand
             pure expectedOperandType
