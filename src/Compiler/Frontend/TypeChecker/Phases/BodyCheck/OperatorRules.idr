@@ -4,9 +4,6 @@ import Data.List1
 import Data.Maybe
 
 import Control.Monad.State
-import Compiler.Frontend.ASTData
-import Compiler.Frontend.ASTPhases
-import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.TypeChecker.InferenceVariables
 import Compiler.Frontend.TypeChecker.Numeric
 import Compiler.Frontend.TypeChecker.State
@@ -121,66 +118,6 @@ typeLogicalNot logicalNotSpan operandType = do
             TcVariable FloatLiteralDomain _ => reportInvalidUnaryOperand (show UnaryLogicalNot) logicalNotSpan resolvedOperandType
             _ => reportInvalidUnaryOperand (show UnaryLogicalNot) logicalNotSpan resolvedOperandType
         else pure WaitsForAType
-
---------------------------------------------------------------------------------
--- Pass B: unary operators where a type is expected
---------------------------------------------------------------------------------
-
-||| Whether the type that is expected of `-e` or `!e` is also expected of `e`: as in Rust, it
-||| is when `e` is a block, a `loop` or another `-` or `!`, and when it is an `if`, provided
-||| that the expected type is known.
-export
-typeExpectedOfUnaryOperationReachesOperand : (expectedTypeIsKnown : Bool) -> (operand : ResolvedExpr) -> Bool
-typeExpectedOfUnaryOperationReachesOperand expectedTypeIsKnown (MkAstNode _ _ operandNode) =
-  case operandNode of
-    ExprBlock _ => True
-    ExprIf _ => expectedTypeIsKnown
-    ExprLoop _ => True
-    ExprUnary (MkAstNode _ _ UnaryNegate) _ => True
-    ExprUnary (MkAstNode _ _ UnaryLogicalNot) _ => True
-    _ => False
-
-mutual
-  ||| Checks the `-` and `!` operations that produce the value of an expression standing where
-  ||| a type is expected, known or not yet. The expression has been inferred. As in Rust, an
-  ||| operand that the expected type reaches must have the type of the operation, so the
-  ||| operator may not read through a reference there: with `r: &i32`, `let a = -{ r };` is a
-  ||| TypeMismatch at the block, while `-r` and `-{ *r }` are accepted. What is expected of a
-  ||| block is expected of its tail, and a known type is expected of each branch of an `if`. A
-  ||| `break` in a `loop` has its own value checked.
-  export
-  checkUnaryOperationsWhereTypeIsExpected : (expectedTypeIsKnown : Bool) -> (inferredExpression : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) ()
-  checkUnaryOperationsWhereTypeIsExpected expectedTypeIsKnown inferredExpression@(MkAstNode _ _ expressionNode) =
-    case expressionNode of
-      ExprUnary (MkAstNode _ _ UnaryNegate) operand => checkOperandHasTypeOfOperation expectedTypeIsKnown inferredExpression (assert_smaller inferredExpression operand)
-      ExprUnary (MkAstNode _ _ UnaryLogicalNot) operand => checkOperandHasTypeOfOperation expectedTypeIsKnown inferredExpression (assert_smaller inferredExpression operand)
-      ExprBlock block => checkUnaryOperationsInBlockTail expectedTypeIsKnown (assert_smaller inferredExpression block)
-      ExprIf ifNode => when expectedTypeIsKnown $ checkUnaryOperationsInBranches (assert_smaller inferredExpression ifNode)
-      _ => pure ()
-
-  checkOperandHasTypeOfOperation : (expectedTypeIsKnown : Bool) -> (operation : ResolvedExpr) -> (operand : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) ()
-  checkOperandHasTypeOfOperation expectedTypeIsKnown operation operand =
-    when (typeExpectedOfUnaryOperationReachesOperand expectedTypeIsKnown operand) $ do
-      operandType <- recordedResolvedExpressionType operand
-      case operandType of
-        TcReferenceType _ _ => do
-          operationType <- recordedResolvedExpressionType operation
-          reportTypeMismatch operand.astInfo.span operationType operandType
-        _ => checkUnaryOperationsWhereTypeIsExpected expectedTypeIsKnown operand
-
-  checkUnaryOperationsInBlockTail : (expectedTypeIsKnown : Bool) -> Block ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) ()
-  checkUnaryOperationsInBlockTail expectedTypeIsKnown block@(MkAstNode _ _ (MkBlockNode _ _ finalExpression)) =
-    case finalExpression of
-      Just tailExpression => checkUnaryOperationsWhereTypeIsExpected expectedTypeIsKnown (assert_smaller block tailExpression)
-      Nothing => pure ()
-
-  -- Only a known expected type reaches the branches of an `if`.
-  checkUnaryOperationsInBranches : ClassicalIfNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) ()
-  checkUnaryOperationsInBranches (MkClassicalIfNode _ thenBlock elseBranch) = do
-    checkUnaryOperationsInBlockTail True thenBlock
-    case elseBranch of
-      ElseBlock elseBlock => checkUnaryOperationsInBlockTail True elseBlock
-      ElseChainedIf (MkAstNode _ _ chainedIfNode) => checkUnaryOperationsInBranches chainedIfNode
 
 --------------------------------------------------------------------------------
 -- Pass B: binary operators

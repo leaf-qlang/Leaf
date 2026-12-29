@@ -435,6 +435,35 @@ giveExpectedTypeToOpenType valueSpan expectedType valueType = do
     TcVariable GeneralTypeDomain _ => unify valueSpan expectedType valueType
     _ => pure ()
 
+||| Whether a value says nothing about the type expected of it: that type is still open, and
+||| so is the value's own type, or the value has type `!`.
+export
+valueLeavesExpectedTypeOpen : (expectedType : TcType) -> (valueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
+valueLeavesExpectedTypeOpen expectedType valueType = do
+  resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
+  resolvedValueType <- resolveTcTypeThroughFixedVariables valueType
+  pure $ case (resolvedExpectedType, resolvedValueType) of
+    (TcVariable GeneralTypeDomain _, TcVariable GeneralTypeDomain _) => True
+    (TcVariable GeneralTypeDomain _, TcNeverType) => True
+    _ => False
+
+||| Checks that a value fits the type expected of it, or lets the value decide that type where
+||| it is still open. An open type of the value itself then takes the place of the expected type.
+||| Unifying the two would keep the older variable open, which is the expected type, but a
+||| CannotInferType belongs where the value's type was made, unless a `let` holds the expected
+||| type. A value of type `!` decides nothing.
+export
+checkValueFitsOrDecidesExpectedType : SourceSpan -> (valueNodeId : NodeId) -> (expected : TcType) -> (actual : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+checkValueFitsOrDecidesExpectedType sourceSpan valueNodeId expectedType actualType = do
+  resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
+  resolvedValueType <- resolveTcTypeThroughFixedVariables actualType
+  case (resolvedExpectedType, resolvedValueType) of
+    (TcVariable GeneralTypeDomain expectedVariableId, TcVariable GeneralTypeDomain valueVariableId) =>
+      unless (expectedVariableId == valueVariableId) $
+        recordInferenceVariableState expectedVariableId (FixedTypeVariable resolvedValueType)
+    (TcVariable GeneralTypeDomain _, TcNeverType) => pure ()
+    _ => checkAssignabilityAndRecordCoercions sourceSpan valueNodeId expectedType actualType
+
 --------------------------------------------------------------------------------
 -- Pass B: values held by value
 --------------------------------------------------------------------------------

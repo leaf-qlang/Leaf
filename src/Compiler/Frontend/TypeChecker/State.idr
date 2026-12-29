@@ -67,7 +67,9 @@ record ValuesJoinedSoFar where
 ||| The TypeExpectation of such a `loop` is what inferBreakType expects of each `break` value.
 ||| It holds the suggested type as it was when the `loop` began, so a part that was open then
 ||| is still seen to be one. It is `NoTypeExpected` when that type says nothing about the parts
-||| of a value, as when it is `!` or still open as a whole (see inferLaterJoinedValue).
+||| of a value, as when it is `!` or still open as a whole (see inferLaterJoinedValue). It is
+||| `ConditionExpected` for a `loop` in a condition, whose suggested type is `!`, which any value
+||| may change.
 public export
 data LoopContext
   = UnitLoop                      -- while / for: break takes no value

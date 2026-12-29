@@ -53,6 +53,26 @@ typeCondition constructName conditionSpan conditionNodeId conditionType = do
     TcVariable FloatLiteralDomain _ => reportInvalidConditionType constructName conditionSpan conditionType
     _ => reportInvalidConditionType constructName conditionSpan conditionType
 
+||| Checks a value that a condition may have: the final expression of a block, a branch of an
+||| `if` or a `break` value of a `loop` in the condition. As in Rust, a value of another type
+||| than `bool` is a TypeMismatch where it is written: at `x` in `if { x } { }` with `x: i32`.
+||| A `bit` is accepted too, since typeCondition coerces the whole condition to `bool`, and so
+||| is a value of type `!`, which never exists. An open type and an {integer} variable may still
+||| become either when the value is joined with another one, as in `if if c { v[i] } else { b }
+||| { }` with `b: bit`, so they are left to typeCondition, which sees the whole condition, or,
+||| under a `-` or a `!`, to inferOperandOfNegationOrLogicalNot, which sees the whole operand.
+export
+checkValueWhereConditionIsExpected : (valueSpan : SourceSpan) -> (valueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+checkValueWhereConditionIsExpected valueSpan valueType = do
+  resolvedValueType <- resolveTcTypeThroughFixedVariables valueType
+  case resolvedValueType of
+    TcPrimitiveType TypPrimBool => pure ()
+    TcPrimitiveType TypPrimBit => pure ()
+    TcNeverType => pure ()
+    TcVariable GeneralTypeDomain _ => pure ()
+    TcVariable IntegerLiteralDomain _ => pure ()
+    _ => reportTypeMismatch valueSpan (TcPrimitiveType TypPrimBool) resolvedValueType
+
 ||| What is expected of the branches of an `if`, or of the `break` values of a `loop`, of which
 ||| `expected` is expected. A type that still holds an open general variable is not expected of
 ||| them: checking them in turn would fix that variable to the first one's type, where a join
