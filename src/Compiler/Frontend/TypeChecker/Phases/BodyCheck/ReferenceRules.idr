@@ -70,8 +70,8 @@ operandTypeFromExpectedReferencedType resolvedReferencedType operand@(MkAstNode 
       (ExprMatch _, _) => notImplemented __FILE__ {function = "operandTypeFromExpectedReferencedType"} {feature = "match"}
       _ => Nothing
 
-||| The type to check a borrow's operand against where `expectedType` is expected of the
-||| borrow, or Nothing when the operand keeps the type inferred for it. As in Rust, a
+||| What is expected of a borrow's operand where `expectedType` is expected of the borrow:
+||| nothing when the operand keeps the type inferred for it. As in Rust, a
 ||| borrow's operand is not coerced itself, but an operand that builds a new value takes the
 ||| expected types of its parts, so that each part may be coerced: with `&[&[i32]]`
 ||| expected, both elements of `&[&[1, 2], &[3]]` become `&[i32]`. A tuple takes its
@@ -83,16 +83,16 @@ operandTypeFromExpectedReferencedType resolvedReferencedType operand@(MkAstNode 
 ||| operand whose expected type holds an open general variable, which the operand's first
 ||| part would fix, or an owned qubit, whose quantum usage no referenced type states.
 export
-expectedTypeOfBorrowedOperand : (expectedType : TcType) -> (operand : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) (Maybe TcType)
+expectedTypeOfBorrowedOperand : (expectedType : TcType) -> (operand : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
 expectedTypeOfBorrowedOperand expectedType operand = do
   resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
   expectedTypeIsKnown <- typeHoldsNoOpenGeneralVariable resolvedExpectedType
   case resolvedExpectedType of
     TcReferenceType _ resolvedReferencedType =>
       if expectedTypeIsKnown
-        then pure (operandTypeFromExpectedReferencedType resolvedReferencedType operand)
-        else pure Nothing
-    _ => pure Nothing
+        then pure (maybe NoTypeExpected TypeExpected (operandTypeFromExpectedReferencedType resolvedReferencedType operand))
+        else pure NoTypeExpected
+    _ => pure NoTypeExpected
 
 --------------------------------------------------------------------------------
 -- Pass B: places reached through references

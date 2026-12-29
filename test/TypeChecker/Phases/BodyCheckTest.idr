@@ -3367,6 +3367,23 @@ referenceTests = Test.do
     signaturesAndBodiesOutcome "classical fn bump(x: &mut [i32]) { x[0] = 1; } fn f() { let a = [1, 2]; bump(&a); }"
       `shouldBe` rejectedWith (TypeMismatch (refMut (slice i32)) (ref (array i32 2)) (spanAt 1 78))
 
+  test "of two writes, mutable borrows or reborrows through shared references, the one that is written first is reported" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, r: &i32, rs: &[&mut i32], m: &mut i32) { let a: &mut i32 = loop { if c { break rs[0]; } let z = &mut *r; break m; }; }"
+      , "fn f(c: bool, r: &i32, rs: &[&mut i32], m: &mut i32, n: &mut i32) { let a = [n, loop { if c { break rs[0]; } let z = &mut *r; break m; }]; }"
+      , "fn f(r: &i32, rs: &[&mut i32], m: &mut i32, n: &mut i32) { let a = [n, rs[0], { let z = &mut *r; m }]; }"
+      , "fn f(r: &i32, t: &[i32; 2]) { t[{ let z = &mut *r; 0 }] = 1; }"
+      , "fn f(r: &i32, t: &(i32, i32)) { t.0 = { let z = &mut *r; 1 }; }"
+      , "fn f(r: &i32, t: &(i32, i32)) {\n  let z = &mut *r;\nt.0 = 1; }"
+      ] `shouldBe`
+      [ rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 94))
+      , rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 101))
+      , rejectedWith (MutableBorrowThroughSharedReference (spanAt 1 72))
+      , rejectedWith (AssignmentThroughSharedReference (spanAt 1 31))
+      , rejectedWith (AssignmentThroughSharedReference (spanAt 1 33))
+      , rejectedWith (MutableBorrowThroughSharedReference (spanAt 2 11))
+      ]
+
   -- As in Rust, a place checked against an expected `&mut T` at a coercion site is
   -- implicitly reborrowed, `rs[0]` as `&mut *rs[0]`, so the explicit borrow's rule applies
   -- to it at every such site: moving a write into a helper cannot change the outcome.
@@ -6945,6 +6962,13 @@ referenceJoinTests = Test.do
       , rejectedWith (TypeMismatch (refMut i32) (ref i32) (spanAt 1 100))
       )
 
+  test "the break values of a loop that is joined with a value of still open type join their functions' effects" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, g: classical fn(), h: fn()) { for k in [] { let r = [k, loop { if c { break g; } break h; }]; } }"
+      , "fn f(c: bool, g: classical fn(), h: fn()) { for k in [] { let r = [k, loop { if c { break h; } break g; }]; } }"
+      , "fn f(c: bool, g: classical fn(), h: fn()) { for k in [] { let r = [(k, 1), loop { if c { break (g, 1); } break (h, 1); }]; } }"
+      ] `shouldBe` replicate 3 accepted
+
   test "the breaks of a loop that is joined with earlier values decide whether one is reborrowed mutably" $
     ( signaturesAndBodiesOutcome "fn f(c: bool, rs: &[&mut i32], m: &mut i32, s: &i32) { let r = [m, loop { if c { break rs[0]; } break s; }]; }"
     , signaturesAndBodiesOutcome "fn f(c: bool, rs: &[&mut i32], m: &mut i32, n: &mut i32) { let r = [m, loop { if c { break rs[0]; } break n; }]; }"
@@ -7357,6 +7381,23 @@ constructSituationTests = Test.do
       , Right ["[& &[i32]; 2]", "& &[i32]", "& &[i32]", "&[i32]", "!", "&[i32; 2] (ArrayToSlice 2)"]
       ]
 
+  test "a borrowed loop passes on the type expected of its break values also when that holds a function" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, g: fn(), a: &[i32; 2], s: &[i32]) { let t: &(fn(), &[i32]) = &loop { if c { break (g, a); } break (g, s); }; }"
+      , "fn f(c: bool, g: fn(), a: &[i32; 2], s: &[i32]) { let t = [&(g, s), &loop { if c { break (g, a); } break (g, s); }]; }"
+      ] `shouldBe` replicate 2 accepted
+
+  test "a borrowed loop passes on the type of an earlier element to a call of turns, a - or a !, also behind two borrows" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(x: &angle64) { let t = [x, &loop { break turns(1, 4); }]; }"
+      , "fn f(c: bool, x: &angle64) { let t = [x, &loop { if c { break *x; } break turns(1, 4); }]; }"
+      , "fn f(c: bool, x: &angle64) { let t = [x, &loop { if c { break turns(1, 4); } break *x; }]; }"
+      , "fn f(x: & &angle64) { let t = [x, & &loop { break turns(1, 4); }]; }"
+      , "fn f(i: usize, r: &i32) { let v = []; let t = [r, &loop { break -{ v[i] }; }]; }"
+      , "fn f(i: usize, r: &bool) { let v = []; let t = [r, &loop { break !{ v[i] }; }]; }"
+      , "fn f(i: usize, r: & &i32) { let v = []; let t = [r, & &loop { break -{ v[i] }; }]; }"
+      ] `shouldBe` replicate 7 accepted
+
   test "a borrow of a borrow passes on the type expected of the value behind both" $
     map typesAndCoercionsInBody
       [ "fn f(a: &[i32; 2]) { let t = & &(a, 1); }"
@@ -7575,6 +7616,23 @@ constructSituationTests = Test.do
       , rejectedWith (TypeMismatch (tuple [bool, bool]) unit (spanAt 1 106))
       ]
 
+  test "a borrow or a loop of another type than the expected one is a mismatch before an earlier operation whose operand type its value or body decides" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: &mut bool = &{ k }; }"
+      , "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: & &mut bool = & &{ k }; }"
+      , "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: &mut [bool; 1] = &[k; 1]; }"
+      , "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: &i32 = &loop { k }; }"
+      , "fn f(a: [i32; 1], c: bool, m: &mut i32, s: &i32) { let k = return; let x = a[k]; let t: &mut i32 = loop { if c { break m; } if c { break s; } k }; }"
+      , "fn f(a: [i32; 1], c: bool) { let k = return; let x = a[k]; let mut t = []; t = loop { if c { break [true]; } k }; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (refMut bool) (ref bool) (spanAt 1 70))
+      , rejectedWith (TypeMismatch (ref (refMut bool)) (ref (ref bool)) (spanAt 1 72))
+      , rejectedWith (TypeMismatch (refMut (array bool 1)) (ref (array bool 1)) (spanAt 1 75))
+      , rejectedWith (TypeMismatch (ref i32) (ref never) (spanAt 1 65))
+      , rejectedWith (TypeMismatch (refMut i32) (ref i32) (spanAt 1 100))
+      , rejectedWith (TypeMismatch (array bool 0) (array bool 1) (spanAt 1 80))
+      ]
+
   test "an earlier operation is a mismatch where the value that decides its operand type fits" $
     map signaturesAndBodiesOutcome
       [ "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: [bool; 2] = [k; 2]; }"
@@ -7640,6 +7698,111 @@ constructSituationTests = Test.do
       ] `shouldBe`
       [ rejectedWith (TypeMismatch i32 i64 (spanAt 1 38))
       , rejectedWith (TypeMismatch (ref i32) i64 (spanAt 1 42))
+      ]
+
+  test "a later break that changes the type of a loop is a mismatch at the loop where a type is expected of it, or at the borrow of the loop" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, m: &mut i32, s: &i32) { let t: &mut i32 = loop { if c { break m; } break s; }; }"
+      , "fn f(c: bool, m: &mut i32, s: &i32) { let t: &mut i32 = loop { if c { break m; } if c { break s; } break m; }; }"
+      , "fn f(c: bool, m: &mut i32, s: &i32) { let t: &mut i32 = loop { break loop { if c { break m; } break s; }; }; }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { let t: &[i32; 2] = loop { if c { break a; } break s; }; }"
+      , "fn f(c: bool, r: &i32, p: & &i32) { let t: & &i32 = loop { if c { break p; } break r; }; }"
+      , "fn f(c: bool, m: &mut i32, s: &i32) { let mut t = m; t = loop { if c { break m; } break s; }; }"
+      , "fn g(m: &mut i32) { } fn f(c: bool, m: &mut i32, s: &i32) { g(loop { if c { break m; } break s; }); }"
+      , "fn f(c: bool, m: &mut i32, s: &i32) { let t: & &mut i32 = &loop { if c { break m; } break s; }; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (refMut i32) (ref i32) (spanAt 1 57))
+      , rejectedWith (TypeMismatch (refMut i32) (ref i32) (spanAt 1 57))
+      , rejectedWith (TypeMismatch (refMut i32) (ref i32) (spanAt 1 70))
+      , rejectedWith (TypeMismatch (ref (array i32 2)) (ref (slice i32)) (spanAt 1 61))
+      , rejectedWith (TypeMismatch (ref (ref i32)) (ref i32) (spanAt 1 53))
+      , rejectedWith (TypeMismatch (refMut i32) (ref i32) (spanAt 1 58))
+      , rejectedWith (TypeMismatch (refMut i32) (ref i32) (spanAt 1 63))
+      , rejectedWith (TypeMismatch (ref (refMut i32)) (ref (ref i32)) (spanAt 1 59))
+      ]
+
+  test "the first break value of a loop, and a later tuple, - or !, must fit the type expected of the loop, or that of an earlier element" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, m: &mut i32, s: &i32) { let t: &mut i32 = loop { if c { break s; } break m; }; }"
+      , "fn f(c: bool, m: &mut i32, s: &i32) { let t: (&mut i32, i32) = loop { if c { break (m, 1); } break (s, 1); }; }"
+      , "fn f(c: bool, r: &i32) { let t: &i32 = loop { if c { break r; } break -{ 1i64 }; }; }"
+      , "fn f(i: usize, r: &bool) { let v = []; let t = [r, loop { break !{ v[i] }; }]; }"
+      , "fn f(i: usize) { let v = []; let t: &i32 = loop { break -{ v[i] }; }; }"
+      , "fn f(i: usize, r: &i32) { let v = []; let t = [r, loop { break -{ v[i] }; }]; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (refMut i32) (ref i32) (spanAt 1 77))
+      , rejectedWith (TypeMismatch (refMut i32) (ref i32) (spanAt 1 101))
+      , rejectedWith (TypeMismatch (ref i32) i64 (spanAt 1 71))
+      , rejectedWith (TypeMismatch bool (ref bool) (spanAt 1 66))
+      , rejectedWith (TypeMismatch i32 (ref i32) (spanAt 1 58))
+      , rejectedWith (TypeMismatch i32 (ref i32) (spanAt 1 65))
+      ]
+
+  test "a later break value is checked as a part of the type expected of the loop when it is a block or an if" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, m: &mut i32, s: &i32) { let t: &mut i32 = loop { if c { break m; } break { s }; }; }"
+      , "fn f(c: bool, m: &mut i32, s: &i32) { let t: &mut i32 = loop { if c { break m; } break if c { s } else { m }; }; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (refMut i32) (ref i32) (spanAt 1 90))
+      , rejectedWith (TypeMismatch (refMut i32) (ref i32) (spanAt 1 95))
+      ]
+
+  test "a break value is compared with the type that the breaks before it share, also where another one is expected of the loop" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, m: &mut i32, s: &i32) { let t: &mut i32 = loop { if c { break m; } if c { break s; } break 1; }; }"
+      , "fn f(c: bool, m: &mut i32, s: &i32) { let t: &mut i32 = loop { if c { break m; } if c { break s; } break true; }; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (ref i32) i32 (spanAt 1 106))
+      , rejectedWith (TypeMismatch (ref i32) bool (spanAt 1 106))
+      ]
+
+  test "a break value with a component of type ! does not fit the type of an earlier value" $
+    signaturesAndBodiesOutcome "fn f(r: &i32) { let x = return; let p = (r, x); let q = [&x, &return]; let t = [(r, 1), loop { break p; }]; }"
+      `shouldBe` rejectedWith (TypeMismatch (tuple [ref i32, i32]) (tuple [ref i32, never]) (spanAt 1 102))
+
+  test "a borrowed loop that never finishes is a reference to !, which does not fit the type expected of the borrow" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let t: &i32 = &loop { }; }"
+      , "fn f() { let t: & &i32 = & &loop { }; }"
+      , "fn f() { let t: &mut i32 = &mut loop { }; }"
+      , "fn f() { let t: &i32 = &loop { return; }; }"
+      , "fn f() { let t: (&i32, i32) = (&loop { }, 1); }"
+      , "fn g(x: &i32) { } fn f() { g(&loop { }); }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (ref i32) (ref never) (spanAt 1 24))
+      , rejectedWith (TypeMismatch (ref (ref i32)) (ref (ref never)) (spanAt 1 26))
+      , rejectedWith (TypeMismatch (refMut i32) (refMut never) (spanAt 1 28))
+      , rejectedWith (TypeMismatch (ref i32) (ref never) (spanAt 1 24))
+      , rejectedWith (TypeMismatch (ref i32) (ref never) (spanAt 1 32))
+      , rejectedWith (TypeMismatch (ref i32) (ref never) (spanAt 1 30))
+      ]
+
+  test "a loop that never finishes fits the type expected of it, and a borrowed one with a break whose value never finishes has the expected type" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let t: i32 = loop { }; }"
+      , "fn f() { let t: &(i32, i32) = &(1, loop { }); }"
+      , "fn f() { let t: &i32 = &loop { break return; }; }"
+      , "fn f() { let t: &i32 = &loop { break loop { }; }; }"
+      , "fn f(x: i32) { let t = [&x, &loop { break return; }]; }"
+      ] `shouldBe` replicate 5 accepted
+
+  test "a slice that a break takes by value is a mismatch where a known type is expected of the loop, and an unsized value elsewhere" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(a: [i32; 5]) { let t: &[i32] = loop { break a[1..3]; }; }"
+      , "fn f(a: [i32; 5]) { let t: i32 = loop { break a[1..3]; }; }"
+      , "fn f(a: [i32; 5], s: &[i32]) { let t = [s, loop { break a[1..3]; }]; }"
+      , "fn f(a: [i32; 5], s: &[i32]) { let t = [(s, 1), loop { break a[1..3]; }]; }"
+      , "fn f(a: [i32; 5]) { let t = loop { break a[1..3]; }; }"
+      , "fn f(a: [i32; 5]) { let t = [1, loop { break a[1..3]; }]; }"
+      , "fn f(a: [i32; 5]) { for k in [] { let t = [(k, 1), loop { break a[1..3]; }]; } }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (ref (slice i32)) (slice i32) (spanAt 1 50))
+      , rejectedWith (TypeMismatch i32 (slice i32) (spanAt 1 47))
+      , rejectedWith (TypeMismatch (ref (slice i32)) (slice i32) (spanAt 1 57))
+      , rejectedWith (TypeMismatch (tuple [ref (slice i32), i32]) (slice i32) (spanAt 1 62))
+      , rejectedWith (UnsizedValue (slice i32) (spanAt 1 42))
+      , rejectedWith (UnsizedValue (slice i32) (spanAt 1 46))
+      , rejectedWith (UnsizedValue (slice i32) (spanAt 1 65))
       ]
 
 -- Reborrows (spec section 51). An exclusive reference that is not reborrowed is moved. As in Rust, the
@@ -7719,6 +7882,12 @@ reborrowTests = Test.do
     , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, m: &mut i32, n: &mut i32, s: &i32) { let r = [m, loop { if c { break n; } break s; }]; }")
     , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, m: &mut i32, n: &mut i32) { let r = [return, loop { if c { break m; } break n; }]; }")
     ) `shouldBe` (Right ["n", "o"], Right ["m", "n"], Right ["n"])
+
+  test "a place that a break value gives through a block, an if or another loop is reborrowed once where a reference is expected of the loop" $
+    ( bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(m: &mut i32) { let r: &mut i32 = loop { break { m }; }; }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, m: &mut i32, n: &mut i32) { let r: &mut i32 = loop { break if c { m } else { n }; }; }")
+    , bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn f(c: bool, m: &mut i32, n: &mut i32) { let r: &i32 = loop { if c { break m; } break loop { break n; }; }; }")
+    ) `shouldBe` (Right ["m"], Right ["m", "n"], Right ["m", "n"])
 
   test "a qbit reference is reborrowed as a mutable one is, and a shared classical one is copied" $
     ( bimap show namesOfReborrowedReferences (signaturesAndBodiesTables "fn h(q: &qbit) {} fn f(q: &qbit) { h(q); }")

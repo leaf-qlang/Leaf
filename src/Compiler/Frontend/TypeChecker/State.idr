@@ -61,13 +61,18 @@ record ValuesJoinedSoFar where
   typeOfFirstValue : TcType
   values           : List JoinedValue
 
+||| A loop around the code that is checked. A `loop` has a suggested type when a known type is
+||| expected of it, or when it is joined with values before it, whose first one has that type.
+||| The first `break` value must fit the suggested type, and a later one may still change it.
+||| The TypeExpectation of such a `loop` is what inferBreakType expects of each `break` value.
+||| It holds the suggested type as it was when the `loop` began, so a part that was open then
+||| is still seen to be one.
 public export
 data LoopContext
-  = ValueLoop (Maybe TcType)                            -- `loop`: the type its break values join to so far, Nothing until a break has been seen
-  | ValueLoopWithExpectedType TcType Bool               -- `loop` checked against a type, as each of its break values is: True once a break has been seen
-  | ValueLoopWithSuggestedType ValuesJoinedSoFar Bool   -- `loop` joined with values before it, whose type its first break value must fit and a later one may change:
-                                                        -- its break values joined so far, True once a break has been seen
-  | UnitLoop                                            -- while / for: break takes no value
+  = UnitLoop                      -- while / for: break takes no value
+  | ValueLoop (Maybe TcType)      -- `loop` without a suggested type: the type its break values join to so far, Nothing until a break has been seen
+  | ValueLoopWithTypeExpectation ValuesJoinedSoFar TypeExpectation Bool
+                                  -- `loop` with a suggested type: its break values joined so far, what it expects of each, True once a break has been seen
 
 ||| The range check of an integer or float literal, left to writeback, which knows the
 ||| literal's final type. As in Rust, whose lint `overflowing_literals` runs after type

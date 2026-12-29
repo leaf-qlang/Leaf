@@ -80,20 +80,25 @@ mutual
   ||| completed, so that the rule that uses the expression sees their types. A place whose type
   ||| is still open after that is noted for recordReborrowsOfArgumentValues.
   |||
-  ||| A tuple, an array, a repetition, a block or an `if` of which a type is expected leaves
-  ||| those operations to the next expression or to the end of the body. Its parts were checked
-  ||| against that type, so, as in Rust, a mismatch of the whole expression is reported before
+  ||| A tuple, an array, a repetition, a block, an `if`, a `loop` or a borrow of which a type is
+  ||| expected leaves those operations to the next expression or to the end of the body. Its parts
+  ||| were checked against that type, so, as in Rust, a mismatch of the whole is reported before
   ||| an error of such an operation: with `a: [i32; 1]` and a `k` whose type is open,
   ||| `let x = a[k];` and then `let t: [bool; 2] = [k; 1];` is an error at `[k; 1]`. Where the
   ||| elements of an array or the branches of an `if` are joined instead, the join may decide a
   ||| type that the value is then coerced to, so the operations are completed right after it.
+  ||| Where the `break` values of a `loop` are joined, they are completed after each `break`.
   |||
   ||| As in Rust, what is expected of the expression reaches its parts: a literal, possibly
   ||| under a unary minus, takes an expected primitive when it can, and a tuple, an array, a
-  ||| repetition, a block and an `if` pass on what is expected of their components, elements,
-  ||| final expression and branches, so that each of them may be coerced. Whether the type of
+  ||| repetition, a block, an `if` and a `loop` pass on what is expected of their components,
+  ||| elements, final expression, branches and `break` values, so that each of them may be
+  ||| coerced. A borrow of a new value checks that value against the type that
+  ||| expectedTypeOfBorrowedOperand takes from the expected reference, but a borrowed `loop` or
+  ||| borrow keeps its own type: in `[x, &loop { if c { break y; } break s; }]` with
+  ||| `x: & & &i32`, `y: & &i32` and `s: &i32`, the loop is a `&i32`. Whether the type of
   ||| the expression itself must fit is for the caller to decide, as checkExpression does,
-  ||| which also handles a type expected of a `loop`, a borrow, a `-`, a `!` or a call of
+  ||| which also handles a type expected of a `-`, a `!` or a call of
   ||| `turns` before it comes here. No other expression takes anything from an expected type.
   inferExpression : (expected : TypeExpectation) -> ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) TcType
   inferExpression expected (MkAstNode expressionInfo expressionMetadata expressionNode) = do
@@ -108,6 +113,8 @@ mutual
       (TypeExpected _, ExprRepeatedArray _ _) => pure ()
       (TypeExpected _, ExprBlock _) => pure ()
       (TypeExpected _, ExprIf _) => pure ()
+      (TypeExpected _, ExprLoop _) => pure ()
+      (TypeExpected _, ExprUnary (MkAstNode _ _ (UnaryBorrow _)) _) => pure ()
       _ => completePendingOperations
     case expressionNode of
       ExprPlace _ => do
@@ -305,7 +312,20 @@ mutual
             operandType <- inferExpression NoTypeExpected operand
             applyTypingRule (LogicalNotRule expressionInfo.span operandType)
           (UnaryBorrow borrowKind, _) => do
-            borrowedType <- inferExpression NoTypeExpected operand
+            expectedOfOperand : TypeExpectation <-
+              case expected of
+                TypeExpected expectedType => expectedTypeOfBorrowedOperand expectedType operand
+                NoTypeExpected => pure NoTypeExpected
+                ConditionExpected => pure NoTypeExpected
+            borrowedType : TcType <-
+              case (expectedOfOperand, operand) of
+                -- A `loop`, also behind further borrows, may have another type than the expected one.
+                (TypeExpected _, MkAstNode _ _ (ExprLoop _)) => inferExpression expectedOfOperand operand
+                (TypeExpected _, MkAstNode _ _ (ExprUnary (MkAstNode _ _ (UnaryBorrow _)) _)) => inferExpression expectedOfOperand operand
+                (TypeExpected expectedOperandType, _) => do
+                  checkExpression expectedOperandType operand
+                  pure expectedOperandType
+                _ => inferExpression NoTypeExpected operand
             referenceType <- applyTypingRule (BorrowRule expressionInfo.span borrowKind borrowedType)
             when (borrowKind == MutableBorrow) $ do
               referenceTypesBorrowedThrough <- referenceTypesToReachPlace operand
@@ -326,16 +346,25 @@ mutual
         expectedOfBranches <- typeExpectationOfBranches expected
         joinedBranches <- inferClassicalIfType expectedOfBranches expressionInfo ifNode
         checkReborrowsOfCompletedJoin joinedBranches
-        case expectedOfBranches of
-          TypeExpected _ => pure ()
-          _ => completePendingOperations
+        case (expected, expectedOfBranches) of
+          -- The branches were joined, and inferExpression completes no operations after an `if` of which a type is expected.
+          (TypeExpected _, NoTypeExpected) => completePendingOperations
+          _ => pure ()
         openTypeIfNever expressionInfo.span joinedBranches.commonType
       ExprQIf ifNode => notImplemented __FILE__ {function = "inferExpressionNodeType"} {feature = "qif"}
       ExprSIf ifNode => notImplemented __FILE__ {function = "inferExpressionNodeType"} {feature = "sif"}
       ExprMatch matchNode => notImplemented __FILE__ {function = "inferExpressionNodeType"} {feature = "match"}
       ExprQMatch matchNode => notImplemented __FILE__ {function = "inferExpressionNodeType"} {feature = "qmatch"}
       ExprSMatch matchNode => notImplemented __FILE__ {function = "inferExpressionNodeType"} {feature = "smatch"}
-      ExprLoop loopBody => inferLoopType expressionInfo.span loopBody
+      ExprLoop loopBody => do
+        expectedOfBreakValues : TypeExpectation <- typeExpectationOfBranches expected
+        case expectedOfBreakValues of
+          NoTypeExpected => inferLoopType (ValueLoop Nothing) expressionInfo.span loopBody
+          TypeExpected expectedType => do
+            resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
+            let noBreakValues = MkValuesJoinedSoFar {commonType = resolvedExpectedType} {typeOfFirstValue = resolvedExpectedType} {values = []}
+            inferLoopType (ValueLoopWithTypeExpectation noBreakValues (TypeExpected resolvedExpectedType) False) expressionInfo.span loopBody
+          ConditionExpected => notImplemented __FILE__ {function = "inferExpressionNodeType"} {feature = "a loop in a condition"}
       -- As in Rust, a `while` never makes the path after it diverge, not even when its
       -- condition diverges: `fn f() -> i32 { while return 1 { }; }` is rejected. Its body must
       -- be `()` or `!`, and a `break` inside it takes no value.
@@ -445,7 +474,10 @@ mutual
                 remainingElements
             checkReborrowsOfCompletedJoin joinedElements
             recordReborrowsOfCompletedJoin joinedElements
-            completePendingOperations
+            case expected of
+              -- inferExpression completes no operations after an array of which a type is expected.
+              TypeExpected _ => completePendingOperations
+              _ => pure ()
             elementType <- openTypeIfNever arrayInfo.span joinedElements.commonType
             pure (TcArrayType elementType (length elements))
 
@@ -523,37 +555,50 @@ mutual
   ||| loop that no break lets finish has diverged. A break lets it finish unless the break's
   ||| own value diverges, even when the path to the break has diverged, so
   ||| `fn f() -> i32 { loop { return 1; break; }; }` is rejected. The body must be `()` or `!`.
-  inferLoopType : (loopSpan : SourceSpan) -> (loopBody : Block ResolvedAstPhase) -> StateT TypeCheckerState (Either CheckFailure) TcType
-  inferLoopType loopSpan loopBody = do
+  |||
+  ||| `loopContext` is the entry of the loop before its first break. When it has a suggested
+  ||| type, the value of the first break must fit that type, as in Rust, but a later break may
+  ||| still change the type that the breaks share, and the earlier values are then coerced to
+  ||| it: with `m`, `n: &mut i32` and `s: &i32`, the loop in `[m, loop { if c { break n; } break
+  ||| s; }]` is a `&i32`. So `let r: &mut i32 = loop { if c { break n; } break s; };` is a
+  ||| TypeMismatch at the loop.
+  inferLoopType : (loopContext : LoopContext) -> (loopSpan : SourceSpan) -> (loopBody : Block ResolvedAstPhase) -> StateT TypeCheckerState (Either CheckFailure) TcType
+  inferLoopType loopContext loopSpan loopBody = do
     checkerStateBeforeLoop <- get
     let pathDivergedBeforeLoop = checkerStateBeforeLoop.inferenceState.currentPathDiverges
     let enclosingLoopHadBreakThatLetsItFinish = checkerStateBeforeLoop.inferenceState.innermostLoopHasBreakThatLetsItFinish
     setInnermostLoopHasBreakThatLetsItFinish False
-    pushEnclosingLoop (ValueLoop Nothing)
+    pushEnclosingLoop loopContext
     bodyType <- inferBlockType NoTypeExpected loopBody
     checkAssignabilityAndRecordCoercions (blockTailSpanOrBlockSpan loopBody) (blockTailNodeIdOrBlockNodeId loopBody) TcUnitType bodyType
     checkerStateAfterBody <- get
     popEnclosingLoop
     setInnermostLoopHasBreakThatLetsItFinish enclosingLoopHadBreakThatLetsItFinish
+    -- No break lets a loop without one finish.
+    setCurrentPathDiverges (pathDivergedBeforeLoop || not checkerStateAfterBody.inferenceState.innermostLoopHasBreakThatLetsItFinish)
     case checkerStateAfterBody.inferenceState.enclosingLoops of
-      ValueLoop (Just joinedBreakValueType) :: _ => do
-        setCurrentPathDiverges (pathDivergedBeforeLoop || not checkerStateAfterBody.inferenceState.innermostLoopHasBreakThatLetsItFinish)
-        openTypeIfNever loopSpan joinedBreakValueType
-      ValueLoop Nothing :: _ => do
-        setCurrentPathDiverges True
-        pure TcNeverType
-      _ => unreachable __FILE__ {function = "inferLoopType"} {reason = "the loop's own ValueLoop is not the innermost enclosing loop after its body"}
+      ValueLoop Nothing :: _ => pure TcNeverType
+      ValueLoop (Just joinedBreakValueType) :: _ => openTypeIfNever loopSpan joinedBreakValueType
+      ValueLoopWithTypeExpectation _ _ False :: _ => pure TcNeverType
+      ValueLoopWithTypeExpectation breakValues _ True :: _ => do
+        checkReborrowsOfCompletedJoin breakValues
+        recordReborrowsOfCompletedJoin breakValues
+        openTypeIfNever loopSpan breakValues.commonType
+      _ => unreachable __FILE__ {function = "inferLoopType"} {reason = "the loop's own entry is not the innermost enclosing loop after its body"}
 
   ||| A `break` never finishes, so it is `!`. As in Rust, its value, `()` when it has none,
-  ||| joins the innermost loop's break values whether or not the break is reachable, and in
-  ||| a `loop` checked against an expected type it is checked against that type instead, a
-  ||| bare break's `()` at the `break`. In a `loop` with a suggested type, a later break may
-  ||| also coerce the values of the earlier ones. In a `loop` without a suggested type, a
-  ||| break value is inferred by itself, as the first one is, while every earlier break value
-  ||| has type `!`. In a `loop` with a suggested type, only the first break's value is, and
-  ||| only when that type is `!`. The break lets the loop finish unless its own value
-  ||| diverges, whatever comes before the break, so the path is taken as not diverged where
-  ||| the value starts. A `while` or `for` takes no break value.
+  ||| joins the innermost loop's break values whether or not the break is reachable. The break
+  ||| lets the loop finish unless its own value diverges, whatever comes before the break, so
+  ||| the path is taken as not diverged where the value starts. A `while` or `for` takes no
+  ||| break value.
+  |||
+  ||| In a `loop` without a suggested type, a break value is inferred by itself, as the first
+  ||| one is, while every earlier break value has type `!`. A later one is coerced to the type
+  ||| of those before it. In a `loop` with a suggested type, only the first break's value is
+  ||| inferred by itself, and only when that type is `!`. A later break may also coerce the
+  ||| values of the earlier ones. A value that cannot change the type of the loop, as
+  ||| breakValueMustFitExpectedType says, is checked against the suggested type instead.
+  |||
   ||| Post-parse validation lets a qalloc count jump to a loop or function around it. The
   ||| count is a constant expression, checked outside both, so no jump may leave it.
   inferBreakType : (breakInfo : AstInfo) -> (breakValue : Maybe ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
@@ -570,66 +615,55 @@ mutual
         case breakValue of
           Nothing => pure TcNeverType
           Just _ => liftTypeError (BreakValueInUnitLoop breakInfo.span)
-      ValueLoopWithExpectedType expectedBreakValueType _ :: _ => do
-        case breakValue of
-          Just value => checkExpression expectedBreakValueType value
-          Nothing => checkAssignabilityAndRecordCoercions breakInfo.span breakInfo.nodeId expectedBreakValueType TcUnitType
-        checkerStateAfterBreakValue <- get
-        unless checkerStateAfterBreakValue.inferenceState.currentPathDiverges $
-          setInnermostLoopHasBreakThatLetsItFinish True
-        popEnclosingLoop
-        pushEnclosingLoop (ValueLoopWithExpectedType expectedBreakValueType True)
-        pure TcNeverType
-      ValueLoopWithSuggestedType breakValuesBeforeThisBreak aBreakHasBeenSeenBeforeThisBreak :: _ => do
-        breakValueType <-
-          case (breakValue, breakValuesBeforeThisBreak.typeOfFirstValue, aBreakHasBeenSeenBeforeThisBreak) of
-            (Nothing, _, _) => pure TcUnitType
-            (Just value, TcNeverType, False) => inferExpression NoTypeExpected (assert_smaller breakValue value)
-            (Just value, typeOfFirstValue, _) => inferLaterJoinedValue typeOfFirstValue (assert_smaller breakValue value) {aRepetitionIsTypedByItself = False}
-        traverse_ (checkUnaryOperationsWhereTypeIsExpected False) breakValue
-        ignore (applyTypingRule (ValueHeldByValueRule breakValueSpan breakValueType))
-        checkerStateAfterBreakValue <- get
-        unless checkerStateAfterBreakValue.inferenceState.currentPathDiverges $
-          setInnermostLoopHasBreakThatLetsItFinish True
-        let breakValueNodeId = maybe breakInfo.nodeId (\value => value.astInfo.nodeId) breakValue
-        referenceTypesToReachBreakValue <- maybe (pure []) referenceTypesToReachPlace breakValue
-        let joinedBreakValue = MkJoinedValue breakValueNodeId breakValueSpan referenceTypesToReachBreakValue {isReborrowed = False}
-        -- A break inside this one's value belongs to the same loop and comes before it.
-        case checkerStateAfterBreakValue.inferenceState.enclosingLoops of
-          ValueLoopWithSuggestedType suggestedValues False :: _ => do
-            breakValuesSoFar <- joinFirstBreakValueToSuggestedType breakValueSpan suggestedValues (joinedValuesOfOneValue joinedBreakValue breakValueType)
-            popEnclosingLoop
-            pushEnclosingLoop (ValueLoopWithSuggestedType breakValuesSoFar True)
-          ValueLoopWithSuggestedType earlierBreakValues True :: _ => do
-            breakValuesSoFar <- joinValues breakValueSpan earlierBreakValues (joinedValuesOfOneValue joinedBreakValue breakValueType)
-            popEnclosingLoop
-            pushEnclosingLoop (ValueLoopWithSuggestedType breakValuesSoFar True)
-          _ => unreachable __FILE__ {function = "inferBreakType"} {reason = "checking a break value changed the innermost enclosing loop"}
-        pure TcNeverType
-      ValueLoop maybeTypeOfEarlierBreaks :: _ => do
-        breakValueType <-
-          case (breakValue, maybeTypeOfEarlierBreaks) of
+      loopContextBeforeBreakValue :: _ => do
+        breakValueType : TcType <-
+          case (breakValue, loopContextBeforeBreakValue) of
             (Nothing, _) => pure TcUnitType
-            (Just value, Nothing) => inferExpression NoTypeExpected (assert_smaller breakValue value)
-            (Just value, Just TcNeverType) => inferExpression NoTypeExpected (assert_smaller breakValue value)
-            (Just value, Just typeOfEarlierBreaks) => inferLaterJoinedValue typeOfEarlierBreaks (assert_smaller breakValue value) {aRepetitionIsTypedByItself = True}
+            (Just value, ValueLoop Nothing) => inferExpression NoTypeExpected (assert_smaller breakValue value)
+            (Just value, ValueLoop (Just TcNeverType)) => inferExpression NoTypeExpected (assert_smaller breakValue value)
+            (Just value, ValueLoop (Just typeOfEarlierBreaks)) => inferLaterJoinedValue typeOfEarlierBreaks (assert_smaller breakValue value) {aRepetitionIsTypedByItself = True}
+            (Just value, ValueLoopWithTypeExpectation _ (TypeExpected expectedType) _) =>
+              if breakValueMustFitExpectedType expectedType value
+                then do
+                  checkExpression expectedType (assert_smaller breakValue value)
+                  pure expectedType
+                else inferLaterJoinedValue expectedType (assert_smaller breakValue value) {aRepetitionIsTypedByItself = False}
+            (Just value, ValueLoopWithTypeExpectation earlierBreakValues NoTypeExpected aBreakHasBeenSeen) =>
+              case (earlierBreakValues.typeOfFirstValue, aBreakHasBeenSeen) of
+                (TcNeverType, False) => inferExpression NoTypeExpected (assert_smaller breakValue value)
+                (typeOfFirstValue, _) => inferLaterJoinedValue typeOfFirstValue (assert_smaller breakValue value) {aRepetitionIsTypedByItself = False}
+            (Just _, ValueLoopWithTypeExpectation _ ConditionExpected _) => notImplemented __FILE__ {function = "inferBreakType"} {feature = "a break value in a condition"}
+            (Just _, UnitLoop) => unreachable __FILE__ {function = "inferBreakType"} {reason = "a break value in a while or for was not reported"}
         traverse_ (checkUnaryOperationsWhereTypeIsExpected False) breakValue
-        ignore (applyTypingRule (ValueHeldByValueRule breakValueSpan breakValueType))
+        -- A slice is a TypeMismatch where a known type is expected, as in Rust.
+        case loopContextBeforeBreakValue of
+          ValueLoopWithTypeExpectation _ (TypeExpected expectedType) _ =>
+            when (resolvedTypeHoldsOpenGeneralVariable expectedType) $
+              ignore (applyTypingRule (ValueHeldByValueRule breakValueSpan breakValueType))
+          _ => ignore (applyTypingRule (ValueHeldByValueRule breakValueSpan breakValueType))
+        referenceTypesToReachBreakValue <- maybe (pure []) referenceTypesToReachPlace breakValue
+        let breakValueNodeId = maybe breakInfo.nodeId (\value => value.astInfo.nodeId) breakValue
+        let joinedBreakValue = MkJoinedValue breakValueNodeId breakValueSpan referenceTypesToReachBreakValue {isReborrowed = False}
+        -- A break inside this one's value belongs to the same loop and comes before it, so the
+        -- loop's entry is read again.
         checkerStateAfterBreakValue <- get
         unless checkerStateAfterBreakValue.inferenceState.currentPathDiverges $
           setInnermostLoopHasBreakThatLetsItFinish True
-        case checkerStateAfterBreakValue.inferenceState.enclosingLoops of
-          ValueLoop Nothing :: _ => do
-            popEnclosingLoop
-            pushEnclosingLoop (ValueLoop (Just breakValueType))
-          ValueLoop (Just typeOfEarlierBreaks) :: _ => do
-            let breakValueNodeId = maybe breakInfo.nodeId (\value => value.astInfo.nodeId) breakValue
-            referenceTypesToReachBreakValue <- maybe (pure []) referenceTypesToReachPlace breakValue
-            let laterBreakValue = MkJoinedValue breakValueNodeId breakValueSpan referenceTypesToReachBreakValue {isReborrowed = False}
-            typeOfBreaksSoFar <- joinBreakValueType laterBreakValue typeOfEarlierBreaks breakValueType
-            popEnclosingLoop
-            pushEnclosingLoop (ValueLoop (Just typeOfBreaksSoFar))
-          _ => unreachable __FILE__ {function = "inferBreakType"} {reason = "checking a break value changed the innermost enclosing loop"}
+        loopContextWithBreakValue : LoopContext <-
+          case checkerStateAfterBreakValue.inferenceState.enclosingLoops of
+            ValueLoop Nothing :: _ => pure (ValueLoop (Just breakValueType))
+            ValueLoop (Just typeOfEarlierBreaks) :: _ => do
+              typeOfBreaksSoFar <- joinBreakValueType joinedBreakValue typeOfEarlierBreaks breakValueType
+              pure (ValueLoop (Just typeOfBreaksSoFar))
+            ValueLoopWithTypeExpectation suggestedValues expectedOfBreakValues False :: _ => do
+              breakValuesSoFar <- joinFirstBreakValueToSuggestedType breakValueSpan suggestedValues (joinedValuesOfOneValue joinedBreakValue breakValueType)
+              pure (ValueLoopWithTypeExpectation breakValuesSoFar expectedOfBreakValues True)
+            ValueLoopWithTypeExpectation earlierBreakValues expectedOfBreakValues True :: _ => do
+              breakValuesSoFar <- joinValues breakValueSpan earlierBreakValues (joinedValuesOfOneValue joinedBreakValue breakValueType)
+              pure (ValueLoopWithTypeExpectation breakValuesSoFar expectedOfBreakValues True)
+            _ => unreachable __FILE__ {function = "inferBreakType"} {reason = "checking a break value changed the innermost enclosing loop"}
+        popEnclosingLoop
+        pushEnclosingLoop loopContextWithBreakValue
         pure TcNeverType
 
   ||| Infers an expression where `expectedType` is expected. When its type is open, it becomes
@@ -927,9 +961,8 @@ mutual
   ||| `[a, { s }]` is a TypeMismatch at the inner `s`, though `[a, s]` joins to slice
   ||| references. The first value's type counts even when a later value has changed the
   ||| common type, but a value of type `!` does not count as one. For a `loop`, that type
-  ||| is only suggested, as inferLoopWithSuggestedType says. A borrow of a new value
-  ||| checks that value against the type that expectedTypeOfBorrowedOperand takes from the
-  ||| first value's, or suggests it to a borrowed `loop`, but keeps its own type, so it
+  ||| is only suggested, as inferLoopType says. A borrow passes what it can of that type
+  ||| on to its operand, as inferExpression says, but keeps its own type, so it
   ||| still joins in either direction. Any other value is inferred by itself. So is every
   ||| value but a `loop` when the first one holds neither a reference nor an open part,
   ||| since nothing then coerces, or holds a function, since a join finds the least effect
@@ -951,14 +984,18 @@ mutual
   inferLaterJoinedValue firstValueType laterValue@(MkAstNode valueInfo _ valueNode) aRepetitionIsTypedByItself = do
     completePendingOperations
     resolvedFirstValueType <- resolveTcTypeThroughFixedVariables firstValueType
+    let firstValueTypeIsExpectedOfParts =
+          (resolvedTypeHoldsReference resolvedFirstValueType || resolvedTypeHoldsOpenGeneralVariable resolvedFirstValueType)
+            && not (resolvedTypeHoldsFunctionValue resolvedFirstValueType)
     case valueNode of
       ExprLoop loopBody => do
-        loopType <- inferLoopWithSuggestedType resolvedFirstValueType valueInfo.span loopBody
+        let suggestedValues = MkValuesJoinedSoFar {commonType = resolvedFirstValueType} {typeOfFirstValue = resolvedFirstValueType} {values = []}
+        let expectedOfBreakValues = if firstValueTypeIsExpectedOfParts then TypeExpected resolvedFirstValueType else NoTypeExpected
+        loopType <- inferLoopType (ValueLoopWithTypeExpectation suggestedValues expectedOfBreakValues False) valueInfo.span loopBody
         recordExpressionType valueInfo.nodeId loopType
         pure loopType
       _ =>
-        if (resolvedTypeHoldsReference resolvedFirstValueType || resolvedTypeHoldsOpenGeneralVariable resolvedFirstValueType)
-             && not (resolvedTypeHoldsFunctionValue resolvedFirstValueType)
+        if firstValueTypeIsExpectedOfParts
           then
             case (aRepetitionIsTypedByItself, repetitionThatIsTheValueOf laterValue) of
               (True, Just repetition) => do
@@ -973,15 +1010,7 @@ mutual
                   ExprTuple _ => checkAgainstFirstValueType resolvedFirstValueType
                   ExprArray _ => checkAgainstFirstValueType resolvedFirstValueType
                   ExprRepeatedArray _ _ => checkAgainstFirstValueType resolvedFirstValueType
-                  ExprUnary (MkAstNode _ _ (UnaryBorrow borrowKind)) operand => do
-                    maybeExpectedOperandType <- expectedTypeOfBorrowedOperand resolvedFirstValueType operand
-                    case maybeExpectedOperandType of
-                      Just expectedOperandType => do
-                        operandType <- inferBorrowedOperand expectedOperandType (assert_smaller laterValue operand)
-                        referenceType <- applyTypingRule (BorrowRule valueInfo.span borrowKind operandType)
-                        recordExpressionType valueInfo.nodeId referenceType
-                        pure referenceType
-                      Nothing => inferExpression NoTypeExpected laterValue
+                  ExprUnary (MkAstNode _ _ (UnaryBorrow _)) _ => inferExpression (TypeExpected resolvedFirstValueType) laterValue
                   _ => inferExpression NoTypeExpected laterValue
           else inferExpression NoTypeExpected laterValue
     where
@@ -992,53 +1021,10 @@ mutual
         checkExpression resolvedFirstValueType laterValue
         recordedResolvedExpressionType laterValue
 
-      -- A `loop`, also behind further borrows, may have another type than the one suggested.
-      inferBorrowedOperand : (expectedOperandType : TcType) -> (operand : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
-      inferBorrowedOperand expectedOperandType operand@(MkAstNode _ _ operandNode) =
-        case operandNode of
-          ExprLoop _ => inferLaterJoinedValue expectedOperandType operand {aRepetitionIsTypedByItself = False}
-          ExprUnary (MkAstNode _ _ (UnaryBorrow _)) _ => inferLaterJoinedValue expectedOperandType operand {aRepetitionIsTypedByItself = False}
-          _ => do
-            checkExpression expectedOperandType operand
-            pure expectedOperandType
-
-  ||| Infers a `loop` that is joined with the values before it, whose first one has
-  ||| `suggestedType`, or `!` when there is none. As in Rust, the value of its first break
-  ||| must fit that type, but a later break may still change the type that the breaks share,
-  ||| and the earlier values are then coerced to it: with `m`, `n: &mut i32` and `s: &i32`,
-  ||| the loop in `[m, loop { if c { break n; } break s; }]` is a `&i32`. The path is tracked
-  ||| as for a `loop` without a suggested type.
-  inferLoopWithSuggestedType : (suggestedType : TcType) -> (loopSpan : SourceSpan) -> (loopBody : Block ResolvedAstPhase) -> StateT TypeCheckerState (Either CheckFailure) TcType
-  inferLoopWithSuggestedType suggestedType loopSpan loopBody = do
-    checkerStateBeforeLoop <- get
-    let pathDivergedBeforeLoop = checkerStateBeforeLoop.inferenceState.currentPathDiverges
-    let enclosingLoopHadBreakThatLetsItFinish = checkerStateBeforeLoop.inferenceState.innermostLoopHasBreakThatLetsItFinish
-    setInnermostLoopHasBreakThatLetsItFinish False
-    let suggestedValues = MkValuesJoinedSoFar {commonType = suggestedType} {typeOfFirstValue = suggestedType} {values = []}
-    pushEnclosingLoop (ValueLoopWithSuggestedType suggestedValues False)
-    bodyType <- inferBlockType NoTypeExpected loopBody
-    checkAssignabilityAndRecordCoercions (blockTailSpanOrBlockSpan loopBody) (blockTailNodeIdOrBlockNodeId loopBody) TcUnitType bodyType
-    checkerStateAfterBody <- get
-    popEnclosingLoop
-    setInnermostLoopHasBreakThatLetsItFinish enclosingLoopHadBreakThatLetsItFinish
-    case checkerStateAfterBody.inferenceState.enclosingLoops of
-      ValueLoopWithSuggestedType breakValues aBreakHasBeenSeen :: _ => do
-        setCurrentPathDiverges (pathDivergedBeforeLoop || not checkerStateAfterBody.inferenceState.innermostLoopHasBreakThatLetsItFinish)
-        checkReborrowsOfCompletedJoin breakValues
-        recordReborrowsOfCompletedJoin breakValues
-        if aBreakHasBeenSeen
-          then openTypeIfNever loopSpan breakValues.commonType
-          else pure TcNeverType
-      _ => unreachable __FILE__ {function = "inferLoopWithSuggestedType"} {reason = "the loop's own ValueLoopWithSuggestedType is not the innermost enclosing loop after its body"}
-
   ||| Checks an expression against an expected type and records the expression's own type.
   ||| inferExpression passes the expected type into a literal, a tuple, an array, a repetition,
-  ||| a block or an `if`, whose own type must then fit it, with
-  ||| checkAssignabilityAndRecordCoercions. A `loop` passes the expected type into each
-  ||| `break` value, as in Rust, so that each of them may be coerced; their types are not
-  ||| joined. It does so only when the expected type holds no open general variable. A borrow
-  ||| of a new value checks that value against the type that expectedTypeOfBorrowedOperand
-  ||| takes from the expected reference. A `!`, and a `-` on anything but a literal, may pass
+  ||| a block, an `if`, a `loop` or a borrow, whose own type must then fit it, with
+  ||| checkAssignabilityAndRecordCoercions. A `!`, and a `-` on anything but a literal, may pass
   ||| the expected type on to their operand, as inferExpressionGivingExpectedTypeToOpenType
   ||| says. The type of these, and of every other expression, must fit too. A direct call of
   ||| `turns` returns the angle type that is expected of it. Every caller passes the
@@ -1074,43 +1060,12 @@ mutual
       ExprIf _ => do
         ifType <- inferExpression (TypeExpected expectedType) resolvedExpression
         checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType ifType
-      -- As without an expected type, the body must be `()` or `!`, a loop without a break is
-      -- `!`, and the path after a loop that no break lets finish has diverged. As for the
-      -- branches of an `if`, an expected type that still holds an open general variable is not
-      -- passed into the break values, which are then joined.
-      ExprLoop loopBody => do
-        expectedTypeIsKnown <- typeHoldsNoOpenGeneralVariable expectedType
-        if expectedTypeIsKnown
-          then do
-            checkerStateBeforeLoop <- get
-            let pathDivergedBeforeLoop = checkerStateBeforeLoop.inferenceState.currentPathDiverges
-            let enclosingLoopHadBreakThatLetsItFinish = checkerStateBeforeLoop.inferenceState.innermostLoopHasBreakThatLetsItFinish
-            setInnermostLoopHasBreakThatLetsItFinish False
-            pushEnclosingLoop (ValueLoopWithExpectedType expectedType False)
-            bodyType <- inferBlockType NoTypeExpected loopBody
-            checkAssignabilityAndRecordCoercions (blockTailSpanOrBlockSpan loopBody) (blockTailNodeIdOrBlockNodeId loopBody) TcUnitType bodyType
-            checkerStateAfterBody <- get
-            popEnclosingLoop
-            setInnermostLoopHasBreakThatLetsItFinish enclosingLoopHadBreakThatLetsItFinish
-            case checkerStateAfterBody.inferenceState.enclosingLoops of
-              ValueLoopWithExpectedType _ aBreakHasBeenSeen :: _ => do
-                setCurrentPathDiverges (pathDivergedBeforeLoop || not checkerStateAfterBody.inferenceState.innermostLoopHasBreakThatLetsItFinish)
-                recordExpressionType expressionInfo.nodeId (if aBreakHasBeenSeen then expectedType else TcNeverType)
-              _ => unreachable __FILE__ {function = "checkExpression"} {reason = "the loop's own ValueLoopWithExpectedType is not the innermost enclosing loop after its body"}
-          else do
-            inferredType <- inferExpression NoTypeExpected resolvedExpression
-            checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType inferredType
-      ExprUnary (MkAstNode _ _ (UnaryBorrow borrowKind)) operand => do
-        maybeExpectedOperandType <- expectedTypeOfBorrowedOperand expectedType operand
-        case maybeExpectedOperandType of
-          Just expectedOperandType => do
-            checkExpression expectedOperandType (assert_smaller resolvedExpression operand)
-            referenceType <- applyTypingRule (BorrowRule expressionInfo.span borrowKind expectedOperandType)
-            recordExpressionType expressionInfo.nodeId referenceType
-            checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType referenceType
-          Nothing => do
-            inferredType <- inferExpression NoTypeExpected resolvedExpression
-            checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType inferredType
+      ExprLoop _ => do
+        loopType <- inferExpression (TypeExpected expectedType) resolvedExpression
+        checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType loopType
+      ExprUnary (MkAstNode _ _ (UnaryBorrow _)) _ => do
+        referenceType <- inferExpression (TypeExpected expectedType) resolvedExpression
+        checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType referenceType
       ExprUnary (MkAstNode _ _ UnaryNegate) _ => do
         negationType <- inferExpressionGivingExpectedTypeToOpenType expectedType resolvedExpression
         checkAssignabilityAndRecordCoercions expressionInfo.span expressionInfo.nodeId expectedType negationType

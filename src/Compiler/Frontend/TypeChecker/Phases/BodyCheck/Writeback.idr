@@ -1,6 +1,7 @@
 module Compiler.Frontend.TypeChecker.Phases.BodyCheck.Writeback
 
 import Compiler.Helper
+import Data.List
 import Data.SortedMap
 
 import Control.Monad.State
@@ -35,6 +36,10 @@ import Compiler.Frontend.TypeChecker.TypeError
 ||| the final types, then check each write and mutable borrow through references, and then the
 ||| range of each recorded literal; commit expression, pattern and binder types, and classify
 ||| the storage of each binder; then reset the inference state.
+|||
+||| The writes and mutable borrows are checked in the order they are written, as Rust's borrow
+||| checker reports them. They are not always recorded in that order: a join records how its
+||| values are reborrowed only once its last value is joined.
 export
 writeBackInferenceResults : StateT TypeCheckerState (Either CheckFailure) ()
 writeBackInferenceResults = do
@@ -51,7 +56,7 @@ writeBackInferenceResults = do
       reportSpan <- reportSpanOfOpenGeneralVariable variableId
       liftTypeError (CannotInferType reportSpan)
   traverse_ checkDeferredTypeRuleCheck (reverse inferenceState.deferredTypeRuleChecks)
-  traverse_ checkAccessThroughReferences (reverse inferenceState.accessThroughReferencesChecks)
+  traverse_ checkAccessThroughReferences (sortBy (comparing positionOfAccess) (reverse inferenceState.accessThroughReferencesChecks))
   traverse_ checkLiteralRange (reverse inferenceState.literalRangeChecks)
   expressionLeafTypes <- traverse convertEntryToLeafType (Data.SortedMap.toList inferenceState.expressionTypes)
   patternLeafTypes <- traverse convertEntryToLeafType (Data.SortedMap.toList inferenceState.patternTypes)
@@ -105,6 +110,10 @@ writeBackInferenceResults = do
           elementTypeIsKnown <- typeHoldsNoOpenGeneralVariable elementType
           when elementTypeIsKnown $ checkDeferredTypeRuleCheck deferredTypeRuleCheck
         _ => pure ()
+
+    positionOfAccess : AccessThroughReferencesCheck -> (Nat, Nat)
+    positionOfAccess (WriteThroughReferencesCheck targetSpan _) = (targetSpan.start.line, targetSpan.start.column)
+    positionOfAccess (MutableBorrowThroughReferencesCheck borrowSpan _) = (borrowSpan.start.line, borrowSpan.start.column)
 
     checkAccessThroughReferences : AccessThroughReferencesCheck -> StateT TypeCheckerState (Either CheckFailure) ()
     checkAccessThroughReferences (WriteThroughReferencesCheck targetSpan referenceTypesWrittenThrough) =
