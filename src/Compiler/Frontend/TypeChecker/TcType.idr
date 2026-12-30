@@ -23,9 +23,10 @@ import Compiler.Frontend.Syntax.Operator
 -- elements of an empty array, of an unannotated local without a value or with one
 -- that never finishes, of an operation that waits for an operand type
 -- (PendingOperation), or of a part that a pattern takes from a value whose type is
--- still open; and the quantum usage of an owned qbit whose type was fixed from a
--- referenced type, or of one that an index or a tuple index reads through a reference,
--- since a referenced type states no quantum usage (UnknownQuantumUsage).
+-- still open; and the quantum usage of an owned qbit (UnknownQuantumUsage) whose type
+-- was fixed from a referenced type, or that an index or a tuple index reads through a
+-- reference, since a referenced type states no quantum usage, or that a gate, a
+-- builtin or a control takes or `qalloc` allocates, since it may be linear or affine.
 --------------------------------------------------------------------------------
 
 public export
@@ -73,8 +74,8 @@ record GeneralTypeVariableInfo where
   constructor MkGeneralTypeVariableInfo
   creatingNodeSpan : SourceSpan              -- the node that created the variable
   defaultsToNever  : Bool                    -- whether it was given to a value of type `!`: writeback fixes it to `!` when it is still open
-  mayBecomeSlice   : Bool                    -- whether it may turn out to be a slice, since it stands only for what an indexing with an index
-                                             -- of open type yields or for what a reference refers to. Any other variable stands for a value
+  mayBecomeSlice   : Bool                    -- whether it may turn out to be a slice, as a type made by freshTypeVariableThatMayBecomeSlice may.
+                                             -- Any other variable stands for the type of a value that is held by value, which is no slice
 
 -- An inference variable is a placeholder for something the type checker may not know yet.
 -- A variable is open until it is fixed. Merging two open variables, which records that

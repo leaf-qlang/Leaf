@@ -7,7 +7,6 @@ import Control.Monad.State
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.InferenceVariables
 import Compiler.Frontend.TypeChecker.State
-import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.Source
@@ -62,11 +61,12 @@ argumentPassingForParameterType resolvedParameterType =
     TcReferenceType SharedBorrow referencedType => if resolvedTypeHoldsQbitEvenBehindReferences referencedType then Threaded else ByValue
     _ => ByValue
 
-||| The resolution of a call of a user function, a gate or a function-typed value. A callee
-||| that names a declared function or a gate is a FunctionCall of it; any other callee is a
-||| function-typed value or a gate held by a value, or a reference to one, called through
-||| ValueCall. A callee that is a reference has a reference type recorded, and lowering
-||| reaches the function through it. Each argument is passed as its parameter's type selects.
+||| The resolution of a call of a user function, a gate, a function-typed value or a
+||| controlled callable. A callee that names a declared function or a gate is a FunctionCall
+||| of it. Any other callee is called through ValueCall: a function-typed value or a gate held
+||| by a value, a reference to one, or `ctrl(c).apply(f)`. A callee that is a reference has a
+||| reference type recorded, and lowering reaches the function through it. Each argument is
+||| passed as its parameter's type selects.
 export
 callResolutionOfFunctionOrValueCall : (callee : ResolvedExpr) -> (resolvedParameterTypes : List TcType) -> StateT TypeCheckerState (Either CheckFailure) CallResolution
 callResolutionOfFunctionOrValueCall callee resolvedParameterTypes = do

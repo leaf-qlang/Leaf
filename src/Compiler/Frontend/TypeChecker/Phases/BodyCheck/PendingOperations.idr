@@ -1,14 +1,11 @@
 module Compiler.Frontend.TypeChecker.Phases.BodyCheck.PendingOperations
 
 import Compiler.Helper
-import Data.List
 
 import Control.Monad.State
 import Compiler.Frontend.TypeChecker.InferenceVariables
 import Compiler.Frontend.TypeChecker.State
 import Compiler.Frontend.TypeChecker.TcType
-import Compiler.Frontend.TypeChecker.TypeError
-import Compiler.Frontend.ASTData
 import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.Source
 import Compiler.Frontend.Syntax.AST
@@ -118,10 +115,11 @@ completeOperationOrKeepItPending pendingOperation = do
 
 ||| Applies the rule of every pending operation whose operand types are known by now. One
 ||| completed operation may decide the operand types of another, so the operations are gone
-||| through until none is completed. It runs after every statement, after the expressions that
-||| completePendingOperationsAfterExpression names, and before an expression is checked against a
-||| type with an open part or joined with the values before it, so a rule or an expression that
-||| needs a type sees it as soon as other code has decided it, as in Rust.
+||| through until none is completed. It runs after every statement, after the expressions and the
+||| joins that completePendingOperationsAfterExpression names, before an expression is checked
+||| against a type with an open part or joined with the values before it, and at writeback. So a
+||| rule or an expression that needs a type sees it as soon as other code has decided it, as in
+||| Rust.
 export
 completePendingOperations : StateT TypeCheckerState (Either CheckFailure) ()
 completePendingOperations = do

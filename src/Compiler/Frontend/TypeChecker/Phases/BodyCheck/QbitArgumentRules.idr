@@ -171,6 +171,18 @@ mutual
       ExprCtrl (ControlledBlock _ _ _) => notImplemented __FILE__ {function = "breakValuesInExpression"} {feature = "ctrl blocks"}
       ExprAdjoint _ => notImplemented __FILE__ {function = "breakValuesInExpression"} {feature = "adjoint"}
 
+||| Records the node of a place when the place's whole type is still an open general variable
+||| once it has been typed. As a qbit argument, such a place is moved and not reborrowed, even
+||| when its type later turns out to be a reference: see recordReborrowsOfArgumentValues.
+export
+recordPlaceWhoseTypeIsStillOpen : (placeId : NodeId) -> (placeType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+recordPlaceWhoseTypeIsStillOpen placeId placeType = do
+  resolvedPlaceType <- resolveTcTypeThroughFixedVariables placeType
+  case resolvedPlaceType of
+    TcVariable GeneralTypeDomain _ =>
+      modify $ \currentState => { inferenceState.placesTypedWhileOpen $= insert placeId } currentState
+    _ => pure ()
+
 mutual
   ||| Records the reborrow of each qbit reference in a place that may give a borrowed argument
   ||| its value. checkExpression does so while it passes the parameter's type into a block's
@@ -214,9 +226,9 @@ mutual
       ElseChainedIf (MkAstNode _ _ chainedIfNode) => recordReborrowsOfBranches chainedIfNode
 
 ||| Checks a qbit argument that is already typed against its parameter's type, which may
-||| coerce it. As for an argument of a user function (see checkExpression), a qbit reference
-||| in a place is reborrowed, not moved, so `measr(rs[0])` with `rs: &[&qbit]` leaves
-||| `rs[0]` usable, unless the place's type was still open when it was typed.
+||| coerce it. As for an argument of a user function (see coerceExpressionToExpectedType), a
+||| qbit reference in a place is reborrowed, not moved, so `measr(rs[0])` with `rs: &[&qbit]`
+||| leaves `rs[0]` usable, unless the place's type was still open when it was typed.
 export
 checkTypedQbitArgument : (parameterType : TcType) -> (argument : ResolvedExpr) -> (argumentType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkTypedQbitArgument parameterType argument argumentType = do
@@ -232,9 +244,10 @@ checkTypedQbitArgumentForPassing qbitPassing (argument, argumentType) = do
   checkTypedQbitArgument parameterType argument argumentType
   pure parameterType
 
-||| The qbit arguments that are typed so far of a gate call, the controls of a controlled gate
-||| included, or of a builtin called on several qbits. The first argument whose type is known
-||| selects the owned or the borrowed form, unless the builtin takes only one of them.
+||| The qbit arguments that are typed so far: those of a gate call, the controls of a controlled
+||| gate included, those of a builtin called on several qbits, or the controls of a controlled
+||| function. The first argument whose type is known selects the owned or the borrowed form,
+||| unless the builtin takes only one of them, or the function's parameter types fix it.
 public export
 data TypedQbitArguments : Type where
   NoFormSelected : (typedArguments : List (ResolvedExpr, TcType)) -> TypedQbitArguments                    -- arguments to check once the form is known

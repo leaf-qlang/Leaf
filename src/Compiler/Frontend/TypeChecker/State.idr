@@ -53,7 +53,9 @@ record JoinedValue where
 ||| becomes `!` is left out when the next value is joined.
 ||| `typeOfFirstValue` is the first value's own type, or `!` while every value had type `!`
 ||| when it was typed; the parts of a later value must fit it (see inferLaterJoinedValue). For
-||| a `loop` with a suggested type, it is that type instead. `values` holds the latest value first.
+||| a `loop` with a suggested type, or whose body decides its open type before a value of
+||| another type than `!` is joined, it is that type instead. `values` holds the latest value
+||| first.
 public export
 record ValuesJoinedSoFar where
   constructor MkValuesJoinedSoFar
@@ -73,7 +75,7 @@ record ValuesJoinedSoFar where
 |||   - An open type, with `!` as the type of the first value. It is the type expected of the
 |||     `loop` where that is still open as a whole, and a new one otherwise. The first `break`
 |||     value decides it, for the code after the `break` and for the rest of a `break` value
-|||     around it, unless the value holds a function or a gate (see
+|||     around it, unless the value has type `!` or holds a function or a gate (see
 |||     joinFirstBreakValueToOpenType).
 |||
 ||| `expectedOfBreakValues` is what inferBreakType expects of each `break` value. It holds the
@@ -114,7 +116,7 @@ data TypingRule
   | CompoundAssignmentRule SourceSpan String BinaryOperator TcType TcType  -- assignment span, operator as written (`+=`), operator, type of the assigned place, value type
   | IndexingRule SourceSpan TcType ResolvedExpr TcType                     -- indexing span, type of the indexed value, index, index type
   | DereferenceRule SourceSpan TcType                                      -- dereference span, operand type
-  | BorrowRule SourceSpan BorrowKind TcType                                -- borrow span, borrow kind, type of the borrowed place
+  | BorrowRule SourceSpan BorrowKind TcType                                -- borrow span, borrow kind, type of the borrowed place or value
   | ConditionRule String SourceSpan NodeId TcType                          -- construct name (if, while), condition span, condition node, condition type
   | ForIterationRule SourceSpan TcType                                     -- iterable span, iterable type
   | ValueHeldByValueRule SourceSpan TcType                                 -- value span, the value's type
@@ -219,7 +221,7 @@ record TypeCheckerState where
   inferenceState     : InferenceState                    -- pass B's (BodyCheck) scratch space for the one body it is checking right now
   topLevelItems      : SortedMap SymbolId ResolvedItem   -- maps each top-level item's symbol (const and fn for now) to that item's resolved AST node
   checkedBodies      : SortedSet SymbolId                -- set of functions whose bodies pass B (BodyCheck) has already finished, a `const fn` only once found const-eligible
-  constExprs         : SortedMap NodeId Nat              -- memo table for evaluated length expressions
+  constExprs         : SortedMap NodeId Nat              -- memo table for evaluated array lengths, repeat counts and counts of `qalloc(n)`
   evaluatedConstants : SortedMap SymbolId MachineValue   -- each constant in typeTables.constValues, converted once into the form constant evaluation computes with
   turnsDenominators  : List ResolvedExpr                 -- the denominator of every `turns` call checked so far, the latest first: one with a constant value must be in
                                                          -- range, which is checked once every body is, since evaluating it may need any constant and any `const fn`

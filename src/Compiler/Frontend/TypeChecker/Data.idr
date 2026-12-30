@@ -50,9 +50,10 @@ data ConstValue
 
 public export
 data Coercion
-  = ArrayToSlice Nat                       -- &[T; N] passed as &[T]; N kept so lowering can specialize
+  = ArrayToSlice Nat                       -- &[T; N] passed as &[T]; N is the slice's length, kept for constant evaluation and so
+                                           -- lowering can specialize
   | MutableToSharedReference               -- &mut T passed as &T
-  | ReferenceToInnerReference              -- & &T passed as &T: the inner reference is read and passed
+  | ReferenceToInnerReference              -- & &T or &mut &T passed as &T: the inner reference is read and passed
   | BitToBool                              -- a bit condition: `if b` means `if b == 1`
   | Reborrow                               -- an exclusive reference, a &mut T or a qbit reference, used without being moved:
                                            -- `inc(m)` passes `&mut *m`, so m can be used again; always the node's first coercion.
@@ -71,8 +72,8 @@ public export
 data Callee
   = FunctionCall SymbolId                  -- declared, prelude or associated function named at the call
   | MethodCall SymbolId                    -- resolved method
-  | ValueCall                              -- a function-typed value, or a reference to one: a parameter or another
-                                           -- local, adjoint(f), ctrl(..).apply(f)
+  | ValueCall                              -- a function-typed value or a gate held by a value, or a reference to one: a
+                                           -- parameter or another local, a constant, adjoint(f), ctrl(..).apply(f)
   | BuiltinCall Builtin BuiltinForm
 
 public export

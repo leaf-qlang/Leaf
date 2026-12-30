@@ -118,8 +118,8 @@ export
 joinedValuesOfOneValue : JoinedValue -> (valueType : TcType) -> ValuesJoinedSoFar
 joinedValuesOfOneValue value valueType =
   case valueType of
-    TcNeverType => MkValuesJoinedSoFar valueType valueType []
-    _ => MkValuesJoinedSoFar valueType valueType [value]
+    TcNeverType => MkValuesJoinedSoFar {commonType = valueType} {typeOfFirstValue = valueType} {values = []}
+    _ => MkValuesJoinedSoFar {commonType = valueType} {typeOfFirstValue = valueType} {values = [value]}
 
 -- Coerces joined references to a common type of the given borrow kind. Each coerced value is
 -- a reborrow of the reference in its place. No coercion that passes a shared reference makes
@@ -184,7 +184,8 @@ joinValues sourceSpan earlierValues laterValues = do
         case (earlierValues.typeOfFirstValue, resolvedEarlierType) of
           (TcNeverType, TcNeverType) => laterValues.typeOfFirstValue
           (TcNeverType, TcVariable _ _) => laterValues.typeOfFirstValue
-          -- A `break` of a `loop` inside the later value has decided the type before that value.
+          -- Every earlier `break` value has type `!`, but the body of the `loop` has decided the type
+          -- since: by an assignment, for example, or by a `break` of a `loop` inside the later value.
           (TcNeverType, _) => resolvedEarlierType
           _ => earlierValues.typeOfFirstValue
   case (resolvedEarlierType, resolvedLaterType) of
@@ -193,13 +194,13 @@ joinValues sourceSpan earlierValues laterValues = do
       case maybeCoercionsOfLaterValues of
         Just coercionsOfLaterValues => do
           reborrowedLaterValues <- recordCoercionsAndMarkAsReborrowed earlierBorrowKind coercionsOfLaterValues laterValues.values
-          pure (MkValuesJoinedSoFar resolvedEarlierType typeOfFirstValue (reborrowedLaterValues ++ earlierValues.values))
+          pure (MkValuesJoinedSoFar {commonType = resolvedEarlierType} {typeOfFirstValue = typeOfFirstValue} {values = reborrowedLaterValues ++ earlierValues.values})
         Nothing => do
           maybeCoercionsOfEarlierValues <- coercionsBetweenReferences sourceSpan laterBorrowKind laterReferencedType earlierBorrowKind earlierReferencedType
           case maybeCoercionsOfEarlierValues of
             Just coercionsOfEarlierValues => do
               reborrowedEarlierValues <- recordCoercionsAndMarkAsReborrowed laterBorrowKind coercionsOfEarlierValues earlierValues.values
-              pure (MkValuesJoinedSoFar resolvedLaterType typeOfFirstValue (laterValues.values ++ reborrowedEarlierValues))
+              pure (MkValuesJoinedSoFar {commonType = resolvedLaterType} {typeOfFirstValue = typeOfFirstValue} {values = laterValues.values ++ reborrowedEarlierValues})
             Nothing => reportTypeMismatch sourceSpan resolvedEarlierType resolvedLaterType
     _ => do
       joinedType <- joinTypesAndReturnNothingIfIncompatible sourceSpan resolvedEarlierType resolvedLaterType
@@ -213,7 +214,7 @@ joinValues sourceSpan earlierValues laterValues = do
               TcNeverType => []
               _ => earlierValues.values
       case joinedType of
-        Just commonType => pure (MkValuesJoinedSoFar commonType typeOfFirstValue (laterValues.values ++ earlierValuesThatMayExist))
+        Just commonType => pure (MkValuesJoinedSoFar {commonType = commonType} {typeOfFirstValue = typeOfFirstValue} {values = laterValues.values ++ earlierValuesThatMayExist})
         Nothing => reportTypeMismatch sourceSpan resolvedEarlierType resolvedLaterType
 
 --------------------------------------------------------------------------------
@@ -305,8 +306,9 @@ joinBreakValueToInnermostLoop breakValue breakValueType = do
           {aBreakLetsItFinish = anEarlierBreakLetsItFinish || thisBreakLetsTheLoopFinish}
     _ => unreachable __FILE__ {function = "joinBreakValueToInnermostLoop"} {reason = "a break value belongs to a loop, whose entry stays the innermost one while the value is typed"}
 
-||| Checks a `loop` of which a tuple or an array type with an open part is expected, once its
-||| `break` values are joined. As in Rust, the first `break` value decides the open part.
+||| Checks a `loop` of which a type with an open part is expected that is neither open as a whole
+||| nor a reference type, such as a tuple or an array type, once its `break` values are joined.
+||| As in Rust, the first `break` value decides the open part.
 ||| Functions and gates are joined to the least effect that allows them all, which may be greater
 ||| than that of the first one, so a `loop` whose type holds one decides the expected type only as
 ||| a whole: after `let mut g = (x, 1);` with an `x` of open type, `g = loop { if c { break (X, 1);
@@ -322,7 +324,7 @@ checkFirstBreakValueFitsExpectedTypeWithOpenPart loopSpan expectedTypeWithOpenPa
 -- Pass B: reborrows of joined values
 --------------------------------------------------------------------------------
 
-||| Records the borrow check of each reborrow that joinValues made, once all the values are
+||| Records the borrow check of each value that a join reborrowed, once all the values are
 ||| joined; writeback runs it (see checkMutableBorrowThroughReferences). As in Rust,
 ||| only the final common type tells how a value is reborrowed. A `&mut` one reborrows it
 ||| mutably, even when it needed no coercion, so it must not be reached through a shared or
@@ -330,8 +332,8 @@ checkFirstBreakValueFitsExpectedTypeWithOpenPart loopSpan expectedTypeWithOpenPa
 ||| MutableBorrowThroughSharedReference at `rs[0]`, as `[m, &mut *rs[0]]` is. A shared one
 ||| reborrows it as shared, so `[m, rs[0], s]` with `s: &i32` is accepted. A value whose own
 ||| coercion to a `&mut` passes a shared reference had its check recorded when it was joined. A
-||| value that no join coerced and that has none before it, such as the first element of an
-||| array, is moved, and a move out of a place behind a reference is pass C's check.
+||| value that no join reborrowed is moved, as recordReborrowsOfCompletedJoin says, and a move
+||| out of a place behind a reference is pass C's check.
 export
 checkReborrowsOfCompletedJoin : ValuesJoinedSoFar -> StateT TypeCheckerState (Either CheckFailure) ()
 checkReborrowsOfCompletedJoin joinedValues =
@@ -344,8 +346,10 @@ checkReborrowsOfCompletedJoin joinedValues =
 
 ||| Records the reborrow of each array element or `break` value that a join coerced or that
 ||| joined the ones before it, once all the values are joined. A value that no join coerced
-||| and that has none before it is moved: with `m`, `n` and `s: &i32`, `[m, n]` moves `m`
-||| and reborrows `n`, and `[m, n, s]` reborrows both. The branches of an `if` record none:
+||| and that has none before it is moved: with `m`, `n: &mut i32` and `s: &i32`, `[m, n]` moves
+||| `m` and reborrows `n`, and `[m, n, s]` reborrows both. The suggested type of a `loop` counts
+||| as that of a value before the first `break`: `let r: &mut i32 = loop { break m; };` reborrows
+||| `m`, and `let r = loop { break m; };` moves it. The branches of an `if` record none:
 ||| as in Rust, the block of a branch moves its value out before the join, so `m` is moved
 ||| in `if c { m } else { s }`, although the value is then coerced.
 export

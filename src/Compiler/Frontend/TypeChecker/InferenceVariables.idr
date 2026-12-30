@@ -219,9 +219,10 @@ checkVariableDoesNotOccurInType sourceSpan variableId candidateType = do
 ||| As in Rust, `!` coerces to any type, so a value of type `!` leaves its type open where
 ||| no type is expected of it: in a local, a tuple, an array, a range, or as the value of a
 ||| block, an `if` or a `loop`. So does an operand of a comparison, where a right one takes
-||| the type that the left one compares with. Other code may then decide the type, which is `!`
-||| when none does: after `let a = return;`, `let b: i32 = a;` makes `a` an `i32`. Any other
-||| type is returned as it is. A borrow does not coerce its operand, so `&return` is a `&!`.
+||| the type that the left one compares with, and the first argument of a math function. Other
+||| code may then decide the type, which is `!` when none does: after `let a = return;`,
+||| `let b: i32 = a;` makes `a` an `i32`. Any other type is returned as it is. A borrow does
+||| not coerce its operand, so `&return` is a `&!`.
 export
 openTypeIfNever : (valueSpan : SourceSpan) -> (valueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
 openTypeIfNever valueSpan valueType = do

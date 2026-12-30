@@ -23,8 +23,8 @@ import Compiler.Frontend.TypeChecker.TypeError
 --------------------------------------------------------------------------------
 
 ||| The symbol whose own value holds a place: a name, or an index or a tuple index of such a
-||| place, so `x` for `x`, `x[i].0` and `x.0`. A dereference, and a part of any other
-||| expression's value, holds no place of a symbol's own value.
+||| place, so `x` for `x`, `x[i].0` and `x.0`. No symbol's own value holds the place of a
+||| dereference, or of a part of any other expression's value.
 rootSymbolOfPlace : PlaceNode ResolvedAstPhase -> Maybe SymbolId
 rootSymbolOfPlace placeNode =
   case placeNode of

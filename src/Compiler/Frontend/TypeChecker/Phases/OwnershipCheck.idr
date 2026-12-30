@@ -25,6 +25,8 @@ import Compiler.Frontend.Syntax.Type
 
 %default total
 
+||| Pass C, which is to check ownership, initialization, borrows and cleanup. It is a stub for
+||| now: it accepts every program and leaves every table empty.
 export
 checkOwnership : TypeTables -> TypedSourceFile -> Either TypeError OwnershipTables
 checkOwnership typeTables typedAst = pure $ MkOwnershipTables empty empty empty empty

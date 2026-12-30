@@ -75,7 +75,7 @@ countReferencesInWrittenType typeAstNode@(MkAstNode _ _ typeNode) =
 
 ||| Checks a written type, such as that of a parameter, a result, a constant, a `let`
 ||| annotation or a cast's target, with every type inside it. A slice type `[T]` has no
-||| length known at compile time, so it is UnsizedValue anywhere but behind a reference:
+||| length known at compile time, so it is UnsizedValue anywhere but directly behind a reference:
 ||| `&[T]` carries both a pointer to its first element and its length. Only the annotation
 ||| of a `let _` may be one, which checkLetStatement allows. `affine` is
 ||| UnsupportedFeature, and a function type whose result holds a reference is

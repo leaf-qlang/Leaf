@@ -67,8 +67,9 @@ applyBoolOperator binaryOperator leftValue rightValue =
 
 ||| The binary operators on two integers, or on two `bit`s, which take only `&`,
 ||| `|`, `^` and the comparisons. A result that does not fit the operand type, a
-||| division by zero and a shift by the type's width or more are errors at the
-||| operation, as in Rust; the shift count may have an integer type of its own.
+||| division by zero and a shift by a negative count or by the type's width or more
+||| are errors at the operation, as in Rust; the shift count may have an integer
+||| type of its own.
 applyIntegerOperator : (operationSpan : SourceSpan) -> BinaryOperator -> (operandType : TypPrimName) -> (leftValue : Integer) -> (rightValue : Integer) -> Either TypeError MachineValue
 applyIntegerOperator operationSpan binaryOperator operandType leftValue rightValue =
   case binaryOperator of

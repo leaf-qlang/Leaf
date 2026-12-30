@@ -10,7 +10,6 @@ import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.Syntax.AST
 import Compiler.Frontend.TypeChecker.InferenceVariables
 import Compiler.Frontend.TypeChecker.State
-import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.Source
 import Compiler.Frontend.TypeChecker.TcType
 import Compiler.Frontend.Syntax.Operator
@@ -89,13 +88,12 @@ typeExpectationOfBorrowedOperand expected operand =
   case expected of
     TypeExpected expectedType => do
       resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
-      expectedTypeIsKnown <- typeHoldsNoOpenGeneralVariable resolvedExpectedType
-      case resolvedExpectedType of
+      pure $ case resolvedExpectedType of
         TcReferenceType _ resolvedReferencedType =>
-          if expectedTypeIsKnown
-            then pure (maybe NoTypeExpected TypeExpected (operandTypeFromExpectedReferencedType resolvedReferencedType operand))
-            else pure NoTypeExpected
-        _ => pure NoTypeExpected
+          if resolvedTypeHoldsOpenGeneralVariable resolvedReferencedType
+            then NoTypeExpected
+            else maybe NoTypeExpected TypeExpected (operandTypeFromExpectedReferencedType resolvedReferencedType operand)
+        _ => NoTypeExpected
     NoTypeExpected => pure NoTypeExpected
     ConditionExpected => pure NoTypeExpected
 
@@ -160,12 +158,13 @@ isQbitReference resolvedReferenceType =
 ||| MutableBorrowThroughSharedReference at the borrow, as in Rust (`&mut r.0` with `r:
 ||| &(i32, i32)`, `&mut *r` with `r: &i32`). The implicit reborrow of a place checked
 ||| against an expected `&mut T` is checked the same way at the place (`inc(rs[0])` with
-||| `rs: &[&mut i32]`, see checkExpression), and so is a name that a pattern binds to a
+||| `rs: &[&mut i32]`, see coerceExpressionToExpectedType), and so are a value that a join
+||| reborrows mutably (see checkReborrowsOfCompletedJoin) and a name that a pattern binds to a
 ||| `&mut` to a part of the value it matches (see recordLetPatternType). A borrow that goes
 ||| through both kinds is AssignmentThroughQbitReference. Whether a place reached only
 ||| through mutable references, or through none, may be borrowed mutably is pass C's check.
-||| Each of these borrows is recorded where it is typed and checked at writeback, once every
-||| referent is final: one whose type was open at the borrow may have become a qbit reference,
+||| Each of these borrows is recorded while the body is typed and checked at writeback, once
+||| every referent is final: one whose type was open at the borrow may have become a qbit reference,
 ||| and rustc too reports a type error anywhere in the body before such a borrow.
 export
 checkMutableBorrowThroughReferences : (borrowSpan : SourceSpan) -> (referenceTypesBorrowedThrough : List TcType) -> StateT TypeCheckerState (Either CheckFailure) ()

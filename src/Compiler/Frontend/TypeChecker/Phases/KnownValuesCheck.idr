@@ -33,8 +33,9 @@ import Compiler.Frontend.Token
 -- An operation in a function's body that fails whenever it runs is an error, as
 -- in Rust, whose lints `unconditional_panic` and `arithmetic_overflow` deny it:
 -- an index past an array's end, an integer division by zero, an overflow and a
--- shift by the operand's width or more. The pass follows every body in the
--- order it runs, with what is known about its values before the program runs:
+-- shift by a negative count or by the operand's width or more. The pass follows
+-- every body in the order it runs, with what is known about its values before the
+-- program runs:
 --
 --   * a literal and a constant are known, and so is a local declared without
 --     `mut` once it is given a known value;
@@ -69,7 +70,7 @@ import Compiler.Frontend.Token
 ||| hold known values beside unknown ones.
 data KnownValue
   = UnknownValue
-  | KnownPrimitive MachineValue                                                    -- a number, an angle, a bool or unit
+  | KnownPrimitive MachineValue                                                    -- a number, a bit, an angle, a bool or unit
   | KnownTuple (List1 KnownValue)
   | KnownArray (ArrayValue KnownValue)
 

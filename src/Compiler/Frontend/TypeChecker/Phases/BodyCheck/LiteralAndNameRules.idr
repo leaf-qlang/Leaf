@@ -7,7 +7,6 @@ import Control.Monad.State
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.InferenceVariables
 import Compiler.Frontend.TypeChecker.State
-import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.Prelude
 import Compiler.Frontend.Source
@@ -23,26 +22,22 @@ import Compiler.Frontend.TypeChecker.TypeError
 -- Pass B: literals and names
 --------------------------------------------------------------------------------
 
--- The primitive that an expected type resolves to, if it is one.
-resolvedExpectedPrimitive : (expected : TcType) -> StateT TypeCheckerState (Either CheckFailure) (Maybe TypPrimName)
-resolvedExpectedPrimitive expectedType = do
-  resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
-  pure $ case resolvedExpectedType of
-    TcPrimitiveType primitiveName => Just primitiveName
-    _ => Nothing
-
 ||| The primitive that is expected of a literal, if any. That a condition is expected gives a
 ||| literal no type.
 export
 expectedPrimitiveOfLiteral : (expected : TypeExpectation) -> StateT TypeCheckerState (Either CheckFailure) (Maybe TypPrimName)
 expectedPrimitiveOfLiteral expected =
   case expected of
-    TypeExpected expectedType => resolvedExpectedPrimitive expectedType
+    TypeExpected expectedType => do
+      resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
+      pure $ case resolvedExpectedType of
+        TcPrimitiveType primitiveName => Just primitiveName
+        _ => Nothing
     NoTypeExpected => pure Nothing
     ConditionExpected => pure Nothing
 
-||| Types an integer literal: its suffix type, else the type that checking mode expects when
-||| that is an integer type or `bit`, else a fresh {integer} variable. Its range is checked at
+||| Types an integer literal: its suffix type, else the type that is expected of it when that
+||| is an integer type or `bit`, else a fresh {integer} variable. Its range is checked at
 ||| writeback, even when its type is already known, so that a type mismatch is reported
 ||| first, as in Rust. A literal under a minus is one signed number, so `-128i8` is in range;
 ||| `literalInfo` is then the negation's, and the caller applies the negation's own rule.
@@ -64,8 +59,8 @@ typeIntegerLiteral isNegated literalInfo rawLiteralText expectedPrimitive = do
       recordLiteralRangeCheck (IntegerLiteralRangeCheck literalInfo.span literalValue literalType)
   pure literalType
 
-||| Types a float literal: its suffix type, else the type that checking mode expects when
-||| that is `f32`, `f64` or an angle, else a fresh {float} variable. Its range is checked at
+||| Types a float literal: its suffix type, else the type that is expected of it when that is
+||| `f32`, `f64` or an angle, else a fresh {float} variable. Its range is checked at
 ||| writeback, even when its type is already known, so that a type mismatch is reported
 ||| first, as in Rust.
 export

@@ -4,7 +4,6 @@ import Compiler.Helper
 import Data.List
 import Data.List1
 import Data.SortedMap
-import Data.SortedSet
 
 import Control.Monad.State
 import Compiler.Frontend.TypeChecker.ConstEval
@@ -183,12 +182,7 @@ mutual
       _ => pure ()
     completePendingOperationsAfterExpression expected expressionNode
     case expressionNode of
-      ExprPlace _ => do
-        resolvedPlaceType <- resolveTcTypeThroughFixedVariables expressionType
-        case resolvedPlaceType of
-          TcVariable GeneralTypeDomain _ =>
-            modify $ \currentState => { inferenceState.placesTypedWhileOpen $= insert expressionInfo.nodeId } currentState
-          _ => pure ()
+      ExprPlace _ => recordPlaceWhoseTypeIsStillOpen expressionInfo.nodeId expressionType
       _ => pure ()
     pure expressionType
 
@@ -563,9 +557,10 @@ mutual
       _ => checkValueFitsOrDecidesExpectedType expressionInfo.span expressionInfo.nodeId openExpectedType expressionType
     pure expressionType
 
-  ||| Infers an expression whose value is held by value: a tuple or array element, a repeated
-  ||| element, a range endpoint and the value that a `for` iterates. Where a type is expected
-  ||| of the expression, it has that type, to which it may be coerced.
+  ||| Infers an expression whose value is held by value: a tuple component, the first element of
+  ||| an array, a repeated element, the first or only endpoint of a range, the first argument of
+  ||| a math function and the value that a `for` iterates. Where a type is expected of the
+  ||| expression, it has that type, to which it may be coerced.
   inferSizedExpression : (expected : TypeExpectation) -> ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) TcType
   inferSizedExpression expected expression =
     case expected of
@@ -630,26 +625,23 @@ mutual
   inferBinaryOperationType operationInfo binaryOperator left right = do
     let operandsAreCompared = binaryOperator `elem` [BinaryEqual, BinaryNotEqual, BinaryLess, BinaryLessEqual, BinaryGreater, BinaryGreaterEqual]
     inferredLeftType <- inferExpression NoTypeExpected left
-    leftType : TcType <-
-      if operandsAreCompared
-        then openTypeIfNever left.astInfo.span inferredLeftType
-        else pure inferredLeftType
-    resolvedLeftType <- resolveTcTypeThroughFixedVariables leftType
-    maybeTypeToCheckRightAgainst : Maybe TcType <-
-      if operandsAreCompared
-        then typeRightOperandOfComparisonIsCheckedAgainst binaryOperator right.astInfo.span resolvedLeftType
-        else pure Nothing
-    rightType : TcType <-
-      case maybeTypeToCheckRightAgainst of
-        Just expectedRightType => do
-          checkExpression expectedRightType right
-          pure expectedRightType
-        Nothing => do
-          inferredRightType <- inferExpressionWhereOpenTypeIsExpected right
-          if operandsAreCompared
-            then openTypeIfNever right.astInfo.span inferredRightType
-            else pure inferredRightType
-    applyTypingRule (BinaryOperationRule operationInfo.span (show binaryOperator) binaryOperator leftType rightType)
+    if operandsAreCompared
+      then do
+        leftType <- openTypeIfNever left.astInfo.span inferredLeftType
+        resolvedLeftType <- resolveTcTypeThroughFixedVariables leftType
+        maybeTypeToCheckRightAgainst <- typeRightOperandOfComparisonIsCheckedAgainst binaryOperator right.astInfo.span resolvedLeftType
+        rightType <-
+          case maybeTypeToCheckRightAgainst of
+            Just expectedRightType => do
+              checkExpression expectedRightType right
+              pure expectedRightType
+            Nothing => do
+              inferredRightType <- inferExpressionWhereOpenTypeIsExpected right
+              openTypeIfNever right.astInfo.span inferredRightType
+        applyTypingRule (BinaryOperationRule operationInfo.span (show binaryOperator) binaryOperator leftType rightType)
+      else do
+        inferredRightType <- inferExpressionWhereOpenTypeIsExpected right
+        applyTypingRule (BinaryOperationRule operationInfo.span (show binaryOperator) binaryOperator inferredLeftType inferredRightType)
 
   ||| As in Rust, a `loop` has the join of the values of all its breaks, unreachable ones
   ||| included, with `()` for a bare `break`, and is `!` without a break. The path after a
@@ -696,10 +688,10 @@ mutual
   |||     of the loop, as breakValueMustFitExpectedType says, is checked against it. Any other value
   |||     is inferred by inferLaterJoinedValue, as one after a value of that type.
   |||   - Where that is nothing, the values are joined as the elements of an array are, and
-  |||     inferLaterJoinedValue infers all but the first. When the loop has no suggested type, its
-  |||     open type is expected of the first value, and of a later one while that type is open and
-  |||     every earlier value has type `!`: with `k: classical fn()` and `h: fn()`, `let g = loop {
-  |||     if c { break return; } break loop { if c { break k; } break h; }; };` is accepted.
+  |||     inferLaterJoinedValue infers them. When the loop has no suggested type, however, its open
+  |||     type is expected of the first value, and of a later one while that type is open and every
+  |||     earlier value has type `!`: with `k: classical fn()` and `h: fn()`, `let g = loop { if c
+  |||     { break return; } break loop { if c { break k; } break h; }; };` is accepted.
   |||   - In a condition, checkValueWhereConditionIsExpected checks each value, and the values are
   |||     then joined. Once the earlier ones are `bool`, a later one can only be a `bool` too, so it
   |||     is checked against that type, as in Rust: `if loop { if c { break true; } break loop {
@@ -788,8 +780,8 @@ mutual
   |||
   ||| No function type describes a builtin, so its call follows the builtin's signature, and
   ||| the callee is recorded with the function type of this one call. The count of `qalloc(n)`
-  ||| is a constant expression. The argument of an operation on one argument may be a qbit, an
-  ||| array or a slice, so its type is inferred. Several arguments are one qbit each, all owned
+  ||| is a constant expression. A single argument of any other builtin may be a qbit, an array,
+  ||| a slice or a range, so its type is inferred. Several arguments are one qbit each, all owned
   ||| or all borrowed, as those of a gate are. `barrier` takes only borrowed qbits and `discard`
   ||| only owned ones, so the types of their parameters are known from the start.
   |||
@@ -1012,8 +1004,8 @@ mutual
   ||| expected type, and no values are returned with it. An `if` without `else` is `()`
   ||| whatever is expected, so that type is checked against the expected one at the `if`, and
   ||| nothing is expected of its block. In a condition, checkValueWhereConditionIsExpected
-  ||| checks each value, and the branches are still joined, since one may be a `bool` and
-  ||| another a `bit`.
+  ||| accepts both a `bool` and a `bit`, so the branches are still joined: one of each is a
+  ||| TypeMismatch.
   inferClassicalIfType : (expectedOfBranches : TypeExpectation) -> (ifInfo : AstInfo) -> ClassicalIfNode ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) ValuesJoinedSoFar
   inferClassicalIfType expectedOfBranches ifInfo (MkClassicalIfNode ifCondition ifThenBlock ifElseBranch) = do
     checkCondition "if" ifCondition
@@ -1043,7 +1035,7 @@ mutual
         let pathDivergedAfterElseBranch = checkerStateAfterElseBranch.inferenceState.currentPathDiverges
         setCurrentPathDiverges (pathDivergedAfterCondition || (pathDivergedAfterThenBlock && pathDivergedAfterElseBranch))
         case expectedOfBranches of
-          TypeExpected expectedType => pure (MkValuesJoinedSoFar expectedType expectedType [])
+          TypeExpected expectedType => pure (MkValuesJoinedSoFar {commonType = expectedType} {typeOfFirstValue = expectedType} {values = []})
           _ => joinValues (elseBranchValueSpan ifElseBranch) (joinedValuesOfOneValue (blockValue ifThenBlock) thenType) elseValues
     where
       -- The block moves its value out, so no reference is on the way to it.
@@ -1069,8 +1061,9 @@ mutual
   ||| least effect that allows all the functions. An open part may be a reference by the time
   ||| a later value's own part is checked: with `a: [&[i32]; 1]` and a `k` whose type is open,
   ||| the `u` in `[(k, a[k]), (u, &[1])]` decides the type of `a[k]`. The join of the value
-  ||| before may have decided the operand types of earlier operations, so, as in
-  ||| checkExpression, these are completed before the first value's type is read.
+  ||| before may have decided the operand types of earlier operations, so these are completed
+  ||| before the first value's type is read, as checkExpression does before it reads an expected
+  ||| type with an open part.
   |||
   ||| To a `loop`, the first value's type is suggested as well, as inferLoopType says, also
   ||| where it is not expected of the `break` values. A `!` suggests nothing, so the `loop` is
@@ -1120,7 +1113,7 @@ mutual
             -- A type that was open as a whole when the repetition began may have become `!` in it,
             -- and a value of type `!` before the repetition decides nothing: after `let x =
             -- return;`, `[x, [{ let _ = [&x, &return]; 1 }; 1]]` is accepted. In a block, the
-            -- repetition must fit that type, unless this holds functions by now, which are joined.
+            -- repetition must fit that type, unless the repetition holds functions, which are joined.
             case (valueNode, resolvedFirstValueType) of
               (ExprRepeatedArray _ _, TcVariable _ _) => pure ()
               _ => do
@@ -1173,12 +1166,12 @@ mutual
     lengthType <- inferExpression (TypeExpected (TcPrimitiveType TypPrimUsize)) lengthExpression
     checkArrayLengthType lengthInfo.span lengthType
 
-  ||| The value of an array length or a repeat count, checked, evaluated and memoized in
-  ||| `constExprs` the first time it is asked for. The check runs in an isolated const context,
-  ||| since the length may stand in the middle of a body, and commits the types that the const
-  ||| rules and the evaluation then read. Evaluation blocks on a constant whose value is not
-  ||| known yet and on a `const fn` whose body is not checked yet. A blocked attempt is
-  ||| rolled back whole, with its committed types and memoized lengths.
+  ||| The value of an array length, a repeat count or a qubit count, checked, evaluated and
+  ||| memoized in `constExprs` the first time it is asked for. The check runs in an isolated
+  ||| const context, since the length may stand in the middle of a body, and commits the types
+  ||| that the const rules and the evaluation then read. Evaluation blocks on a constant whose
+  ||| value is not known yet and on a `const fn` whose body is not checked yet. A blocked
+  ||| attempt is rolled back whole, with its committed types and memoized lengths.
   export
   evalConstExprNat : Expr ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) Nat
   evalConstExprNat lengthExpression@(MkAstNode lengthInfo _ _) = do

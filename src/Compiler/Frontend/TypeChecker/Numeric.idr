@@ -416,8 +416,9 @@ angleFromFractionOfPi angleType numerator denominator =
           commonDivisor = greatestCommonDivisor numeratorInRange unreducedDenominator
       in (numeratorInRange `div` commonDivisor, unreducedDenominator `div` commonDivisor)
 
-||| The denominator of turns(n, d) must be in 1..2^62, since a larger one cannot
-||| be stored exactly, or it is TurnsDenominatorOutOfRange at its span.
+||| The denominator of turns(n, d) must be in 1..2^62, or it is
+||| TurnsDenominatorOutOfRange at its span: with a larger one, the angle
+||| cannot always be stored exactly.
 export
 checkTurnsDenominatorRange : (denominator : Integer) -> (denominatorSpan : SourceSpan) -> Either TypeError ()
 checkTurnsDenominatorRange denominator denominatorSpan =
@@ -434,9 +435,10 @@ angleOfTurns angleType numerator denominator denominatorSpan = do
   Right (angleFromFractionOfPi angleType (2 * numerator) denominator)
 
 ||| The angle of numerator / denominator radians, for a positive denominator,
-||| rounded once to the nearest step of the angle type. No number of radians but
-||| 0 is a rational multiple of pi, so none is halfway between two steps. An
-||| integer cast to an angle is this with a denominator of 1.
+||| rounded once to the nearest step of the angle type. Since pi is irrational,
+||| no such fraction but 0 is a rational multiple of pi, so none is halfway
+||| between two steps. An integer cast to an angle is this with a denominator
+||| of 1.
 |||
 ||| The step count is computed with a number just below pi and with one just
 ||| above it. If the two counts differ, the value is too close to the middle

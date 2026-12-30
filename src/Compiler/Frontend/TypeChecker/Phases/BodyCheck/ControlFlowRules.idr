@@ -8,7 +8,6 @@ import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.InferenceVariables
 import Compiler.Frontend.TypeChecker.Numeric
 import Compiler.Frontend.TypeChecker.State
-import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.Source
@@ -80,8 +79,8 @@ checkValueWhereConditionIsExpected valueSpan valueType = do
 
 ||| Checks the typed operand of a `-` or a `!` against what is expected of the operation, before
 ||| the operator could read through a reference. As in Rust, what is expected of the operation is
-||| expected of its operand. The value of a block, an `if`, a `loop` or another `-` or `!` must
-||| then fit it, but a name or a part of one takes nothing from it: after `let v = [];`,
+||| expected of its operand, also inside another `-` or `!`. The value of a block, an `if` or a
+||| `loop` must then fit it, but a name or a part of one takes nothing from it: after `let v = [];`,
 ||| `let b: bool = !{ v[i] };` makes the elements of `v` `bool`s, and `let b: bool = !v[i];` is
 ||| CannotInferType. So with `r: &bool`, `let b: bool = !{ r };` is a TypeMismatch at `r`, while
 ||| the operator reads through the reference in `!r`.
@@ -91,11 +90,10 @@ checkValueWhereConditionIsExpected valueSpan valueType = do
 ||| operation: `let t: (i32, bool) = !(x, b);` with `x: i64` is a TypeMismatch at `x`, and
 ||| InvalidUnaryOperand with `x: i32`.
 |||
-||| A `loop` hands an expected type that is still open to none of its `break` values, since these
-||| are joined, but the first of them decides it. A later one may change the type of the `loop`,
-||| and the operation is then checked against the type that the first one decided: with `m: &mut
-||| bool` and `r: &bool`, `let e = !loop { if c { break m; } break r; };` is a TypeMismatch at the
-||| `!`.
+||| A `loop` hands an expected type that is still open to its first `break` value, which decides
+||| it, as LoopContext says. A later one may still change the type of the `loop`, and the
+||| operation is then checked against the type that the first one decided: with `m: &mut bool` and
+||| `r: &bool`, `let e = !loop { if c { break m; } break r; };` is a TypeMismatch at the `!`.
 |||
 ||| In a condition, a branch of an `if` or a `break` value of a `loop` may have had an open type
 ||| when it was checked, which later code in the `if` or the `loop` then decided. So the type that
@@ -183,8 +181,8 @@ typeExpectationOfBranches expected =
 
 ||| The type that is suggested to a `loop` of which `expected` is expected, if any: the first
 ||| `break` value must fit it, as LoopContext says. A known type is suggested, and, as in Rust,
-||| so is a reference type with an open part. A tuple or an array type with an open part is not,
-||| since its parts may be functions, which are joined.
+||| so is a reference type with an open part. Any other type with an open part is not: that part,
+||| or the type itself where it is open as a whole, may be a function, and functions are joined.
 export
 suggestedTypeOfLoop : (expected : TypeExpectation) -> StateT TypeCheckerState (Either CheckFailure) (Maybe TcType)
 suggestedTypeOfLoop expected =

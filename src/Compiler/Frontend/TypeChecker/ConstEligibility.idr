@@ -71,9 +71,10 @@ classifyConstCall typeTables topLevelItems callInfo =
     Just (MethodCall _) => notImplemented __FILE__ {function = "classifyConstCall"} {feature = "method calls in constant expressions"}
 
 ||| Whether a binary operator can take a checked operand at compile time: a
-||| primitive or a reference to one, and an operand of type `!`, which never
-||| gives the operator a value. Only a comparison takes any other operand, such
-||| as a tuple, an array or `()`, and, as in Rust, that comparison is not const.
+||| primitive or a reference to one, and an operand of type `!` or a reference
+||| to one, which never gives the operator a value. Only a comparison takes any
+||| other operand, such as a tuple, an array or `()`, and, as in Rust, that
+||| comparison is not const.
 binaryOperandIsConst : TypeTables -> (operand : ResolvedExpr) -> Bool
 binaryOperandIsConst typeTables operand =
   case lookup operand.astInfo.nodeId typeTables.expressionTypes of
@@ -85,11 +86,12 @@ binaryOperandIsConst typeTables operand =
     Nothing => unreachable __FILE__ {function = "binaryOperandIsConst"} {reason = "pass B records a type for every checked expression"}
 
 mutual
-  ||| `Right ()` when a checked constant initializer, array length or repeat
-  ||| count may be evaluated at compile time, otherwise NotAConstantExpression at
-  ||| its first offending call, comparison, `for` loop or quantum operation in
-  ||| source order. It reads the types and call resolutions pass B recorded and,
-  ||| for a called top-level function, its declaration in `topLevelItems`.
+  ||| `Right ()` when a checked expression, such as a constant initializer or an
+  ||| array length, may be evaluated at compile time, otherwise
+  ||| NotAConstantExpression at its first offending call, comparison, `for` loop
+  ||| or quantum operation in source order. It reads the types and call
+  ||| resolutions pass B recorded and, for a called top-level function, its
+  ||| declaration in `topLevelItems`.
   export
   checkConstEligibilityOfExpression : TypeTables -> (topLevelItems : SortedMap SymbolId ResolvedItem) -> ResolvedExpr -> Either TypeError ()
   checkConstEligibilityOfExpression typeTables topLevelItems (MkAstNode expressionInfo _ expressionNode) =

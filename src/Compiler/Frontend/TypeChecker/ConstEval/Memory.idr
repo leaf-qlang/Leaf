@@ -42,7 +42,7 @@ record MachineMemory where
   constructor MkMachineMemory
   currentScope            : MachineScope
   valuesByStorageLocation : SortedMap Nat MachineValue                             -- the value held at each storage location
-  nextFreeStorageLocation : Nat                                                    -- the storage location the next binding gets
+  nextFreeStorageLocation : Nat                                                    -- the storage location the next binding, or the next mutably borrowed temporary, gets
 
 --------------------------------------------------------------------------------
 -- Places
@@ -94,10 +94,10 @@ localPlace nameSpan localName memory =
     Nothing => unreachable __FILE__ {function = "localPlace"} {reason = "every local or parameter has a location in the running frame"}
 
 ||| The value at a place; at a slice place, an array of the slice's elements alone,
-||| which only publishing a slice reference and `let _ = a[1..3];` read. A local
-||| that holds no value yet is UninitializedPlace at the name that reaches it, and
-||| storage released before it is read through a reference is EscapingReference at
-||| the borrow of it.
+||| which only publishing a slice reference and a `let _`, as in `let _ = a[1..3];`,
+||| read. A local that holds no value yet is UninitializedPlace at the name that
+||| reaches it, and storage released before it is read through a reference is
+||| EscapingReference at the borrow of it.
 export
 readPlace : MachineResolvedPlace -> MachineMemory -> Either TypeError MachineValue
 readPlace (MkMachineResolvedPlace placeRoot placeProjections placeSliceExtent) memory = do

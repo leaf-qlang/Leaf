@@ -25,14 +25,15 @@ import Compiler.Frontend.TypeChecker.TypeError
 -- Constant evaluation
 --------------------------------------------------------------------------------
 -- Evaluates a checked expression that ConstEligibility finds const-eligible: a
--- constant's initializer, an array length or a repeat count, or a part of a body
--- whose value a check needs, such as the denominator of `turns`. The interpreter
--- keeps its state apart from TypeCheckerState. A call's scope maps the SymbolId of
--- each local to a location in storage, where the local's value is read and
--- written. Calls share storage and fuel, but each gets its own bindings. Blocks
--- and calls release their locations on exit. A reference is the place it borrows,
--- so it reaches the same storage wherever it is copied, and reading or writing
--- through it after that storage is released is EscapingReference.
+-- constant's initializer, an array length, a repeat count or the count of
+-- `qalloc(n)`, or a part of a body whose value a check needs, such as the
+-- denominator of `turns`. The interpreter keeps its state apart from
+-- TypeCheckerState. A call's scope maps the SymbolId of each local to a location
+-- in storage, where the local's value is read and written. Calls share storage
+-- and fuel, but each gets its own bindings. Blocks and calls release their
+-- locations on exit. A reference is the place it borrows, so it reaches the same
+-- storage wherever it is copied, and reading or writing through it after that
+-- storage is released is EscapingReference.
 -- An index, a tuple index or an assignment's target is evaluated as a place, a
 -- local or a temporary value and the elements reached from it, so its value is
 -- read or written only once its indexes are evaluated, as in Rust. The

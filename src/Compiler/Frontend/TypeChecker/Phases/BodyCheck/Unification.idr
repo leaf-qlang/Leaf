@@ -11,7 +11,6 @@ import Compiler.Frontend.TypeChecker.EffectOrder
 import Compiler.Frontend.TypeChecker.InferenceVariables
 import Compiler.Frontend.TypeChecker.Numeric
 import Compiler.Frontend.TypeChecker.State
-import Compiler.Frontend.TypeChecker.Type
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.ASTPhases
 import Compiler.Frontend.Source
@@ -478,15 +477,15 @@ checkValueFitsOrDecidesExpectedType sourceSpan valueNodeId expectedType actualTy
 --------------------------------------------------------------------------------
 
 ||| A range index yields an unsized slice, which must be used through a reference. A value
-||| stored in a local, an assigned place, a tuple, an array or a range, iterated by a `for`,
-||| discarded by `;`, produced by a block (so also by an `if` branch) or carried by a
-||| `break` out of a `loop` is held by value, so it may not be or hold such a slice. The
-||| initializer of a `let _` is not, since `_` stores nothing. A type that still holds an
-||| open general variable is confirmed once it is final, since what an indexing yields may
-||| yet turn out to be a slice. The diagnostic of a slice whose element type is open then
-||| does not depend on where a later annotation fixes that type, and an operation left to
-||| confirm earlier, such as a dereference that may yet find a qubit, is still reported
-||| first.
+||| stored in a local, an assigned place, a tuple, an array or a range, given to a math
+||| function, iterated by a `for`, discarded by `;`, produced by a block (so also by an `if`
+||| branch) or carried by a `break` out of a `loop` is held by value, so it may not be or
+||| hold such a slice. The initializer of a `let _` is not, since `_` stores nothing. A type
+||| that still holds an open general variable is confirmed once it is final, since what an
+||| indexing yields may yet turn out to be a slice. The diagnostic of a slice whose element
+||| type is open then does not depend on where a later annotation fixes that type, and an
+||| operation left to confirm earlier, such as a dereference that may yet find a qubit, is
+||| still reported first.
 export
 typeValueHeldByValue : (valueSpan : SourceSpan) -> (valueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TypingRuleAnswer
 typeValueHeldByValue valueSpan valueType = do

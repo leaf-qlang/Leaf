@@ -31,13 +31,13 @@ data TypeError
   | InvalidBinaryOperands String TcType TcType SourceSpan      -- operator, left type, right type
   | NotIndexable TcType SourceSpan                             -- attempted indexing on an unsupported type
   | NotIterable TcType SourceSpan                              -- attempted iterating over a value of a type that does not support iteration
-  | DecimalLiteralExpected String SourceSpan                   -- expected a decimal number, got something else
+  | DecimalLiteralExpected String SourceSpan                   -- tuple index that is not a decimal number without leading zeros, as written, ex: t.01
   | IntegerLiteralOutOfRange Integer LeafType SourceSpan       -- literal value, target type
   | FloatLiteralOutOfRange String LeafType SourceSpan          -- literal as written, target type, ex: let x: f32 = 1e39;
   | InvalidCast LeafType LeafType SourceSpan                   -- source type, target type
   | InvalidQuantumQualifier String LeafType SourceSpan         -- qualifier, type of the binding, ex: let linear n: i32 = 5;
   | InvalidQbitReference SourceSpan                            -- explicit 'mut' on a qbit reference, ex: &mut q where q: qbit or q: &qbit
-  | InvalidConditionType String TcType SourceSpan              -- construct if/qif/sif/etc., actual type, ex: if q { ... } where q: qbit
+  | InvalidConditionType String TcType SourceSpan              -- construct (if or while), actual type, ex: if q { ... } where q: qbit
   | QuantumWidthMismatch String Nat Nat SourceSpan             -- context, expected width, actual width. ex: ctrl(&q0, &q1).on(bs"1").apply(H)(&target);
   | EffectViolation FunctionEffect FunctionEffect SourceSpan   -- enclosing effect restriction, offending operation's effect, ex: measr(&q) inside a unitary function, or a const fn declared unitary
   | MissingCapability String SourceSpan                        -- required capability (adjoint or ctrl), ex: adjoint(f) when f has no established adjoint support
@@ -177,7 +177,8 @@ showTypeError typeError =
     WrongPatternArity valueElementCount patternElementCount sourceSpan =>
       at sourceSpan $ "The value has " ++ show valueElementCount ++ " element(s), but the pattern has " ++ show patternElementCount ++ "."
     PatternShapeMismatch patternKind valueType sourceSpan =>
-      at sourceSpan $ "Cannot match a value of type '" ++ show valueType ++ "' with a " ++ patternKind ++ " pattern."
+      let indefiniteArticle = if patternKind == "array" then "an" else "a"
+      in at sourceSpan $ "Cannot match a value of type '" ++ show valueType ++ "' with " ++ indefiniteArticle ++ " " ++ patternKind ++ " pattern."
     RefutableBindingPattern sourceSpan =>
       at sourceSpan "This pattern does not match every value; a binding needs an irrefutable pattern."
     QuantumUsageMismatch requiredUsage actualUsage sourceSpan =>

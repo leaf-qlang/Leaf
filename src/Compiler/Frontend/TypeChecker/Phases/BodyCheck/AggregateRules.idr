@@ -116,13 +116,15 @@ integerLiteralIndexValue _ = Nothing
 ||| type `!`, although `!` fits where a type is expected: as in Rust, `a[return 1]` is
 ||| rejected and `a[{ return 1; 0 }]` is not. An index does not decide its own open type,
 ||| which may still become `usize` or a range, so the indexing then waits for it. No reference
-||| is an index, so a reference to a value of open type is rejected at once. On an array, whose length is known, an integer-literal index or slice endpoint
-||| past the end is IndexOutOfBounds at the whole indexing expression, where rustc reports a
-||| failed index, and literal endpoints that run backwards are BackwardsRange at the range.
-||| Leaf is stricter than Rust here, which accepts such an index in code that never runs,
-||| and such endpoints anywhere. Constant evaluation checks every index and range that it
-||| runs. In a function's body, KnownValuesCheck checks an element index of an array when
-||| its value is known, and any other index or range is checked as the program runs.
+||| is an index, so a reference to a value of open type is rejected at once.
+|||
+||| On an array, whose length is known, an integer-literal index or slice endpoint past the
+||| end is IndexOutOfBounds at the whole indexing expression, where rustc reports a failed
+||| index, and literal endpoints that run backwards are BackwardsRange at the range. Leaf is
+||| stricter than Rust here, which accepts such an index in code that never runs, and such
+||| endpoints anywhere. Constant evaluation checks every index and range that it runs. In a
+||| function's body, KnownValuesCheck checks an element index of an array when its value is
+||| known, and any other index or range is checked as the program runs.
 export
 typeIndexing : (indexingSpan : SourceSpan) -> (indexedType : TcType) -> (index : ResolvedExpr) -> (indexType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TypingRuleAnswer
 typeIndexing indexingSpan indexedType index indexType = do

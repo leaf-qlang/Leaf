@@ -136,13 +136,15 @@ preludeSignature preludeFunction =
 --------------------------------------------------------------------------------
 -- The builtin signature table
 --------------------------------------------------------------------------------
--- No function type describes a builtin that can be called: it takes a varying number of
--- arguments, or its result depends on the value or the shape of its argument. Its
--- signature says which arguments it takes and what it returns.
+-- No function type describes a builtin that can be called: the number or the types of its
+-- arguments vary, as for `measr` and `len`, or the type of its result depends on the value
+-- or the type of its argument, as for `qalloc` and `rev`. Its signature says which
+-- arguments it takes and what it returns.
 --
 -- measr, reset, discard and barrier take their qbits in one of three shapes: one qbit, an
--- array of qbits, or several single qbits, each its own argument. Borrowed qbits may
--- also be a slice. One call takes its qbits either all owned or all borrowed.
+-- array of qbits, or several single qbits, each its own argument. reset and barrier also
+-- take a borrowed slice; measr does not, since its result would be an unsized slice of
+-- bits. One call takes its qbits either all owned or all borrowed.
 --------------------------------------------------------------------------------
 
 public export
@@ -258,7 +260,8 @@ preludeValueType preludeFunction =
     -- As a value, a math function has the type of its f64 overload, which each of them has.
     Just (MathSignature argumentCount _) =>
       ResolvedType (LeafFunctionType EffectClassical [] (replicate argumentCount (LeafPrimitiveType TypPrimF64)) (LeafPrimitiveType TypPrimF64))
-    -- The default types; a call takes the angle width from its expected type.
+    -- The default types. A direct call takes its integer types from its arguments and the
+    -- angle width from its expected type.
     Just (TurnsSignature _) =>
       ResolvedType (LeafFunctionType EffectClassical [] [LeafPrimitiveType TypPrimI64, LeafPrimitiveType TypPrimI64] (LeafPrimitiveType TypPrimAngle32))
     -- Param is valid only as a direct callee.
