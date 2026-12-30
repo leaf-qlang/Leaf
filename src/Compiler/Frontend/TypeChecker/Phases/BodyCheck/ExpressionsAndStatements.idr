@@ -115,45 +115,38 @@ coerceExpressionToExpectedType expectedType typedExpression@(MkAstNode expressio
 -- Pass B: expressions and statements
 --------------------------------------------------------------------------------
 
--- IF COMPILING THIS MODULE BECOMES SLOW
+-- KEEPING THIS MODULE FAST TO COMPILE
 --
--- The problem: Idris once needed almost three minutes and 7 GB of memory to compile this
--- module. Nearly all of that went into one step, the proof that the functions of the `mutual`
--- block below terminate. This can happen again after a small edit of the block, even after
--- only renaming one of its functions.
+-- The problem: after a small edit of the `mutual` block below, even after only renaming one of
+-- its functions, compiling this module may suddenly take minutes and gigabytes of memory.
+-- Nearly all of that goes into one step, in which Idris proves that the functions of the block
+-- terminate.
 --
--- The cause: the functions of the block call each other, so Idris has to follow every chain of
--- calls through them.
---   1. For each call it notes which arguments get smaller. It combines the notes of calls that
---      follow each other, until it finds no new note. This part is cheap: there are only about
---      a thousand different notes.
---   2. With each note it also keeps the list of calls that led to it, only to show it in an
---      error message. Combining two notes joins their lists, so the lists can double in length
---      again and again, up to millions of calls. Building them takes the time and the memory.
---   3. How long the lists get depends on the order in which the notes are combined, and that
---      is the alphabetical order of the function names. So a harmless edit or a new name can
---      make this step many times slower, or many times faster.
--- The algorithm is in Core/Termination/SizeChange.idr of the Idris 2 compiler, where the field
--- `seq` of `Graph` is the list of calls.
+-- The cause: the functions of the block call each other, so Idris has to follow the chains of
+-- calls through all of them. For each chain it notes how the arguments get smaller, and it also
+-- keeps the list of the calls in the chain, only to show it in an error message. When it joins
+-- two chains, it joins their lists as well. The lists can double in length again and again, up
+-- to millions of calls, and building them takes the time and the memory. How long they get
+-- depends on the order in which Idris joins the chains, which follows the alphabetical order of
+-- the function names. That is why the effect of an edit is hard to predict. The algorithm is in
+-- Core/Termination/SizeChange.idr of the Idris 2 compiler.
 --
--- What was done: the block was given fewer functions, so that fewer chains go through it.
---   - The code for `&&`, `||` and ranges is written directly in inferExpressionNodeType. As two
---     functions of their own, called only from there, it made this step 8 times slower.
---   - checkWrittenTypeIsSizedAndSupported is in another module, WrittenTypes. It needs
---     evalConstExprNat, which is in the block, and so receives it as an argument.
---
--- What to do if it is slow again:
---   - Find out whether it is this step. After an edit of this module, run
---       pack --extra-args="--log totality.termination:6" typecheck leaf
---     It prints a line for each function whose termination is checked. If it stands still for
---     long after a line that names a function of the block, it is this step.
---   - Take functions out of the block. Write one that has a single caller directly in that
---     caller, and first of all one that makes two or more recursive calls. Move code that makes
---     no recursive call to a module of rules, such as OperatorRules.
---   - Avoid adding functions to the block. Splitting a long one into several usually makes this
---     worse.
---   - Do not use `assert_total` to skip the proof: Idris would then accept a function that may
+-- The solution: keep the number of functions in the block small, since every function adds
+-- chains of calls.
+--   - Write code that calls functions of the block, and that only one function needs, directly
+--     in that function. This is why some functions below are long. Splitting a long function
+--     into several usually makes compiling slower.
+--   - Put code that calls no function of the block in another module, such as OperatorRules.
+--   - Code that calls one function of the block can also be in another module when it receives
+--     that function as an argument, as checkWrittenTypeIsSizedAndSupported receives
+--     evalConstExprNat.
+--   - Do not skip the proof with `assert_total`: Idris would then accept a function that may
 --     never finish.
+--
+-- To find out whether this step is the slow one, edit this module and run
+--   pack --extra-args="--log totality.termination:6" typecheck leaf
+-- It prints a line for each function whose termination is checked. If the output stops for long
+-- after a line that names a function of the block, this step is the slow one.
 
 mutual
   ||| Infers an expression's type and records it for the expression's node. An expression
@@ -404,9 +397,6 @@ mutual
               referenceTypesBorrowedThrough <- referenceTypesToReachPlace operand
               recordAccessThroughReferencesCheck (MutableBorrowThroughReferencesCheck expressionInfo.span referenceTypesBorrowedThrough)
             pure referenceType
-      -- `&&` and `||` are typed here, and not in a function of their own, to keep the
-      -- termination check fast: see the comment above the `mutual` block.
-      --
       -- `a && b` and `a || b` need two `bool` operands and are `bool`; `bit` is not accepted. As
       -- in Rust, the left operand must be a `bool` before the right one is typed: with `x: i32`,
       -- `x && { x }` is an error at the first `x`. An operand of type `!` never produces a value,
@@ -421,9 +411,6 @@ mutual
             setCurrentPathDiverges checkerStateAfterLeftOperand.inferenceState.currentPathDiverges
             pure (TcPrimitiveType TypPrimBool)
           else inferBinaryOperationType expressionInfo binaryOperator left right
-      -- Ranges are typed here, and not in a function of their own, to keep the termination
-      -- check fast: see the comment above the `mutual` block.
-      --
       -- As in Rust, both endpoints have one type, the range's element type: the end is
       -- checked against the start's type. Endpoints may have any type; `for` and
       -- indexing constrain it where the range is used. The parser rejects `a..=` and
