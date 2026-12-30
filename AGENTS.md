@@ -66,3 +66,7 @@ The Leaf executable runs the compiler on a Leaf program supplied as an input fil
 - Keep `%default total`. Never use `believe_me` or `postulate`, and never weaken a type or proof obligation to make code compile. Stop and ask instead.
 - Use `assert_smaller` only for a genuine subterm that the totality checker cannot see. Justify any new `assert_total` in a comment.
 - Do not add holes. Use `UnsupportedFeature` for constructs outside the current release, `notImplemented` for unfinished branches, and `unreachable` for broken invariants.
+
+## Testing
+
+- Do not weaken or erase tests just to make the test suite pass, test should be modified such that will test expected behavior in the code.

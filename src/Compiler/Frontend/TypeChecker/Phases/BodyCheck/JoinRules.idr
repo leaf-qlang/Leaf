@@ -41,15 +41,6 @@ joinTypesWithFuel fuel sourceSpan firstAlternativeType secondAlternativeType = d
       -- and the result has only that form.
       case ( gateTypeInFormOfFunctionType secondAlternativeType firstAlternativeType
            , gateTypeInFormOfFunctionType firstAlternativeType secondAlternativeType ) of
-        -- As in Rust, an open general type that joins a `!` defaults to `!`.
-        (TcNeverType, TcVariable GeneralTypeDomain secondVariableId) => do
-          recordVariableDefaultsToNever secondVariableId
-          pure (Just secondAlternativeType)
-        (TcVariable GeneralTypeDomain firstVariableId, TcNeverType) => do
-          recordVariableDefaultsToNever firstVariableId
-          pure (Just firstAlternativeType)
-        (TcNeverType, _) => pure (Just secondAlternativeType)
-        (_, TcNeverType) => pure (Just firstAlternativeType)
         (TcTupleType (firstHeadType ::: firstTailTypes), TcTupleType (secondHeadType ::: secondTailTypes)) => do
           joinedHeadType <- joinComponents firstHeadType secondHeadType
           joinedTailTypes <- joinComponentLists firstTailTypes secondTailTypes
@@ -95,12 +86,30 @@ joinTypesWithFuel fuel sourceSpan firstAlternativeType secondAlternativeType = d
         Just joinedComponentType => map (joinedComponentType ::) <$> joinComponentLists remainingFirstComponents remainingSecondComponents
     joinComponentLists _ _ = pure Nothing
 
-joinTypesAndReturnNothingIfIncompatible : SourceSpan -> (firstAlternative : TcType) -> (secondAlternative : TcType) -> StateT TypeCheckerState (Either CheckFailure) (Maybe TcType)
-joinTypesAndReturnNothingIfIncompatible sourceSpan firstAlternativeType secondAlternativeType = do
-  checkerState <- get
-  joinTypesWithFuel checkerState.inferenceState.nextInferenceVariableId sourceSpan firstAlternativeType secondAlternativeType
+-- A value of type `!` never exists, so its type joins any other one. As in Rust, that holds
+-- only for the value itself: a component of type `!` joins only another `!` or an open type,
+-- which becomes `!`, so `[!; 1]` and `[i32; 1]` do not join.
+joinTypesAndReturnNothingIfIncompatible : SourceSpan -> (resolvedFirstAlternative : TcType) -> (resolvedSecondAlternative : TcType) -> StateT TypeCheckerState (Either CheckFailure) (Maybe TcType)
+joinTypesAndReturnNothingIfIncompatible sourceSpan resolvedFirstAlternativeType resolvedSecondAlternativeType =
+  case (resolvedFirstAlternativeType, resolvedSecondAlternativeType) of
+    -- As in Rust, an open general type that joins a `!` defaults to `!`.
+    (TcNeverType, TcVariable GeneralTypeDomain secondVariableId) => do
+      recordVariableDefaultsToNever secondVariableId
+      pure (Just resolvedSecondAlternativeType)
+    (TcVariable GeneralTypeDomain firstVariableId, TcNeverType) => do
+      recordVariableDefaultsToNever firstVariableId
+      pure (Just resolvedFirstAlternativeType)
+    (TcNeverType, _) => pure (Just resolvedSecondAlternativeType)
+    (_, TcNeverType) => pure (Just resolvedFirstAlternativeType)
+    _ => do
+      checkerState <- get
+      joinTypesWithFuel checkerState.inferenceState.nextInferenceVariableId sourceSpan resolvedFirstAlternativeType resolvedSecondAlternativeType
 
-||| One value, not joined with any other yet.
+||| One value, not joined with any other yet. A value of type `!` decides nothing of the values
+||| after it. As in Rust, that also holds for a name whose open type has become `!` before the
+||| value is typed. So the caller resolves the type of an array element or a `break` value right
+||| after typing it: after `let x = return; let _ = [&x, &return];`, `[x, a, { s }]` is a
+||| TypeMismatch at `s`, as `[return, a, { s }]` is, with `a: &[i32; 2]` and `s: &[i32]`.
 export
 joinedValuesOfOneValue : JoinedValue -> (valueType : TcType) -> ValuesJoinedSoFar
 joinedValuesOfOneValue value valueType =
@@ -125,16 +134,41 @@ recordCoercionsAndMarkAsReborrowed commonBorrowKind coercionsOfValues values = d
     traverse_ (recordCoercion value.nodeId) coercionsOfValues.coercions
   pure reborrowedValues
 
+||| Checks that a value of type `actualType` fits `expectedType`, to which a reference may be
+||| coerced, but leaves it to other code to record the coercions of the value. joinValues does so
+||| for an `if` that is joined with the values before it, and must fit the type of the first one:
+||| after `let v = []; let a: [i32; 0] = [];`, the `if` in `[&v, if c { &&a } else { &&a }]` is a
+||| `& &[i32; 0]` from which only one reference is removed.
+|||
+||| A coercion to a `&mut` that passes a shared reference is still an error, and its borrow check
+||| is recorded here. The type that the values share may already be a shared reference, and
+||| joinValues then finds nothing to check: after `let mut v = []; let w = [];`, with `a: &mut
+||| &[i32; 0]`, `[&mut v, &w, if c { a } else { a }]` is a MutableBorrowThroughSharedReference at
+||| the `if`.
+export
+checkTypeFitsWithoutRecordingCoercions : SourceSpan -> (expectedType : TcType) -> (actualType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+checkTypeFitsWithoutRecordingCoercions sourceSpan expectedType actualType = do
+  resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
+  resolvedActualType <- resolveTcTypeThroughFixedVariables actualType
+  case (resolvedExpectedType, resolvedActualType) of
+    (TcReferenceType expectedBorrowKind expectedReferencedType, TcReferenceType actualBorrowKind actualReferencedType) => do
+      maybeCoercions <- coercionsBetweenReferences sourceSpan expectedBorrowKind expectedReferencedType actualBorrowKind actualReferencedType
+      case maybeCoercions of
+        Just coercionsOfValue =>
+          when (expectedBorrowKind == MutableBorrow && any isSharedReference coercionsOfValue.innerReferenceTypesPassed) $
+            recordAccessThroughReferencesCheck (MutableBorrowThroughReferencesCheck sourceSpan coercionsOfValue.innerReferenceTypesPassed)
+        Nothing => reportTypeMismatch sourceSpan resolvedExpectedType resolvedActualType
+    _ => unify sourceSpan resolvedExpectedType resolvedActualType
+
 ||| Joins values that are alternatives of each other: the branches of an `if`, the elements
-||| of an array or the breaks of a `loop` with a suggested type. References are joined as in
-||| Rust: the later values are coerced to the earlier ones' type when they fit it, and
-||| otherwise the earlier ones to the later ones' type, so `&mut T` and `&T` join to `&T` in
-||| either order, and `&[T; n]` and `&[T]` to `&[T]`. The coercions are recorded at the
-||| values' nodes, after those an earlier join recorded there. Only the values themselves
-||| coerce, not a part of one, so `(&[T; n],)` and `(&[T],)` do not join. Any other types
-||| join by joinTypesAndReturnNothingIfIncompatible. When every value is joined, the caller
-||| runs checkReborrowsOfCompletedJoin, and then recordReborrowsOfCompletedJoin for the
-||| elements of an array and for breaks.
+||| of an array or the breaks of a `loop`. References are joined as in Rust: the later values
+||| are coerced to the earlier ones' type when they fit it, and otherwise the earlier ones to
+||| the later ones' type, so `&mut T` and `&T` join to `&T` in either order, and `&[T; n]` and
+||| `&[T]` to `&[T]`. The coercions are recorded at the values' nodes, after those an earlier
+||| join recorded there. Only the values themselves coerce, not a part of one, so `(&[T; n],)`
+||| and `(&[T],)` do not join. Any other types join by joinTypesAndReturnNothingIfIncompatible.
+||| When every value is joined, the caller runs checkReborrowsOfCompletedJoin, and then
+||| recordReborrowsOfCompletedJoin for the elements of an array and for breaks.
 export
 joinValues : SourceSpan -> (earlierValues : ValuesJoinedSoFar) -> (laterValues : ValuesJoinedSoFar) -> StateT TypeCheckerState (Either CheckFailure) ValuesJoinedSoFar
 joinValues sourceSpan earlierValues laterValues = do
@@ -142,8 +176,11 @@ joinValues sourceSpan earlierValues laterValues = do
   resolvedLaterType <- resolveTcTypeThroughFixedVariables laterValues.commonType
   let typeOfFirstValue : TcType
       typeOfFirstValue =
-        case earlierValues.typeOfFirstValue of
-          TcNeverType => laterValues.typeOfFirstValue
+        case (earlierValues.typeOfFirstValue, resolvedEarlierType) of
+          (TcNeverType, TcNeverType) => laterValues.typeOfFirstValue
+          (TcNeverType, TcVariable _ _) => laterValues.typeOfFirstValue
+          -- A `break` of a `loop` inside the later value has decided the type before that value.
+          (TcNeverType, _) => resolvedEarlierType
           _ => earlierValues.typeOfFirstValue
   case (resolvedEarlierType, resolvedLaterType) of
     (TcReferenceType earlierBorrowKind earlierReferencedType, TcReferenceType laterBorrowKind laterReferencedType) => do
@@ -161,22 +198,37 @@ joinValues sourceSpan earlierValues laterValues = do
             Nothing => reportTypeMismatch sourceSpan resolvedEarlierType resolvedLaterType
     _ => do
       joinedType <- joinTypesAndReturnNothingIfIncompatible sourceSpan resolvedEarlierType resolvedLaterType
+      -- An earlier value's type that was open when the value was typed may have become `!` since
+      -- then. Such a value never exists, so no later join may coerce it: after `let x =
+      -- return;`, only `m` is coerced in `[x, { let _ = [&x, &return]; x }, m, s]`, with `m:
+      -- &mut i32` and `s: &i32`. The later values were typed just now.
+      let earlierValuesThatMayExist : List JoinedValue
+          earlierValuesThatMayExist =
+            case resolvedEarlierType of
+              TcNeverType => []
+              _ => earlierValues.values
       case joinedType of
-        Just commonType => pure (MkValuesJoinedSoFar commonType typeOfFirstValue (laterValues.values ++ earlierValues.values))
+        Just commonType => pure (MkValuesJoinedSoFar commonType typeOfFirstValue (laterValues.values ++ earlierValuesThatMayExist))
         Nothing => reportTypeMismatch sourceSpan resolvedEarlierType resolvedLaterType
 
 ||| Joins the first `break` value of a `loop` with a suggested type to that type, which
 ||| `suggestedValues` holds without any value. As in Rust, a reference must be coerced to
 ||| the suggested type, which only a later `break` may change: with `m`, `n: &mut i32` and
 ||| `s: &i32`, `[m, loop { if c { break n; } break s; }]` joins to `&i32`, and
-||| `[m, loop { if c { break s; } break n; }]` is a TypeMismatch at `s`. Any other type
-||| joins by joinValues.
+||| `[m, loop { if c { break s; } break n; }]` is a TypeMismatch at `s`. For the same reason, a
+||| suggested type that was open when the `loop` began and has become `!` since then takes only a
+||| `!` or an open type: with an `x` of open type, `[x, loop { break [{ let _ = [&x, &return]; 1
+||| }]; }]` is a TypeMismatch at the inner array. Any other type joins by joinValues.
 export
 joinFirstBreakValueToSuggestedType : SourceSpan -> (suggestedValues : ValuesJoinedSoFar) -> (firstBreakValues : ValuesJoinedSoFar) -> StateT TypeCheckerState (Either CheckFailure) ValuesJoinedSoFar
 joinFirstBreakValueToSuggestedType sourceSpan suggestedValues firstBreakValues = do
   resolvedSuggestedType <- resolveTcTypeThroughFixedVariables suggestedValues.commonType
   resolvedBreakValueType <- resolveTcTypeThroughFixedVariables firstBreakValues.commonType
   case (resolvedSuggestedType, resolvedBreakValueType) of
+    (TcNeverType, _) => do
+      unify sourceSpan TcNeverType resolvedBreakValueType
+      -- The break value has type `!` now, so it is left out and no later join coerces it.
+      pure (MkValuesJoinedSoFar resolvedSuggestedType suggestedValues.typeOfFirstValue [])
     (TcReferenceType suggestedBorrowKind suggestedReferencedType, TcReferenceType breakBorrowKind breakReferencedType) => do
       maybeCoercionsOfBreakValue <- coercionsBetweenReferences sourceSpan suggestedBorrowKind suggestedReferencedType breakBorrowKind breakReferencedType
       case maybeCoercionsOfBreakValue of
@@ -185,6 +237,53 @@ joinFirstBreakValueToSuggestedType sourceSpan suggestedValues firstBreakValues =
           pure (MkValuesJoinedSoFar resolvedSuggestedType suggestedValues.typeOfFirstValue reborrowedBreakValues)
         Nothing => reportTypeMismatch sourceSpan resolvedSuggestedType resolvedBreakValueType
     _ => joinValues sourceSpan suggestedValues firstBreakValues
+
+||| Joins the first `break` value of a `loop` without a suggested type, whose open type
+||| `noBreakValues` holds. As in Rust, the value decides that type at once. It may be the type
+||| expected of the `loop`, and the code after the `break` must then fit it: with `a: &[i32; 2]`,
+||| `s: &[i32]` and `let mut e;`, `e = loop { if c { break a; } e = s; };` is a TypeMismatch at
+||| `s`. When code before the `break` or inside its value has decided the type, the value must fit
+||| it, as joinFirstBreakValueToSuggestedType says: `e = loop { e = s; if c { break a; } break s;
+||| };` is accepted. A value of type `!` decides nothing. Neither does one that holds a function
+||| or a gate: a later one may need a greater effect, so the type of the whole `loop` decides.
+export
+joinFirstBreakValueToOpenType : (noBreakValues : ValuesJoinedSoFar) -> (breakValue : JoinedValue) -> (resolvedBreakValueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ValuesJoinedSoFar
+joinFirstBreakValueToOpenType noBreakValues breakValue resolvedBreakValueType = do
+  resolvedOpenType <- resolveTcTypeThroughFixedVariables noBreakValues.commonType
+  case (resolvedOpenType, resolvedBreakValueType) of
+    (_, TcNeverType) => joinValues breakValue.span noBreakValues (joinedValuesOfOneValue breakValue TcNeverType)
+    (TcVariable GeneralTypeDomain _, _) => do
+      unless (resolvedTypeHoldsFunctionValue resolvedBreakValueType) $
+        checkValueFitsOrDecidesExpectedType breakValue.span breakValue.nodeId resolvedOpenType resolvedBreakValueType
+      pure (joinedValuesOfOneValue breakValue resolvedBreakValueType)
+    _ => do
+      let suggestedValues = MkValuesJoinedSoFar {commonType = resolvedOpenType} {typeOfFirstValue = resolvedOpenType} {values = []}
+      joinFirstBreakValueToSuggestedType breakValue.span suggestedValues (joinedValuesOfOneValue breakValue resolvedBreakValueType)
+
+||| Joins a later `break` value of a `loop` to the ones before it, as joinValues says. While the
+||| type of the earlier ones is still open as a whole, a value that holds a function or a gate
+||| does not decide it, as in joinFirstBreakValueToOpenType: with `k: classical fn()` and `h:
+||| fn()`, `let g = loop { if c { break return; } if c { break k; } break h; };` is accepted.
+export
+joinLaterBreakValue : (earlierBreakValues : ValuesJoinedSoFar) -> (breakValue : JoinedValue) -> (resolvedBreakValueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ValuesJoinedSoFar
+joinLaterBreakValue earlierBreakValues breakValue resolvedBreakValueType = do
+  resolvedCommonType <- resolveTcTypeThroughFixedVariables earlierBreakValues.commonType
+  case (resolvedCommonType, resolvedTypeHoldsFunctionValue resolvedBreakValueType) of
+    (TcVariable GeneralTypeDomain _, True) => pure (joinedValuesOfOneValue breakValue resolvedBreakValueType)
+    _ => joinValues breakValue.span earlierBreakValues (joinedValuesOfOneValue breakValue resolvedBreakValueType)
+
+||| Checks a `loop` of which a tuple or an array type with an open part is expected, once its
+||| `break` values are joined. As in Rust, the first `break` value decides the open part.
+||| Functions and gates are joined to the least effect that allows them all, which may be greater
+||| than that of the first one, so a `loop` whose type holds one decides the expected type only as
+||| a whole: after `let mut g = (x, 1);` with an `x` of open type, `g = loop { if c { break (X, 1);
+||| } break (H, 1); };` is accepted.
+export
+checkFirstBreakValueFitsExpectedTypeWithOpenPart : (loopSpan : SourceSpan) -> (expectedTypeWithOpenPart : TcType) -> (typeOfFirstBreakValue : TcType) -> (loopType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+checkFirstBreakValueFitsExpectedTypeWithOpenPart loopSpan expectedTypeWithOpenPart typeOfFirstBreakValue loopType = do
+  resolvedLoopType <- resolveTcTypeThroughFixedVariables loopType
+  unless (resolvedTypeHoldsFunctionValue resolvedLoopType) $
+    checkTypeFitsWithoutRecordingCoercions loopSpan expectedTypeWithOpenPart typeOfFirstBreakValue
 
 ||| Records the borrow check of each reborrow that joinValues made, once all the values are
 ||| joined; writeback runs it (see checkMutableBorrowThroughReferences). As in Rust,
@@ -218,32 +317,3 @@ recordReborrowsOfCompletedJoin joinedValues =
   for_ joinedValues.values $ \value =>
     when value.isReborrowed $
       recordReborrowOfExclusiveReference value.nodeId
-
-||| The type that the breaks of a `loop` without a suggested type share once another one is
-||| seen. As in Rust, a reference is reborrowed and coerced to the type of the breaks before
-||| it, recorded at the break's value, but they are never coerced to its type: `break xs`
-||| before `break &[1, 2]` joins to `&[i32]` with `xs: &[i32]`, and is a TypeMismatch the
-||| other way around. Their type is thus final, so the check of a reborrow into a `&mut` is
-||| recorded at once, where checkReborrowsOfCompletedJoin waits for the last value of other
-||| joins. Any other types join by joinTypesAndReturnNothingIfIncompatible.
-export
-joinBreakValueType : (breakValue : JoinedValue) -> (typeOfEarlierBreaks : TcType) -> (breakValueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
-joinBreakValueType breakValue typeOfEarlierBreaks breakValueType = do
-  resolvedTypeOfEarlierBreaks <- resolveTcTypeThroughFixedVariables typeOfEarlierBreaks
-  resolvedBreakValueType <- resolveTcTypeThroughFixedVariables breakValueType
-  case (resolvedTypeOfEarlierBreaks, resolvedBreakValueType) of
-    (TcReferenceType earlierBorrowKind earlierReferencedType, TcReferenceType breakBorrowKind breakReferencedType) => do
-      maybeCoercionsOfBreakValue <- coercionsBetweenReferences breakValue.span earlierBorrowKind earlierReferencedType breakBorrowKind breakReferencedType
-      case maybeCoercionsOfBreakValue of
-        Just coercionsOfBreakValue => do
-          traverse_ (recordCoercion breakValue.nodeId) coercionsOfBreakValue.coercions
-          recordReborrowOfExclusiveReference breakValue.nodeId
-          when (earlierBorrowKind == MutableBorrow) $
-            recordAccessThroughReferencesCheck (MutableBorrowThroughReferencesCheck breakValue.span (coercionsOfBreakValue.innerReferenceTypesPassed ++ breakValue.referenceTypesToReachValue))
-          pure resolvedTypeOfEarlierBreaks
-        Nothing => reportTypeMismatch breakValue.span resolvedTypeOfEarlierBreaks resolvedBreakValueType
-    _ => do
-      joinedType <- joinTypesAndReturnNothingIfIncompatible breakValue.span resolvedTypeOfEarlierBreaks resolvedBreakValueType
-      case joinedType of
-        Just commonType => pure commonType
-        Nothing => reportTypeMismatch breakValue.span resolvedTypeOfEarlierBreaks resolvedBreakValueType

@@ -37,8 +37,7 @@ import Compiler.Frontend.Token
 ||| behind a reference is pass C's check. A value is moved unless `isReborrowed` is set:
 ||| joinValues and joinFirstBreakValueToSuggestedType set it when they coerce a reference or
 ||| give it the type of the values before it, and add the references that the coercion passed
-||| to those that reach the value. joinBreakValueType does not set it, since it records the
-||| reborrow at once.
+||| to those that reach the value.
 public export
 record JoinedValue where
   constructor MkJoinedValue
@@ -48,12 +47,13 @@ record JoinedValue where
   isReborrowed               : Bool
 
 ||| The values that the branches of an `if`, the elements of an array or the breaks of a
-||| `loop` with a suggested type may produce, joined so far. The common type may still
-||| change when another value is joined, and each earlier value is then coerced to the new
-||| type at its own node. A value of type `!` never exists, so it is left out.
-||| `typeOfFirstValue` is the first value's own type, or `!` while there is no value; the
-||| parts of a later value must fit it (see inferLaterJoinedValue). For a `loop` with a
-||| suggested type, it is that type instead. `values` holds the latest value first.
+||| `loop` may produce, joined so far. The common type may still change when another value is
+||| joined, and each earlier value is then coerced to the new type at its own node. A value of
+||| type `!` never exists, so it is left out. One whose type is open when it is typed and then
+||| becomes `!` is left out when the next value is joined.
+||| `typeOfFirstValue` is the first value's own type, or `!` while every value had type `!`
+||| when it was typed; the parts of a later value must fit it (see inferLaterJoinedValue). For
+||| a `loop` with a suggested type, it is that type instead. `values` holds the latest value first.
 public export
 record ValuesJoinedSoFar where
   constructor MkValuesJoinedSoFar
@@ -61,30 +61,33 @@ record ValuesJoinedSoFar where
   typeOfFirstValue : TcType
   values           : List JoinedValue
 
-||| A loop around the code that is checked. A `loop` has a suggested type when a known type is
-||| expected of it, or when it is joined with values before it, whose first one has that type.
-||| The first `break` value must fit the suggested type, and a later one may still change it.
-||| The TypeExpectation of such a `loop` is what inferBreakType expects of each `break` value.
-||| It holds the suggested type as it was when the `loop` began, so a part that was open then
-||| is still seen to be one. It is `NoTypeExpected` when that type says nothing about the parts
-||| of a value, as when it is `!` or still open as a whole (see inferLaterJoinedValue). It is
-||| `ConditionExpected` for a `loop` in a condition, whose suggested type is `!`, which any value
-||| may change.
+||| A loop around the code that is checked. A `loop` has a suggested type when a known type, or
+||| a reference type with an open part, is expected of it, or when it is joined with values
+||| before it, whose first one has that type, unless that is `!`. The first `break` value must fit
+||| the suggested type, and a later one may still change it. Any other `loop` begins with an open
+||| type, and `!` as the type of its first value. The open type is the one expected of the `loop`
+||| where that is still open as a whole, and a new one otherwise. The first `break` value decides
+||| it, for the code after the `break` and for the rest of a `break` value around it, unless the
+||| value holds a function or a gate (see joinFirstBreakValueToOpenType).
+|||
+||| The TypeExpectation of a `loop` is what inferBreakType expects of each `break` value. It
+||| holds the suggested type as it was when the `loop` began, so a part that was open then is
+||| still seen to be one. It is `NoTypeExpected` when the `loop` has no suggested type, and when
+||| the type of the values before it says nothing about the parts of a value, as when it is
+||| still open as a whole (see inferLaterJoinedValue). It is `ConditionExpected` for a `loop` in
+||| a condition.
 |||
 ||| `aBreakLetsItFinish` is True once the `loop` has had a break that lets it finish: as in
 ||| Rust, any break whose own value finishes, even one after a `return`. A `while` or a `for`
 ||| may finish without a break, so its entry does not say.
 public export
 data LoopContext : Type where
-  UnitLoop                     : LoopContext      -- while / for: break takes no value
-  ValueLoop                    : (joinedBreakValueType : Maybe TcType) ->
-                                 (aBreakLetsItFinish : Bool) ->
-                                 LoopContext      -- `loop` without a suggested type: the type its break values join to so far, Nothing until a break has been seen
-  ValueLoopWithTypeExpectation : (breakValues : ValuesJoinedSoFar) ->
-                                 (expectedOfBreakValues : TypeExpectation) ->
-                                 (aBreakHasBeenSeen : Bool) ->
-                                 (aBreakLetsItFinish : Bool) ->
-                                 LoopContext      -- `loop` with a suggested type: its break values joined so far and what it expects of each
+  UnitLoop  : LoopContext      -- while / for: break takes no value
+  ValueLoop : (breakValues : ValuesJoinedSoFar) ->
+              (expectedOfBreakValues : TypeExpectation) ->
+              (aBreakHasBeenSeen : Bool) ->
+              (aBreakLetsItFinish : Bool) ->
+              LoopContext      -- `loop`: its break values joined so far and what it expects of each
 
 ||| The range check of an integer or float literal, left to writeback, which knows the
 ||| literal's final type. As in Rust, whose lint `overflowing_literals` runs after type

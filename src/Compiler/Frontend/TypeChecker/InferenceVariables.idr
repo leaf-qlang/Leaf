@@ -233,9 +233,10 @@ openTypeIfNever valueSpan valueType = do
       pure (TcVariable GeneralTypeDomain variableId)
     _ => pure valueType
 
-||| An open type that stands only for a part of a value's type that may be a slice: what an
-||| indexing yields while the type of its index is open, which is a slice when the index turns
-||| out to be a range, or what a reference refers to.
+||| An open type that may turn out to be a slice: what an indexing yields while the type of its
+||| index is open, which is a slice when the index turns out to be a range, what a reference
+||| refers to, or the type that an expression or the first `break` value of a `loop` decides. A
+||| slice held by value is then reported where that value is checked, not at the open type.
 export
 freshTypeVariableThatMayBecomeSlice : (creatingNodeSpan : SourceSpan) -> StateT TypeCheckerState (Either CheckFailure) TcType
 freshTypeVariableThatMayBecomeSlice creatingNodeSpan = do

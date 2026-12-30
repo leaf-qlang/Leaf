@@ -143,6 +143,12 @@ coerceExpressionToExpectedType expectedType typedExpression@(MkAstNode expressio
 --   - Do not skip the proof with `assert_total`: Idris would then accept a function that may
 --     never finish.
 --
+-- A similar problem: where a recursive call takes a part of a node, match on the node by itself,
+-- and not on a pair that holds it, as `case (expressionNode, expectedType) of` does. Idris does
+-- not see that a part taken out of a pair is smaller than the whole node. After a long time, it
+-- then reports that nearly every function of the block is not total. Match on the second value
+-- in a nested `case` instead.
+--
 -- To find out whether this step is the slow one, edit this module and run
 --   pack --extra-args="--log totality.termination:6" typecheck leaf
 -- It prints a line for each function whose termination is checked. If the output stops for long
@@ -460,18 +466,34 @@ mutual
       ExprQMatch matchNode => notImplemented __FILE__ {function = "inferExpressionNodeType"} {feature = "qmatch"}
       ExprSMatch matchNode => notImplemented __FILE__ {function = "inferExpressionNodeType"} {feature = "smatch"}
       ExprLoop loopBody => do
-        expectedOfBreakValues : TypeExpectation <- typeExpectationOfBranches expected
-        case expectedOfBreakValues of
-          NoTypeExpected => inferLoopType (ValueLoop Nothing {aBreakLetsItFinish = False}) expressionInfo.span loopBody
-          TypeExpected expectedType => do
-            resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
-            let noBreakValues = MkValuesJoinedSoFar {commonType = resolvedExpectedType} {typeOfFirstValue = resolvedExpectedType} {values = []}
-            let loopContext = ValueLoopWithTypeExpectation noBreakValues (TypeExpected resolvedExpectedType) {aBreakHasBeenSeen = False} {aBreakLetsItFinish = False}
+        maybeSuggestedType <- suggestedTypeOfLoop expected
+        case maybeSuggestedType of
+          Just suggestedType => do
+            let noBreakValues = MkValuesJoinedSoFar {commonType = suggestedType} {typeOfFirstValue = suggestedType} {values = []}
+            let loopContext = ValueLoop noBreakValues (TypeExpected suggestedType) {aBreakHasBeenSeen = False} {aBreakLetsItFinish = False}
             inferLoopType loopContext expressionInfo.span loopBody
-          ConditionExpected => do
-            let noBreakValues = MkValuesJoinedSoFar {commonType = TcNeverType} {typeOfFirstValue = TcNeverType} {values = []}
-            let loopContext = ValueLoopWithTypeExpectation noBreakValues ConditionExpected {aBreakHasBeenSeen = False} {aBreakLetsItFinish = False}
-            inferLoopType loopContext expressionInfo.span loopBody
+          Nothing => do
+            expectedTypeIsOpen <- expectedTypeIsOpenAsAWhole expected
+            case (expected, expectedTypeIsOpen) of
+              -- As in Rust, the first `break` value decides the expected type itself, so the code
+              -- after the `break` finds it decided.
+              (TypeExpected openExpectedType, True) => do
+                let noBreakValues = MkValuesJoinedSoFar {commonType = openExpectedType} {typeOfFirstValue = TcNeverType} {values = []}
+                let loopContext = ValueLoop noBreakValues NoTypeExpected {aBreakHasBeenSeen = False} {aBreakLetsItFinish = False}
+                inferLoopType loopContext expressionInfo.span loopBody
+              _ => do
+                typeOfFirstBreakValue <- freshTypeVariableThatMayBecomeSlice expressionInfo.span
+                expectedOfBreakValues <- typeExpectationOfBranches expected
+                let noBreakValues = MkValuesJoinedSoFar {commonType = typeOfFirstBreakValue} {typeOfFirstValue = TcNeverType} {values = []}
+                let loopContext = ValueLoop noBreakValues expectedOfBreakValues {aBreakHasBeenSeen = False} {aBreakLetsItFinish = False}
+                loopType <- inferLoopType loopContext expressionInfo.span loopBody
+                case expected of
+                  TypeExpected expectedTypeWithOpenPart => checkFirstBreakValueFitsExpectedTypeWithOpenPart expressionInfo.span expectedTypeWithOpenPart typeOfFirstBreakValue loopType
+                  _ => pure ()
+                -- A `loop` without a `break` leaves the new type open, and so does one whose first
+                -- `break` value holds a function or a gate, but every type must be known in the end.
+                giveExpectedTypeToOpenType expressionInfo.span loopType typeOfFirstBreakValue
+                pure loopType
       -- As in Rust, a `while` never makes the path after it diverge, not even when its
       -- condition diverges: `fn f() -> i32 { while return 1 { }; }` is rejected. Its body must
       -- be `()` or `!`, and a `break` inside it takes no value.
@@ -567,7 +589,10 @@ mutual
   ||| and InvalidUnaryOperand with `x: i32`.
   |||
   ||| A `loop` hands an expected type that is still open to none of its `break` values, since
-  ||| these are joined, but the type that they share must fit it.
+  ||| these are joined, but the first of them decides it. A later one may change the type of the
+  ||| `loop`, and the operation is then checked against the type that the first one decided: with
+  ||| `m: &mut bool` and `r: &bool`, `let e = !loop { if c { break m; } break r; };` is a
+  ||| TypeMismatch at the `!`.
   |||
   ||| In a condition, a branch of an `if` or a `break` value of a `loop` may have had an open
   ||| type when it was checked, which later code in the `if` or the `loop` then decided. So the
@@ -580,7 +605,6 @@ mutual
     operandType <- inferExpression expectedOfOperation operand
     case (expectedOfOperation, operandNode) of
       (TypeExpected expectedType, ExprBlock _) => checkValueFitsOrDecidesExpectedType operandInfo.span operandInfo.nodeId expectedType operandType
-      (TypeExpected expectedType, ExprLoop _) => checkValueFitsOrDecidesExpectedType operandInfo.span operandInfo.nodeId expectedType operandType
       (ConditionExpected, ExprBlock _) => giveExpectedTypeToOpenType operandInfo.span (TcPrimitiveType TypPrimBool) operandType
       (ConditionExpected, ExprIf _) => do
         checkValueWhereConditionIsExpected operandInfo.span operandType
@@ -609,7 +633,8 @@ mutual
   ||| their types are joined, so a mismatch is reported at the first element that does not fit
   ||| the ones before it, or, as inferLaterJoinedValue says, at a part of it that does not fit
   ||| the first one, and an empty array gets a general element variable, which a type expected
-  ||| of the array or a later use may solve.
+  ||| of the array or a later use may solve. The type of an element is resolved as soon as the
+  ||| element is typed, as joinedValuesOfOneValue requires.
   inferArrayType : (expected : TypeExpectation) -> (arrayInfo : AstInfo) -> (elements : List ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
   inferArrayType expected arrayInfo elements = do
     expectedOfElements <- typeExpectationOfArrayElements expected (length elements)
@@ -624,6 +649,7 @@ mutual
             pure (TcArrayType elementType 0)
           firstElement :: remainingElements => do
             firstElementType <- inferSizedExpression NoTypeExpected firstElement
+            resolvedFirstElementType <- resolveTcTypeThroughFixedVariables firstElementType
             referenceTypesToReachFirstElement <- referenceTypesToReachPlace firstElement
             let firstElementValue = MkJoinedValue firstElement.astInfo.nodeId firstElement.astInfo.span referenceTypesToReachFirstElement {isReborrowed = False}
             joinedElements <-
@@ -631,10 +657,11 @@ mutual
                 (\elementsJoinedSoFar, laterElement => do
                   laterElementType <- inferLaterJoinedValue elementsJoinedSoFar.typeOfFirstValue (assert_smaller elements laterElement) {aRepetitionIsTypedByItself = True}
                   ignore (applyTypingRule (ValueHeldByValueRule laterElement.astInfo.span laterElementType))
+                  resolvedLaterElementType <- resolveTcTypeThroughFixedVariables laterElementType
                   referenceTypesToReachLaterElement <- referenceTypesToReachPlace laterElement
                   let laterElementValue = MkJoinedValue laterElement.astInfo.nodeId laterElement.astInfo.span referenceTypesToReachLaterElement {isReborrowed = False}
-                  joinValues laterElement.astInfo.span elementsJoinedSoFar (joinedValuesOfOneValue laterElementValue laterElementType))
-                (joinedValuesOfOneValue firstElementValue firstElementType)
+                  joinValues laterElement.astInfo.span elementsJoinedSoFar (joinedValuesOfOneValue laterElementValue resolvedLaterElementType))
+                (joinedValuesOfOneValue firstElementValue resolvedFirstElementType)
                 remainingElements
             checkReborrowsOfCompletedJoin joinedElements
             recordReborrowsOfCompletedJoin joinedElements
@@ -679,11 +706,13 @@ mutual
   ||| `fn f() -> i32 { loop { return 1; break; }; }` is rejected. The body must be `()` or `!`.
   |||
   ||| `loopContext` is the entry of the loop before its first break. When it has a suggested
-  ||| type, the value of the first break must fit that type, as in Rust, but a later break may
-  ||| still change the type that the breaks share, and the earlier values are then coerced to
-  ||| it: with `m`, `n: &mut i32` and `s: &i32`, the loop in `[m, loop { if c { break n; } break
-  ||| s; }]` is a `&i32`. So `let r: &mut i32 = loop { if c { break n; } break s; };` is a
-  ||| TypeMismatch at the loop.
+  ||| type, the value of the first break must fit that type, as in Rust. In every loop, a later
+  ||| break may still change the type that the breaks share, and the earlier values are then
+  ||| coerced to it: with `m`, `n: &mut i32` and `s: &i32`, the loop in `[m, loop { if c { break
+  ||| n; } break s; }]` is a `&i32`, and so is the one in `&loop { if c { break n; } break s; }`.
+  ||| So `let r: &mut i32 = loop { if c { break n; } break s; };` is a TypeMismatch at the loop.
+  ||| It is one without the annotation too, since the first break decides the type that the `let`
+  ||| expects, as joinFirstBreakValueToOpenType says.
   inferLoopType : (loopContext : LoopContext) -> (loopSpan : SourceSpan) -> (loopBody : Block ResolvedAstPhase) -> StateT TypeCheckerState (Either CheckFailure) TcType
   inferLoopType loopContext loopSpan loopBody = do
     checkerStateBeforeLoop <- get
@@ -694,12 +723,7 @@ mutual
     checkerStateAfterBody <- get
     popEnclosingLoop
     case checkerStateAfterBody.inferenceState.enclosingLoops of
-      ValueLoop maybeJoinedBreakValueType aBreakLetsItFinish :: _ => do
-        setCurrentPathDiverges (pathDivergedBeforeLoop || not aBreakLetsItFinish)
-        case maybeJoinedBreakValueType of
-          Nothing => pure TcNeverType
-          Just joinedBreakValueType => openTypeIfNever loopSpan joinedBreakValueType
-      ValueLoopWithTypeExpectation breakValues _ aBreakHasBeenSeen aBreakLetsItFinish :: _ => do
+      ValueLoop breakValues _ aBreakHasBeenSeen aBreakLetsItFinish :: _ => do
         setCurrentPathDiverges (pathDivergedBeforeLoop || not aBreakLetsItFinish)
         if aBreakHasBeenSeen
           then do
@@ -715,14 +739,22 @@ mutual
   ||| the path is taken as not diverged where the value starts. A `while` or `for` takes no
   ||| break value.
   |||
-  ||| In a `loop` without a suggested type, a break value is inferred by itself, as the first
-  ||| one is, while every earlier break value has type `!`. A later one is coerced to the type
-  ||| of those before it. In a `loop` with a suggested type, only the first break's value is
-  ||| inferred by itself, and only when that type is `!`. A later break may also coerce the
-  ||| values of the earlier ones. A value that cannot change the type of the loop, as
-  ||| breakValueMustFitExpectedType says, is checked against the suggested type instead. In a
-  ||| condition, checkValueWhereConditionIsExpected checks each value, and the values are then
-  ||| joined.
+  ||| The break values are joined as the elements of an array are, and inferLaterJoinedValue
+  ||| infers all but the first. Where the loop has no suggested type, its open type is expected of
+  ||| the first value, and of a later one while that type is open and every earlier value has type
+  ||| `!`: with `k: classical fn()` and `h: fn()`, `let g = loop { if c { break return; } break
+  ||| loop { if c { break k; } break h; }; };` is accepted.
+  |||
+  ||| As in Rust, a break inside such a value comes first and decides that type, which the rest of
+  ||| the value must then fit: with `m: &mut i32` and `s: &i32`, `loop { break { if c { break m; }
+  ||| s }; }` is a TypeMismatch at the last `s`. A loop that is a later value decides it too: `let
+  ||| r = loop { if c { break return; } break loop { if c { break m; } break s; }; };` is a
+  ||| TypeMismatch at the outer loop. Without the `let`, nothing is expected of the outer loop, and
+  ||| it is accepted.
+  |||
+  ||| A value that cannot change the type of the loop, as breakValueMustFitExpectedType says, is
+  ||| checked against the suggested type instead. In a condition,
+  ||| checkValueWhereConditionIsExpected checks each value, and the values are then joined.
   |||
   ||| Post-parse validation lets a qalloc count jump to a loop or function around it. The
   ||| count is a constant expression, checked outside both, so no jump may leave it.
@@ -744,28 +776,29 @@ mutual
         breakValueType : TcType <-
           case (breakValue, loopContextBeforeBreakValue) of
             (Nothing, _) => pure TcUnitType
-            (Just value, ValueLoop Nothing _) => inferExpressionWhereOpenTypeIsExpected (assert_smaller breakValue value)
-            (Just value, ValueLoop (Just TcNeverType) _) => inferExpressionWhereOpenTypeIsExpected (assert_smaller breakValue value)
-            (Just value, ValueLoop (Just typeOfEarlierBreaks) _) => inferLaterJoinedValue typeOfEarlierBreaks (assert_smaller breakValue value) {aRepetitionIsTypedByItself = True}
-            (Just value, ValueLoopWithTypeExpectation _ (TypeExpected expectedType) _ _) =>
+            (Just value, ValueLoop _ (TypeExpected expectedType) _ _) =>
               if breakValueMustFitExpectedType expectedType value
                 then do
                   checkExpression expectedType (assert_smaller breakValue value)
                   pure expectedType
                 else inferLaterJoinedValue expectedType (assert_smaller breakValue value) {aRepetitionIsTypedByItself = False}
-            (Just value, ValueLoopWithTypeExpectation earlierBreakValues NoTypeExpected aBreakHasBeenSeen _) =>
-              case (earlierBreakValues.typeOfFirstValue, aBreakHasBeenSeen) of
-                (TcNeverType, False) => inferExpressionWhereOpenTypeIsExpected (assert_smaller breakValue value)
-                (typeOfFirstValue, _) => inferLaterJoinedValue typeOfFirstValue (assert_smaller breakValue value) {aRepetitionIsTypedByItself = True}
-            (Just value, ValueLoopWithTypeExpectation _ ConditionExpected _ _) => inferExpression ConditionExpected (assert_smaller breakValue value)
+            (Just value, ValueLoop earlierBreakValues NoTypeExpected aBreakHasBeenSeen _) => do
+              resolvedCommonType <- resolveTcTypeThroughFixedVariables earlierBreakValues.commonType
+              case (earlierBreakValues.typeOfFirstValue, aBreakHasBeenSeen, resolvedCommonType) of
+                (TcNeverType, False, _) => inferExpression (TypeExpected earlierBreakValues.commonType) (assert_smaller breakValue value)
+                (TcNeverType, True, TcVariable GeneralTypeDomain _) => inferExpression (TypeExpected earlierBreakValues.commonType) (assert_smaller breakValue value)
+                (TcNeverType, True, _) => inferLaterJoinedValue earlierBreakValues.commonType (assert_smaller breakValue value) {aRepetitionIsTypedByItself = True}
+                (typeOfFirstValue, _, _) => inferLaterJoinedValue typeOfFirstValue (assert_smaller breakValue value) {aRepetitionIsTypedByItself = True}
+            (Just value, ValueLoop _ ConditionExpected _ _) => inferExpression ConditionExpected (assert_smaller breakValue value)
             (Just _, UnitLoop) => unreachable __FILE__ {function = "inferBreakType"} {reason = "a break value in a while or for was not reported"}
         -- A slice is a TypeMismatch where a known type is expected, as in Rust, and in a condition.
         case loopContextBeforeBreakValue of
-          ValueLoopWithTypeExpectation _ (TypeExpected expectedType) _ _ =>
+          ValueLoop _ (TypeExpected expectedType) _ _ =>
             when (resolvedTypeHoldsOpenGeneralVariable expectedType) $
               ignore (applyTypingRule (ValueHeldByValueRule breakValueSpan breakValueType))
-          ValueLoopWithTypeExpectation _ ConditionExpected _ _ => checkValueWhereConditionIsExpected breakValueSpan breakValueType
+          ValueLoop _ ConditionExpected _ _ => checkValueWhereConditionIsExpected breakValueSpan breakValueType
           _ => ignore (applyTypingRule (ValueHeldByValueRule breakValueSpan breakValueType))
+        resolvedBreakValueType <- resolveTcTypeThroughFixedVariables breakValueType
         referenceTypesToReachBreakValue <- maybe (pure []) referenceTypesToReachPlace breakValue
         let breakValueNodeId = maybe breakInfo.nodeId (\value => value.astInfo.nodeId) breakValue
         let joinedBreakValue = MkJoinedValue breakValueNodeId breakValueSpan referenceTypesToReachBreakValue {isReborrowed = False}
@@ -775,16 +808,16 @@ mutual
         let thisBreakLetsTheLoopFinish = not checkerStateAfterBreakValue.inferenceState.currentPathDiverges
         loopContextWithBreakValue : LoopContext <-
           case checkerStateAfterBreakValue.inferenceState.enclosingLoops of
-            ValueLoop Nothing _ :: _ => pure (ValueLoop (Just breakValueType) {aBreakLetsItFinish = thisBreakLetsTheLoopFinish})
-            ValueLoop (Just typeOfEarlierBreaks) anEarlierBreakLetsItFinish :: _ => do
-              typeOfBreaksSoFar <- joinBreakValueType joinedBreakValue typeOfEarlierBreaks breakValueType
-              pure (ValueLoop (Just typeOfBreaksSoFar) {aBreakLetsItFinish = anEarlierBreakLetsItFinish || thisBreakLetsTheLoopFinish})
-            ValueLoopWithTypeExpectation suggestedValues expectedOfBreakValues False _ :: _ => do
-              breakValuesSoFar <- joinFirstBreakValueToSuggestedType breakValueSpan suggestedValues (joinedValuesOfOneValue joinedBreakValue breakValueType)
-              pure (ValueLoopWithTypeExpectation breakValuesSoFar expectedOfBreakValues {aBreakHasBeenSeen = True} {aBreakLetsItFinish = thisBreakLetsTheLoopFinish})
-            ValueLoopWithTypeExpectation earlierBreakValues expectedOfBreakValues True anEarlierBreakLetsItFinish :: _ => do
-              breakValuesSoFar <- joinValues breakValueSpan earlierBreakValues (joinedValuesOfOneValue joinedBreakValue breakValueType)
-              pure (ValueLoopWithTypeExpectation breakValuesSoFar expectedOfBreakValues {aBreakHasBeenSeen = True} {aBreakLetsItFinish = anEarlierBreakLetsItFinish || thisBreakLetsTheLoopFinish})
+            ValueLoop noBreakValues expectedOfBreakValues False _ :: _ => do
+              breakValuesSoFar <-
+                case noBreakValues.typeOfFirstValue of
+                  -- The loop has no suggested type.
+                  TcNeverType => joinFirstBreakValueToOpenType noBreakValues joinedBreakValue resolvedBreakValueType
+                  _ => joinFirstBreakValueToSuggestedType breakValueSpan noBreakValues (joinedValuesOfOneValue joinedBreakValue resolvedBreakValueType)
+              pure (ValueLoop breakValuesSoFar expectedOfBreakValues {aBreakHasBeenSeen = True} {aBreakLetsItFinish = thisBreakLetsTheLoopFinish})
+            ValueLoop earlierBreakValues expectedOfBreakValues True anEarlierBreakLetsItFinish :: _ => do
+              breakValuesSoFar <- joinLaterBreakValue earlierBreakValues joinedBreakValue resolvedBreakValueType
+              pure (ValueLoop breakValuesSoFar expectedOfBreakValues {aBreakHasBeenSeen = True} {aBreakLetsItFinish = anEarlierBreakLetsItFinish || thisBreakLetsTheLoopFinish})
             _ => unreachable __FILE__ {function = "inferBreakType"} {reason = "checking a break value changed the innermost enclosing loop"}
         popEnclosingLoop
         pushEnclosingLoop loopContextWithBreakValue
@@ -952,17 +985,20 @@ mutual
   ||| A type expected of the block is expected of its tail, whose value may be coerced to it,
   ||| so a mismatch is reported at the tail, and the block has the expected type. The type of a
   ||| block without a tail is checked against the expected one at the block. In a condition,
-  ||| both are checked by checkValueWhereConditionIsExpected instead.
+  ||| both are checked by checkValueWhereConditionIsExpected instead. The statements of the block
+  ||| may decide an expected type that was open, as typeExpectationOfBlockTail says.
   inferBlockType : (expected : TypeExpectation) -> Block ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) TcType
   inferBlockType expected block@(MkAstNode blockInfo _ (MkBlockNode _ blockStatements finalExpression)) = do
     checkerStateBeforeBlock <- get
     let pathDivergedBeforeBlock = checkerStateBeforeBlock.inferenceState.currentPathDiverges
+    expectedTypeWasOpenBeforeBlock <- expectedTypeIsOpenAsAWhole expected
     setCurrentPathDiverges False
     traverse_ (\statement => checkStatement (assert_smaller block statement)) blockStatements
     blockType <-
       case finalExpression of
-        Just tailExpression =>
-          case expected of
+        Just tailExpression => do
+          expectedOfTail <- typeExpectationOfBlockTail expected expectedTypeWasOpenBeforeBlock
+          case expectedOfTail of
             NoTypeExpected => do
               tailType <- inferExpression NoTypeExpected (assert_smaller block tailExpression)
               ignore (applyTypingRule (ValueHeldByValueRule tailExpression.astInfo.span tailType))
@@ -1070,32 +1106,37 @@ mutual
 
   ||| Infers a value that is joined with the ones before it: a later element of an array,
   ||| a later `break` value of a `loop`, or the first `break` value of a `loop` with a
-  ||| suggested type, which stands for the type of the value before it. As in Rust, the
-  ||| parts of a block, an `if`, a tuple or an array must each fit the type of the first
-  ||| value, so such a value is checked against it: with `s: &[i32]`,
+  ||| suggested type, which stands for the type of the value before it. This function chooses
+  ||| the type that is expected of the value. The value keeps its own type, which the caller
+  ||| joins with the type of the values before it.
+  |||
+  ||| As in Rust, the type of the first value is expected of a later one, so the parts of a
+  ||| block, an `if`, a tuple or an array must each fit it: with `s: &[i32]`,
   ||| `[s, if c { &[1] } else { &[2, 3] }]` is accepted, and with `a: &[i32; 2]`,
   ||| `[a, { s }]` is a TypeMismatch at the inner `s`, though `[a, s]` joins to slice
-  ||| references. The first value's type counts even when a later value has changed the
-  ||| common type, but a value of type `!` does not count as one. For a `loop`, that type
-  ||| is only suggested, as inferLoopType says. A borrow passes what it can of that type
-  ||| on to its operand, as inferExpression says, but keeps its own type, so it still joins in
-  ||| either direction, and so do a `-` and a `!`: with `r: &i32` and `x: i32`, `[r, -{ x }]`
-  ||| is a TypeMismatch at `x`, and `[r, -x]` at the negation. Any other value is inferred by
-  ||| itself. So is every value but a `loop` when the first one holds neither a reference nor
-  ||| an open part, since nothing then coerces, or holds a function, since a join finds the
+  ||| references. With `r: &i32` and `x: i32`, `[r, -{ x }]` is a TypeMismatch at `x`, and
+  ||| `[r, -x]` at the negation. The first value's type counts even when a later value has
+  ||| changed the common type, but a value of type `!` does not count as one.
+  |||
+  ||| The first value's type is not expected of a later one when it holds neither a reference
+  ||| nor an open part, since nothing then coerces, or holds a function, since a join finds the
   ||| least effect that allows all the functions. An open part may be a reference by the time
   ||| a later value's own part is checked: with `a: [&[i32]; 1]` and a `k` whose type is open,
   ||| the `u` in `[(k, a[k]), (u, &[1])]` decides the type of `a[k]`. The join of the value
   ||| before may have decided the operand types of earlier operations, so, as in
   ||| checkExpression, these are completed before the first value's type is read.
   |||
+  ||| To a `loop`, the first value's type is suggested as well, as inferLoopType says, also
+  ||| where it is not expected of the `break` values. A `!` suggests nothing, so the `loop` is
+  ||| then typed as one of which nothing is expected.
+  |||
   ||| As in Rust, a repetition that is itself a later element of an array, or a later `break`
   ||| value of a `loop` without a suggested type, takes nothing from the first value, and
   ||| neither does one that is the final expression of a block there: with `s: &[i32]` and
   ||| `a: &[i32; 2]`, `[[s; 2], [a; 2]]` is a TypeMismatch at `[a; 2]`, though
   ||| `[[s, s], [a, a]]` is accepted. The same holds in a `loop` whose suggested type tells
-  ||| nothing, since it is `!` or still open as a whole: in `[return, loop { if c { break
-  ||| [s; 2]; } break [a; 2]; }]`, `[a; 2]` is a TypeMismatch too. These callers set
+  ||| nothing, since it is still open as a whole: in `[x, loop { if c { break [s; 2]; } break
+  ||| [a; 2]; }]` with an `x` of open type, `[a; 2]` is a TypeMismatch too. These callers set
   ||| `aRepetitionIsTypedByItself`. A repetition in any other part of a later value, such as
   ||| a branch of an `if`, or in a `break` value of a `loop` with any other suggested type, is
   ||| checked against the type that the first value has there.
@@ -1103,46 +1144,55 @@ mutual
   inferLaterJoinedValue firstValueType laterValue@(MkAstNode valueInfo _ valueNode) aRepetitionIsTypedByItself = do
     completePendingOperations
     resolvedFirstValueType <- resolveTcTypeThroughFixedVariables firstValueType
-    let firstValueTypeIsExpectedOfParts =
+    let firstValueTypeIsExpected =
           (resolvedTypeHoldsReference resolvedFirstValueType || resolvedTypeHoldsOpenGeneralVariable resolvedFirstValueType)
             && not (resolvedTypeHoldsFunctionValue resolvedFirstValueType)
     case valueNode of
-      ExprLoop loopBody => do
-        let suggestedValues = MkValuesJoinedSoFar {commonType = resolvedFirstValueType} {typeOfFirstValue = resolvedFirstValueType} {values = []}
-        let expectedOfBreakValues =
-              case resolvedFirstValueType of
-                TcVariable GeneralTypeDomain _ => NoTypeExpected
-                _ => if firstValueTypeIsExpectedOfParts then TypeExpected resolvedFirstValueType else NoTypeExpected
-        let loopContext = ValueLoopWithTypeExpectation suggestedValues expectedOfBreakValues {aBreakHasBeenSeen = False} {aBreakLetsItFinish = False}
-        loopType <- inferLoopType loopContext valueInfo.span loopBody
-        recordExpressionType valueInfo.nodeId loopType
-        pure loopType
-      _ =>
-        if firstValueTypeIsExpectedOfParts
-          then
-            case (aRepetitionIsTypedByItself, repetitionThatIsTheValueOf laterValue) of
-              (True, Just repetition) => do
-                laterValueType <- inferExpressionWhereOpenTypeIsExpected laterValue
-                checkAssignabilityAndRecordCoercions repetition.astInfo.span repetition.astInfo.nodeId resolvedFirstValueType laterValueType
-                pure laterValueType
-              _ =>
-                case valueNode of
-                  ExprBlock _ => checkAgainstFirstValueType resolvedFirstValueType
-                  ExprIf _ => checkAgainstFirstValueType resolvedFirstValueType
-                  ExprMatch _ => notImplemented __FILE__ {function = "inferLaterJoinedValue"} {feature = "match"}
-                  ExprTuple _ => checkAgainstFirstValueType resolvedFirstValueType
-                  ExprArray _ => checkAgainstFirstValueType resolvedFirstValueType
-                  ExprRepeatedArray _ _ => checkAgainstFirstValueType resolvedFirstValueType
-                  ExprUnary _ _ => inferExpression (TypeExpected resolvedFirstValueType) laterValue
-                  _ => inferExpressionWhereOpenTypeIsExpected laterValue
-          else inferExpressionWhereOpenTypeIsExpected laterValue
-    where
-      -- A block without a tail whose path has diverged is recorded as `!`, not as the first
-      -- value's type.
-      checkAgainstFirstValueType : (resolvedFirstValueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
-      checkAgainstFirstValueType resolvedFirstValueType = do
-        checkExpression resolvedFirstValueType laterValue
-        recordedResolvedExpressionType laterValue
+      ExprLoop loopBody =>
+        case resolvedFirstValueType of
+          TcNeverType => inferExpression NoTypeExpected laterValue
+          _ => do
+            let suggestedValues = MkValuesJoinedSoFar {commonType = resolvedFirstValueType} {typeOfFirstValue = resolvedFirstValueType} {values = []}
+            let expectedOfBreakValues =
+                  case resolvedFirstValueType of
+                    TcVariable GeneralTypeDomain _ => NoTypeExpected
+                    _ => if firstValueTypeIsExpected then TypeExpected resolvedFirstValueType else NoTypeExpected
+            let loopContext = ValueLoop suggestedValues expectedOfBreakValues {aBreakHasBeenSeen = False} {aBreakLetsItFinish = False}
+            loopType <- inferLoopType loopContext valueInfo.span loopBody
+            recordExpressionType valueInfo.nodeId loopType
+            pure loopType
+      _ => do
+        let repetitionTypedByItself : Maybe ResolvedExpr
+            repetitionTypedByItself = if aRepetitionIsTypedByItself then repetitionThatIsTheValueOf laterValue else Nothing
+        case (firstValueTypeIsExpected, repetitionTypedByItself) of
+          (False, _) => inferExpressionWhereOpenTypeIsExpected laterValue
+          (True, Just repetition) => do
+            laterValueType <- inferExpressionWhereOpenTypeIsExpected laterValue
+            -- A type that was open as a whole when the repetition began may have become `!` in it,
+            -- and a value of type `!` before the repetition decides nothing: after `let x =
+            -- return;`, `[x, [{ let _ = [&x, &return]; 1 }; 1]]` is accepted. In a block, the
+            -- repetition must fit that type, unless this holds functions by now, which are joined.
+            case (valueNode, resolvedFirstValueType) of
+              (ExprRepeatedArray _ _, TcVariable _ _) => pure ()
+              _ => do
+                resolvedLaterValueType <- resolveTcTypeThroughFixedVariables laterValueType
+                unless (resolvedTypeHoldsFunctionValue resolvedLaterValueType) $
+                  checkAssignabilityAndRecordCoercions repetition.astInfo.span repetition.astInfo.nodeId resolvedFirstValueType resolvedLaterValueType
+            pure laterValueType
+          (True, Nothing) => do
+            laterValueType <- inferExpression (TypeExpected resolvedFirstValueType) laterValue
+            -- A type with an open part does not reach the branches of an `if`, which are joined.
+            -- As in Rust, each of them must still fit it, so the type that they share must: after
+            -- `let v = [];`, `[&mut [v[i]; 1], if c { &[1] } else { &[2] }]` is a TypeMismatch at
+            -- the `if`, though `[&mut [v[i]; 1], &[1]]` is accepted. A type that is open as a whole
+            -- is not expected of them, also when the `if` decides it: with `m: &mut i32` and `s:
+            -- &i32`, `loop { if c { break return; } break if c { break m } else { s }; };` is
+            -- accepted.
+            case (valueNode, resolvedFirstValueType) of
+              (ExprIf _, TcVariable _ _) => pure ()
+              (ExprIf _, _) => checkTypeFitsWithoutRecordingCoercions valueInfo.span resolvedFirstValueType laterValueType
+              _ => pure ()
+            pure laterValueType
 
   ||| Checks an expression against an expected type and records the expression's own type.
   ||| inferExpression passes the expected type into the expression's parts, and the expression's
@@ -1163,22 +1213,16 @@ mutual
     coerceExpressionToExpectedType expectedType resolvedExpression expressionType
 
   ||| Checks an array length, a repeat count or a qubit count against `usize`. A length of
-  ||| another type is IncorrectArrayLengthType instead of TypeMismatch. A block, an `if` and a
-  ||| `loop` pass `usize` on to each value they may produce, as in Rust, so a value of another
-  ||| type is a TypeMismatch where it is written: at `N` in `[0; { N }]`. A `-` or `!` expects
-  ||| `usize` of its operand, as wherever a type is expected, so with `N: usize` the `&N` in
-  ||| `[0; !{ &N }]` is a TypeMismatch.
+  ||| another type is IncorrectArrayLengthType instead of TypeMismatch. As wherever a type is
+  ||| expected, `usize` is expected of each value that a block, an `if` or a `loop` may produce
+  ||| and of the operand of a `-` or a `!`, so a value of another type in one of them is a
+  ||| TypeMismatch where it is written: at `N` in `[0; { N }]` with `N: i64`, and at `&N` in
+  ||| `[0; !{ &N }]` with `N: usize`.
   export
   checkArrayLengthExpression : (lengthExpression : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) ()
-  checkArrayLengthExpression lengthExpression@(MkAstNode lengthInfo _ lengthNode) =
-    case lengthNode of
-      ExprBlock _ => checkExpression (TcPrimitiveType TypPrimUsize) lengthExpression
-      ExprIf _ => checkExpression (TcPrimitiveType TypPrimUsize) lengthExpression
-      ExprLoop _ => checkExpression (TcPrimitiveType TypPrimUsize) lengthExpression
-      ExprMatch _ => notImplemented __FILE__ {function = "checkArrayLengthExpression"} {feature = "match"}
-      _ => do
-        lengthType <- inferExpression (TypeExpected (TcPrimitiveType TypPrimUsize)) lengthExpression
-        checkArrayLengthType lengthInfo.span lengthType
+  checkArrayLengthExpression lengthExpression@(MkAstNode lengthInfo _ _) = do
+    lengthType <- inferExpression (TypeExpected (TcPrimitiveType TypPrimUsize)) lengthExpression
+    checkArrayLengthType lengthInfo.span lengthType
 
   ||| The value of an array length or a repeat count, checked, evaluated and memoized in
   ||| `constExprs` the first time it is asked for. The check runs in an isolated const context,

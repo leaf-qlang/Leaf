@@ -699,6 +699,10 @@ referenceTests = Test.do
     constantValuesOutcome "const A: i32 = { let mut x = 5; let r = &mut x; *r += 2; *r = *r * 3; x }; const B: i32 = { let mut x = 1; let r = &mut x; let rr = &mut r; **rr = 4; x };"
       `shouldBe` Right (expectedConstantValues [("A", ConstInteger 21), ("B", ConstInteger 4)])
 
+  test "an if joined with a reference to an array whose element type is open is dereferenced as often as its type requires" $
+    constantValuesOutcome "const A: [i32; 0] = { let v = []; let a: [i32; 0] = []; let r = &a; let t = [&v, if true { &r } else { &r }]; *t[1] };"
+      `shouldBe` Right (expectedConstantValues [("A", ConstArray (arrayValueOfElements []))])
+
   test "a reference to an element or a field reaches that part of the local" $
     constantValuesOutcome "const N: i32 = { let mut t = (1, [2, 3]); let r = &mut t.1[0]; *r += 10; t.1[0] };"
       `shouldBe` Right (expectedConstantValues [("N", ConstInteger 12)])

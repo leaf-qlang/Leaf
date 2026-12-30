@@ -73,10 +73,11 @@ checkValueWhereConditionIsExpected valueSpan valueType = do
     TcVariable IntegerLiteralDomain _ => pure ()
     _ => reportTypeMismatch valueSpan (TcPrimitiveType TypPrimBool) resolvedValueType
 
-||| What is expected of the branches of an `if`, or of the `break` values of a `loop`, of which
-||| `expected` is expected. A type that still holds an open general variable is not expected of
-||| them: checking them in turn would fix that variable to the first one's type, where a join
-||| finds the type they share (for functions, with the least effect that allows them all).
+||| What is expected of the branches of an `if`, or of the `break` values of a `loop` without a
+||| suggested type, of which `expected` is expected. A type that still holds an open general
+||| variable is not expected of them: checking them in turn would fix that variable to the first
+||| one's type, where a join finds the type they share (for functions, with the least effect that
+||| allows them all).
 export
 typeExpectationOfBranches : (expected : TypeExpectation) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
 typeExpectationOfBranches expected =
@@ -86,6 +87,22 @@ typeExpectationOfBranches expected =
       pure (if expectedTypeIsKnown then expected else NoTypeExpected)
     NoTypeExpected => pure NoTypeExpected
     ConditionExpected => pure ConditionExpected
+
+||| The type that is suggested to a `loop` of which `expected` is expected, if any: the first
+||| `break` value must fit it, as LoopContext says. A known type is suggested, and, as in Rust,
+||| so is a reference type with an open part. A tuple or an array type with an open part is not,
+||| since its parts may be functions, which are joined.
+export
+suggestedTypeOfLoop : (expected : TypeExpectation) -> StateT TypeCheckerState (Either CheckFailure) (Maybe TcType)
+suggestedTypeOfLoop expected =
+  case expected of
+    TypeExpected expectedType => do
+      resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
+      pure $ case resolvedExpectedType of
+        TcReferenceType _ _ => Just resolvedExpectedType
+        _ => if resolvedTypeHoldsOpenGeneralVariable resolvedExpectedType then Nothing else Just resolvedExpectedType
+    NoTypeExpected => pure Nothing
+    ConditionExpected => pure Nothing
 
 ||| Whether a `break` value must fit `expectedType`, the type that its `loop` expects of it as
 ||| it was when the `loop` began, so that the value cannot change the type of the `loop`. As in
@@ -103,6 +120,35 @@ breakValueMustFitExpectedType expectedType (MkAstNode _ _ breakValueNode) =
         (TcReferenceType _ _, ExprUnary (MkAstNode _ _ UnaryLogicalNot) _) => True
         (TcReferenceType _ _, _) => False
         _ => True
+
+||| Whether a type is expected that is still open as a whole, so that other code decides it.
+export
+expectedTypeIsOpenAsAWhole : (expected : TypeExpectation) -> StateT TypeCheckerState (Either CheckFailure) Bool
+expectedTypeIsOpenAsAWhole expected =
+  case expected of
+    TypeExpected expectedType => do
+      resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
+      pure $ case resolvedExpectedType of
+        TcVariable GeneralTypeDomain _ => True
+        _ => False
+    NoTypeExpected => pure False
+    ConditionExpected => pure False
+
+||| What is expected of the final expression of a block of which `expectedOfBlock` is expected,
+||| once the statements of the block are checked. A statement may decide a type that was open as
+||| a whole before the block, as a `break` of the loop around it does. That type is then expected
+||| of the final expression too, unless it holds a function or a gate, since a join finds the
+||| least effect that allows all the functions: with `k: classical fn()`, `h: fn()` and an `e`
+||| whose type is open, `loop { if c { break e; } break { e = k; h }; };` is accepted.
+export
+typeExpectationOfBlockTail : (expectedOfBlock : TypeExpectation) -> (expectedTypeWasOpenBeforeBlock : Bool) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
+typeExpectationOfBlockTail expectedOfBlock expectedTypeWasOpenBeforeBlock =
+  case expectedOfBlock of
+    TypeExpected expectedType => do
+      resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
+      pure (if expectedTypeWasOpenBeforeBlock && resolvedTypeHoldsFunctionValue resolvedExpectedType then NoTypeExpected else expectedOfBlock)
+    NoTypeExpected => pure NoTypeExpected
+    ConditionExpected => pure ConditionExpected
 
 ||| Where a block's value comes from, for a diagnostic about that value: its tail expression, or the whole block when it has no tail.
 export

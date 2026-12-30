@@ -130,6 +130,24 @@ addUnknownQuantumUsageToBareOwnedQbits resolvedType =
     recur : TcType -> StateT TypeCheckerState (Either CheckFailure) TcType
     recur componentType = addUnknownQuantumUsageToBareOwnedQbits (assert_smaller resolvedType componentType)
 
+-- Two merged general variables stand for one type, so it defaults to `!` when either did,
+-- and it may become a slice only when both could. Merging never fails, so this is always
+-- True, which unifyWithFuel returns for two types that unify.
+mergeTypeVariableInto : (variableThatStaysOpen : TcType) -> (mergedVariableId : Nat) -> StateT TypeCheckerState (Either CheckFailure) Bool
+mergeTypeVariableInto variableThatStaysOpen mergedVariableId = do
+  case variableThatStaysOpen of
+    TcVariable GeneralTypeDomain openVariableId => do
+      openVariableInfo <- infoOfOpenGeneralTypeVariable openVariableId
+      mergedVariableInfo <- infoOfOpenGeneralTypeVariable mergedVariableId
+      recordInferenceVariableState openVariableId $
+        OpenGeneralTypeVariable
+          ({ defaultsToNever := openVariableInfo.defaultsToNever || mergedVariableInfo.defaultsToNever
+           , mayBecomeSlice := openVariableInfo.mayBecomeSlice && mergedVariableInfo.mayBecomeSlice
+           } openVariableInfo)
+    _ => pure ()
+  recordInferenceVariableState mergedVariableId (FixedTypeVariable variableThatStaysOpen)
+  pure True
+
 -- Unifying compares two types part by part. A part may be a variable that is already fixed,
 -- even by an earlier part of the same two types: unifying `(a, a)` with `([i32; 1], b)`
 -- fixes `a` at the first component. Going on with the type that such a variable is fixed to
@@ -237,23 +255,6 @@ unifyWithFuel fuel sourceSpan comparingReferencedTypes expectedType actualType =
         then unifyComponentLists comparingReferencedComponents remainingExpectedComponents remainingActualComponents
         else pure False
     unifyComponentLists _ _ _ = pure False
-
-    -- Two merged general variables stand for one type, so it defaults to `!` when either did,
-    -- and it may become a slice only when both could.
-    mergeTypeVariableInto : (variableThatStaysOpen : TcType) -> (mergedVariableId : Nat) -> StateT TypeCheckerState (Either CheckFailure) Bool
-    mergeTypeVariableInto variableThatStaysOpen mergedVariableId = do
-      case variableThatStaysOpen of
-        TcVariable GeneralTypeDomain openVariableId => do
-          openVariableInfo <- infoOfOpenGeneralTypeVariable openVariableId
-          mergedVariableInfo <- infoOfOpenGeneralTypeVariable mergedVariableId
-          recordInferenceVariableState openVariableId $
-            OpenGeneralTypeVariable
-              ({ defaultsToNever := openVariableInfo.defaultsToNever || mergedVariableInfo.defaultsToNever
-               , mayBecomeSlice := openVariableInfo.mayBecomeSlice && mergedVariableInfo.mayBecomeSlice
-               } openVariableInfo)
-        _ => pure ()
-      recordInferenceVariableState mergedVariableId (FixedTypeVariable variableThatStaysOpen)
-      pure True
 
     -- The occurs check runs before the variable is fixed, so no variable stands for an infinite type.
     fixTypeVariableIfTypeIsInItsDomain : TypeVariableDomain -> (variableId : Nat) -> (candidateType : TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
@@ -435,8 +436,11 @@ giveExpectedTypeToOpenType valueSpan expectedType valueType = do
     TcVariable GeneralTypeDomain _ => unify valueSpan expectedType valueType
     _ => pure ()
 
-||| Whether a value says nothing about the type expected of it: that type is still open, and
-||| so is the value's own type, or the value has type `!`.
+||| Whether a value leaves the type expected of it open: that type is still open, and so is the
+||| value's own type, or the value has type `!`, or it holds a function or a gate. The value may
+||| be joined with another one, to the least effect that allows both, so the type of the joined
+||| values decides: with `k: classical fn()` and `h: fn()`, `let g = loop { if c { break { k }; }
+||| break h; };` is accepted.
 export
 valueLeavesExpectedTypeOpen : (expectedType : TcType) -> (valueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
 valueLeavesExpectedTypeOpen expectedType valueType = do
@@ -445,6 +449,7 @@ valueLeavesExpectedTypeOpen expectedType valueType = do
   pure $ case (resolvedExpectedType, resolvedValueType) of
     (TcVariable GeneralTypeDomain _, TcVariable GeneralTypeDomain _) => True
     (TcVariable GeneralTypeDomain _, TcNeverType) => True
+    (TcVariable GeneralTypeDomain _, _) => resolvedTypeHoldsFunctionValue resolvedValueType
     _ => False
 
 ||| Checks that a value fits the type expected of it, or lets the value decide that type where
@@ -460,7 +465,7 @@ checkValueFitsOrDecidesExpectedType sourceSpan valueNodeId expectedType actualTy
   case (resolvedExpectedType, resolvedValueType) of
     (TcVariable GeneralTypeDomain expectedVariableId, TcVariable GeneralTypeDomain valueVariableId) =>
       unless (expectedVariableId == valueVariableId) $
-        recordInferenceVariableState expectedVariableId (FixedTypeVariable resolvedValueType)
+        ignore (mergeTypeVariableInto resolvedValueType expectedVariableId)
     (TcVariable GeneralTypeDomain _, TcNeverType) => pure ()
     _ => checkAssignabilityAndRecordCoercions sourceSpan valueNodeId expectedType actualType
 
