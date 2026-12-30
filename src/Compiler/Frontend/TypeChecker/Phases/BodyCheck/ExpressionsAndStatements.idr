@@ -115,6 +115,46 @@ coerceExpressionToExpectedType expectedType typedExpression@(MkAstNode expressio
 -- Pass B: expressions and statements
 --------------------------------------------------------------------------------
 
+-- IF COMPILING THIS MODULE BECOMES SLOW
+--
+-- The problem: Idris once needed almost three minutes and 7 GB of memory to compile this
+-- module. Nearly all of that went into one step, the proof that the functions of the `mutual`
+-- block below terminate. This can happen again after a small edit of the block, even after
+-- only renaming one of its functions.
+--
+-- The cause: the functions of the block call each other, so Idris has to follow every chain of
+-- calls through them.
+--   1. For each call it notes which arguments get smaller. It combines the notes of calls that
+--      follow each other, until it finds no new note. This part is cheap: there are only about
+--      a thousand different notes.
+--   2. With each note it also keeps the list of calls that led to it, only to show it in an
+--      error message. Combining two notes joins their lists, so the lists can double in length
+--      again and again, up to millions of calls. Building them takes the time and the memory.
+--   3. How long the lists get depends on the order in which the notes are combined, and that
+--      is the alphabetical order of the function names. So a harmless edit or a new name can
+--      make this step many times slower, or many times faster.
+-- The algorithm is in Core/Termination/SizeChange.idr of the Idris 2 compiler, where the field
+-- `seq` of `Graph` is the list of calls.
+--
+-- What was done: the block was given fewer functions, so that fewer chains go through it.
+--   - The code for `&&`, `||` and ranges is written directly in inferExpressionNodeType. As two
+--     functions of their own, called only from there, it made this step 8 times slower.
+--   - checkWrittenTypeIsSizedAndSupported is in another module, WrittenTypes. It needs
+--     evalConstExprNat, which is in the block, and so receives it as an argument.
+--
+-- What to do if it is slow again:
+--   - Find out whether it is this step. After an edit of this module, run
+--       pack --extra-args="--log totality.termination:6" typecheck leaf
+--     It prints a line for each function whose termination is checked. If it stands still for
+--     long after a line that names a function of the block, it is this step.
+--   - Take functions out of the block. Write one that has a single caller directly in that
+--     caller, and first of all one that makes two or more recursive calls. Move code that makes
+--     no recursive call to a module of rules, such as OperatorRules.
+--   - Avoid adding functions to the block. Splitting a long one into several usually makes this
+--     worse.
+--   - Do not use `assert_total` to skip the proof: Idris would then accept a function that may
+--     never finish.
+
 mutual
   ||| Infers an expression's type and records it for the expression's node. An expression
   ||| of type `!` never finishes, so the path through it has diverged, as in Rust. A name does
@@ -364,10 +404,51 @@ mutual
               referenceTypesBorrowedThrough <- referenceTypesToReachPlace operand
               recordAccessThroughReferencesCheck (MutableBorrowThroughReferencesCheck expressionInfo.span referenceTypesBorrowedThrough)
             pure referenceType
-      ExprBinary (MkAstNode _ _ BinaryLogicalAnd) left right => inferLogicalOperationType left right
-      ExprBinary (MkAstNode _ _ BinaryLogicalOr) left right => inferLogicalOperationType left right
-      ExprBinary (MkAstNode _ _ binaryOperator) left right => inferBinaryOperationType expressionInfo binaryOperator left right
-      ExprRange maybeStart (MkAstNode _ _ rangeOperator) maybeEnd => inferRangeType maybeStart rangeOperator maybeEnd
+      -- `&&` and `||` are typed here, and not in a function of their own, to keep the
+      -- termination check fast: see the comment above the `mutual` block.
+      --
+      -- `a && b` and `a || b` need two `bool` operands and are `bool`; `bit` is not accepted. As
+      -- in Rust, the left operand must be a `bool` before the right one is typed: with `x: i32`,
+      -- `x && { x }` is an error at the first `x`. An operand of type `!` never produces a value,
+      -- so it fits `bool`, as in `c || return false`. The right operand may not run, so the path
+      -- after the operator has diverged only when it had diverged after the left operand.
+      ExprBinary (MkAstNode _ _ binaryOperator) left right =>
+        if binaryOperator `elem` [BinaryLogicalAnd, BinaryLogicalOr]
+          then do
+            checkExpression (TcPrimitiveType TypPrimBool) left
+            checkerStateAfterLeftOperand <- get
+            checkExpression (TcPrimitiveType TypPrimBool) right
+            setCurrentPathDiverges checkerStateAfterLeftOperand.inferenceState.currentPathDiverges
+            pure (TcPrimitiveType TypPrimBool)
+          else inferBinaryOperationType expressionInfo binaryOperator left right
+      -- Ranges are typed here, and not in a function of their own, to keep the termination
+      -- check fast: see the comment above the `mutual` block.
+      --
+      -- As in Rust, both endpoints have one type, the range's element type: the end is
+      -- checked against the start's type. Endpoints may have any type; `for` and
+      -- indexing constrain it where the range is used. The parser rejects `a..=` and
+      -- `..=` without an end, so an inclusive operator always has one. A range holds
+      -- its endpoints by value, and when the start's type is still open, checking the
+      -- end may show it to be or to hold a slice, which is then reported at the end.
+      ExprRange (Just start) (MkAstNode _ _ rangeOperator) (Just end) => do
+        startType <- inferSizedExpression NoTypeExpected start
+        -- A start of type `!` never produces a value, so, as in Rust, the end decides
+        -- the element type: `(return 1)..5` has the type of `5`.
+        elementType <- openTypeIfNever end.astInfo.span startType
+        checkExpression elementType end
+        ignore (applyTypingRule (ValueHeldByValueRule end.astInfo.span elementType))
+        pure (TcRangeType (BoundedRange rangeOperator) elementType)
+      ExprRange (Just start) _ Nothing => do
+        startType <- inferSizedExpression NoTypeExpected start
+        elementType <- openTypeIfNever start.astInfo.span startType
+        pure (TcRangeType FromRange elementType)
+      ExprRange Nothing (MkAstNode _ _ rangeOperator) (Just end) => do
+        endType <- inferSizedExpression NoTypeExpected end
+        elementType <- openTypeIfNever end.astInfo.span endType
+        pure (TcRangeType (ToRange rangeOperator) elementType)
+      -- `..` has no endpoint to give it an element type. Its only use is as a slice
+      -- index, so its element type is the index type `usize`.
+      ExprRange Nothing _ Nothing => pure (TcRangeType FullRange (TcPrimitiveType TypPrimUsize))
       ExprCast operand target => do
         sourceType <- inferExpression NoTypeExpected operand
         checkWrittenTypeIsSizedAndSupported (\lengthExpression => evalConstExprNat (assert_smaller target lengthExpression)) target
@@ -394,14 +475,16 @@ mutual
       ExprLoop loopBody => do
         expectedOfBreakValues : TypeExpectation <- typeExpectationOfBranches expected
         case expectedOfBreakValues of
-          NoTypeExpected => inferLoopType (ValueLoop Nothing) expressionInfo.span loopBody
+          NoTypeExpected => inferLoopType (ValueLoop Nothing {aBreakLetsItFinish = False}) expressionInfo.span loopBody
           TypeExpected expectedType => do
             resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
             let noBreakValues = MkValuesJoinedSoFar {commonType = resolvedExpectedType} {typeOfFirstValue = resolvedExpectedType} {values = []}
-            inferLoopType (ValueLoopWithTypeExpectation noBreakValues (TypeExpected resolvedExpectedType) False) expressionInfo.span loopBody
+            let loopContext = ValueLoopWithTypeExpectation noBreakValues (TypeExpected resolvedExpectedType) {aBreakHasBeenSeen = False} {aBreakLetsItFinish = False}
+            inferLoopType loopContext expressionInfo.span loopBody
           ConditionExpected => do
             let noBreakValues = MkValuesJoinedSoFar {commonType = TcNeverType} {typeOfFirstValue = TcNeverType} {values = []}
-            inferLoopType (ValueLoopWithTypeExpectation noBreakValues ConditionExpected False) expressionInfo.span loopBody
+            let loopContext = ValueLoopWithTypeExpectation noBreakValues ConditionExpected {aBreakHasBeenSeen = False} {aBreakLetsItFinish = False}
+            inferLoopType loopContext expressionInfo.span loopBody
       -- As in Rust, a `while` never makes the path after it diverge, not even when its
       -- condition diverges: `fn f() -> i32 { while return 1 { }; }` is rejected. Its body must
       -- be `()` or `!`, and a `break` inside it takes no value.
@@ -575,19 +658,6 @@ mutual
             elementType <- openTypeIfNever arrayInfo.span joinedElements.commonType
             pure (TcArrayType elementType (length elements))
 
-  ||| `a && b` and `a || b` need two `bool` operands and are `bool`; `bit` is not accepted. As
-  ||| in Rust, the left operand must be a `bool` before the right one is typed: with `x: i32`,
-  ||| `x && { x }` is an error at the first `x`. An operand of type `!` never produces a value,
-  ||| so it fits `bool`, as in `c || return false`. The right operand may not run, so the path
-  ||| after the operator has diverged only when it had diverged after the left operand.
-  inferLogicalOperationType : (left : ResolvedExpr) -> (right : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
-  inferLogicalOperationType left right = do
-    checkExpression (TcPrimitiveType TypPrimBool) left
-    checkerStateAfterLeftOperand <- get
-    checkExpression (TcPrimitiveType TypPrimBool) right
-    setCurrentPathDiverges checkerStateAfterLeftOperand.inferenceState.currentPathDiverges
-    pure (TcPrimitiveType TypPrimBool)
-
   ||| The type of `a op b` for an operator other than `&&` and `||`. As in Rust, an operand of
   ||| type `!` of a comparison has an open type, which defaults to `!`. A right one takes the
   ||| type that the left one compares with, as in `c == return`. A left one decides nothing
@@ -615,35 +685,6 @@ mutual
             else pure inferredRightType
     applyTypingRule (BinaryOperationRule operationInfo.span (show binaryOperator) binaryOperator leftType rightType)
 
-  ||| As in Rust, both endpoints have one type, the range's element type: the end is
-  ||| checked against the start's type. Endpoints may have any type; `for` and
-  ||| indexing constrain it where the range is used. The parser rejects `a..=` and
-  ||| `..=` without an end, so an inclusive operator always has one. A range holds
-  ||| its endpoints by value, and when the start's type is still open, checking the
-  ||| end may show it to be or to hold a slice, which is then reported at the end.
-  inferRangeType : (maybeStart : Maybe ResolvedExpr) -> RangeOperator -> (maybeEnd : Maybe ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
-  inferRangeType maybeStart rangeOperator maybeEnd =
-    case (maybeStart, maybeEnd) of
-      (Just start, Just end) => do
-        startType <- inferSizedExpression NoTypeExpected (assert_smaller maybeStart start)
-        -- A start of type `!` never produces a value, so, as in Rust, the end decides
-        -- the element type: `(return 1)..5` has the type of `5`.
-        elementType <- openTypeIfNever end.astInfo.span startType
-        checkExpression elementType (assert_smaller maybeEnd end)
-        ignore (applyTypingRule (ValueHeldByValueRule end.astInfo.span elementType))
-        pure (TcRangeType (BoundedRange rangeOperator) elementType)
-      (Just start, Nothing) => do
-        startType <- inferSizedExpression NoTypeExpected (assert_smaller maybeStart start)
-        elementType <- openTypeIfNever start.astInfo.span startType
-        pure (TcRangeType FromRange elementType)
-      (Nothing, Just end) => do
-        endType <- inferSizedExpression NoTypeExpected (assert_smaller maybeEnd end)
-        elementType <- openTypeIfNever end.astInfo.span endType
-        pure (TcRangeType (ToRange rangeOperator) elementType)
-      -- `..` has no endpoint to give it an element type. Its only use is as a slice
-      -- index, so its element type is the index type `usize`.
-      (Nothing, Nothing) => pure (TcRangeType FullRange (TcPrimitiveType TypPrimUsize))
-
   ||| As in Rust, a `loop` has the join of the values of all its breaks, unreachable ones
   ||| included, with `()` for a bare `break`, and is `!` without a break. The path after a
   ||| loop that no break lets finish has diverged. A break lets it finish unless the break's
@@ -660,24 +701,25 @@ mutual
   inferLoopType loopContext loopSpan loopBody = do
     checkerStateBeforeLoop <- get
     let pathDivergedBeforeLoop = checkerStateBeforeLoop.inferenceState.currentPathDiverges
-    let enclosingLoopHadBreakThatLetsItFinish = checkerStateBeforeLoop.inferenceState.innermostLoopHasBreakThatLetsItFinish
-    setInnermostLoopHasBreakThatLetsItFinish False
     pushEnclosingLoop loopContext
     bodyType <- inferBlockType NoTypeExpected loopBody
     checkAssignabilityAndRecordCoercions (blockTailSpanOrBlockSpan loopBody) (blockTailNodeIdOrBlockNodeId loopBody) TcUnitType bodyType
     checkerStateAfterBody <- get
     popEnclosingLoop
-    setInnermostLoopHasBreakThatLetsItFinish enclosingLoopHadBreakThatLetsItFinish
-    -- No break lets a loop without one finish.
-    setCurrentPathDiverges (pathDivergedBeforeLoop || not checkerStateAfterBody.inferenceState.innermostLoopHasBreakThatLetsItFinish)
     case checkerStateAfterBody.inferenceState.enclosingLoops of
-      ValueLoop Nothing :: _ => pure TcNeverType
-      ValueLoop (Just joinedBreakValueType) :: _ => openTypeIfNever loopSpan joinedBreakValueType
-      ValueLoopWithTypeExpectation _ _ False :: _ => pure TcNeverType
-      ValueLoopWithTypeExpectation breakValues _ True :: _ => do
-        checkReborrowsOfCompletedJoin breakValues
-        recordReborrowsOfCompletedJoin breakValues
-        openTypeIfNever loopSpan breakValues.commonType
+      ValueLoop maybeJoinedBreakValueType aBreakLetsItFinish :: _ => do
+        setCurrentPathDiverges (pathDivergedBeforeLoop || not aBreakLetsItFinish)
+        case maybeJoinedBreakValueType of
+          Nothing => pure TcNeverType
+          Just joinedBreakValueType => openTypeIfNever loopSpan joinedBreakValueType
+      ValueLoopWithTypeExpectation breakValues _ aBreakHasBeenSeen aBreakLetsItFinish :: _ => do
+        setCurrentPathDiverges (pathDivergedBeforeLoop || not aBreakLetsItFinish)
+        if aBreakHasBeenSeen
+          then do
+            checkReborrowsOfCompletedJoin breakValues
+            recordReborrowsOfCompletedJoin breakValues
+            openTypeIfNever loopSpan breakValues.commonType
+          else pure TcNeverType
       _ => unreachable __FILE__ {function = "inferLoopType"} {reason = "the loop's own entry is not the innermost enclosing loop after its body"}
 
   ||| A `break` never finishes, so it is `!`. As in Rust, its value, `()` when it has none,
@@ -715,27 +757,27 @@ mutual
         breakValueType : TcType <-
           case (breakValue, loopContextBeforeBreakValue) of
             (Nothing, _) => pure TcUnitType
-            (Just value, ValueLoop Nothing) => inferExpressionWhereOpenTypeIsExpected (assert_smaller breakValue value)
-            (Just value, ValueLoop (Just TcNeverType)) => inferExpressionWhereOpenTypeIsExpected (assert_smaller breakValue value)
-            (Just value, ValueLoop (Just typeOfEarlierBreaks)) => inferLaterJoinedValue typeOfEarlierBreaks (assert_smaller breakValue value) {aRepetitionIsTypedByItself = True}
-            (Just value, ValueLoopWithTypeExpectation _ (TypeExpected expectedType) _) =>
+            (Just value, ValueLoop Nothing _) => inferExpressionWhereOpenTypeIsExpected (assert_smaller breakValue value)
+            (Just value, ValueLoop (Just TcNeverType) _) => inferExpressionWhereOpenTypeIsExpected (assert_smaller breakValue value)
+            (Just value, ValueLoop (Just typeOfEarlierBreaks) _) => inferLaterJoinedValue typeOfEarlierBreaks (assert_smaller breakValue value) {aRepetitionIsTypedByItself = True}
+            (Just value, ValueLoopWithTypeExpectation _ (TypeExpected expectedType) _ _) =>
               if breakValueMustFitExpectedType expectedType value
                 then do
                   checkExpression expectedType (assert_smaller breakValue value)
                   pure expectedType
                 else inferLaterJoinedValue expectedType (assert_smaller breakValue value) {aRepetitionIsTypedByItself = False}
-            (Just value, ValueLoopWithTypeExpectation earlierBreakValues NoTypeExpected aBreakHasBeenSeen) =>
+            (Just value, ValueLoopWithTypeExpectation earlierBreakValues NoTypeExpected aBreakHasBeenSeen _) =>
               case (earlierBreakValues.typeOfFirstValue, aBreakHasBeenSeen) of
                 (TcNeverType, False) => inferExpressionWhereOpenTypeIsExpected (assert_smaller breakValue value)
                 (typeOfFirstValue, _) => inferLaterJoinedValue typeOfFirstValue (assert_smaller breakValue value) {aRepetitionIsTypedByItself = True}
-            (Just value, ValueLoopWithTypeExpectation _ ConditionExpected _) => inferExpression ConditionExpected (assert_smaller breakValue value)
+            (Just value, ValueLoopWithTypeExpectation _ ConditionExpected _ _) => inferExpression ConditionExpected (assert_smaller breakValue value)
             (Just _, UnitLoop) => unreachable __FILE__ {function = "inferBreakType"} {reason = "a break value in a while or for was not reported"}
         -- A slice is a TypeMismatch where a known type is expected, as in Rust, and in a condition.
         case loopContextBeforeBreakValue of
-          ValueLoopWithTypeExpectation _ (TypeExpected expectedType) _ =>
+          ValueLoopWithTypeExpectation _ (TypeExpected expectedType) _ _ =>
             when (resolvedTypeHoldsOpenGeneralVariable expectedType) $
               ignore (applyTypingRule (ValueHeldByValueRule breakValueSpan breakValueType))
-          ValueLoopWithTypeExpectation _ ConditionExpected _ => checkValueWhereConditionIsExpected breakValueSpan breakValueType
+          ValueLoopWithTypeExpectation _ ConditionExpected _ _ => checkValueWhereConditionIsExpected breakValueSpan breakValueType
           _ => ignore (applyTypingRule (ValueHeldByValueRule breakValueSpan breakValueType))
         referenceTypesToReachBreakValue <- maybe (pure []) referenceTypesToReachPlace breakValue
         let breakValueNodeId = maybe breakInfo.nodeId (\value => value.astInfo.nodeId) breakValue
@@ -743,20 +785,19 @@ mutual
         -- A break inside this one's value belongs to the same loop and comes before it, so the
         -- loop's entry is read again.
         checkerStateAfterBreakValue <- get
-        unless checkerStateAfterBreakValue.inferenceState.currentPathDiverges $
-          setInnermostLoopHasBreakThatLetsItFinish True
+        let thisBreakLetsTheLoopFinish = not checkerStateAfterBreakValue.inferenceState.currentPathDiverges
         loopContextWithBreakValue : LoopContext <-
           case checkerStateAfterBreakValue.inferenceState.enclosingLoops of
-            ValueLoop Nothing :: _ => pure (ValueLoop (Just breakValueType))
-            ValueLoop (Just typeOfEarlierBreaks) :: _ => do
+            ValueLoop Nothing _ :: _ => pure (ValueLoop (Just breakValueType) {aBreakLetsItFinish = thisBreakLetsTheLoopFinish})
+            ValueLoop (Just typeOfEarlierBreaks) anEarlierBreakLetsItFinish :: _ => do
               typeOfBreaksSoFar <- joinBreakValueType joinedBreakValue typeOfEarlierBreaks breakValueType
-              pure (ValueLoop (Just typeOfBreaksSoFar))
-            ValueLoopWithTypeExpectation suggestedValues expectedOfBreakValues False :: _ => do
+              pure (ValueLoop (Just typeOfBreaksSoFar) {aBreakLetsItFinish = anEarlierBreakLetsItFinish || thisBreakLetsTheLoopFinish})
+            ValueLoopWithTypeExpectation suggestedValues expectedOfBreakValues False _ :: _ => do
               breakValuesSoFar <- joinFirstBreakValueToSuggestedType breakValueSpan suggestedValues (joinedValuesOfOneValue joinedBreakValue breakValueType)
-              pure (ValueLoopWithTypeExpectation breakValuesSoFar expectedOfBreakValues True)
-            ValueLoopWithTypeExpectation earlierBreakValues expectedOfBreakValues True :: _ => do
+              pure (ValueLoopWithTypeExpectation breakValuesSoFar expectedOfBreakValues {aBreakHasBeenSeen = True} {aBreakLetsItFinish = thisBreakLetsTheLoopFinish})
+            ValueLoopWithTypeExpectation earlierBreakValues expectedOfBreakValues True anEarlierBreakLetsItFinish :: _ => do
               breakValuesSoFar <- joinValues breakValueSpan earlierBreakValues (joinedValuesOfOneValue joinedBreakValue breakValueType)
-              pure (ValueLoopWithTypeExpectation breakValuesSoFar expectedOfBreakValues True)
+              pure (ValueLoopWithTypeExpectation breakValuesSoFar expectedOfBreakValues {aBreakHasBeenSeen = True} {aBreakLetsItFinish = anEarlierBreakLetsItFinish || thisBreakLetsTheLoopFinish})
             _ => unreachable __FILE__ {function = "inferBreakType"} {reason = "checking a break value changed the innermost enclosing loop"}
         popEnclosingLoop
         pushEnclosingLoop loopContextWithBreakValue
@@ -1085,7 +1126,8 @@ mutual
               case resolvedFirstValueType of
                 TcVariable GeneralTypeDomain _ => NoTypeExpected
                 _ => if firstValueTypeIsExpectedOfParts then TypeExpected resolvedFirstValueType else NoTypeExpected
-        loopType <- inferLoopType (ValueLoopWithTypeExpectation suggestedValues expectedOfBreakValues False) valueInfo.span loopBody
+        let loopContext = ValueLoopWithTypeExpectation suggestedValues expectedOfBreakValues {aBreakHasBeenSeen = False} {aBreakLetsItFinish = False}
+        loopType <- inferLoopType loopContext valueInfo.span loopBody
         recordExpressionType valueInfo.nodeId loopType
         pure loopType
       _ =>

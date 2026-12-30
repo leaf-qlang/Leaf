@@ -9895,6 +9895,57 @@ unreachableBreakTests = Test.do
     signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { let x: i32 = loop { if c { break 1; } break return 2; }; }"
       `shouldBe` rejectedWith (TypeMismatch i32 unit (spanAt 1 22))
 
+  test "a later break lets the loop finish even when an earlier break's value never finishes" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool) -> i32 { let x = loop { if c { break return 1; } break 2; }; }"
+      , "fn f(c: bool) -> i32 { let x: i32 = loop { if c { break return 1; } break 2; }; }"
+      , "fn f(c: bool) -> i32 { let x = [&1, loop { if c { break return 1; } break &2; }]; }"
+      , "fn f(c: bool) -> i32 { if loop { if c { break return 1; } break true; } { }; }"
+      , "fn f(c: bool) -> i32 { let x = loop { if c { break return 1; } break { if c { break 2; } return 3; }; }; }"
+      ] `shouldBe` replicate 5 (rejectedWith (TypeMismatch i32 unit (spanAt 1 22)))
+
+  test "several breaks whose values never finish do not let their loop finish" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool) -> i32 { let x = loop { if c { break return 1; } break return 2; }; }"
+      , "fn f(c: bool) -> i32 { let x: i32 = loop { if c { break return 1; } break return 2; }; }"
+      , "fn f(c: bool) -> i32 { let x = [&1, loop { if c { break return 1; } break return 2; }]; }"
+      , "fn f(c: bool) -> i32 { if loop { if c { break return 1; } break return 2; } { }; }"
+      ] `shouldBe` replicate 4 accepted
+
+  test "a loop in a condition finishes only when the value of one of its breaks does" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() -> i32 { if loop { break return 1; } { }; }"
+      , "fn f() -> i32 { if loop { return 1; break true; } { }; }"
+      , "fn f(c: bool) -> i32 { if loop { break { if c { break true; } return 1; }; } { }; }"
+      , "fn f(c: bool) -> i32 { if loop { if c { break true; } break return 1; } { }; }"
+      , "fn f(c: bool) -> i32 { if !loop { if c { break true; } break return 1; } { }; }"
+      ] `shouldBe`
+      [ accepted
+      , rejectedWith (TypeMismatch i32 unit (spanAt 1 15))
+      , rejectedWith (TypeMismatch i32 unit (spanAt 1 22))
+      , rejectedWith (TypeMismatch i32 unit (spanAt 1 22))
+      , rejectedWith (TypeMismatch i32 unit (spanAt 1 22))
+      ]
+
+  test "a break of a while or a for does not let the loop around it finish" $
+    ( signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { loop { while c { break; } }; }"
+    , signaturesAndBodiesOutcome "fn f() -> i32 { loop { for i in 0..3 { break; } }; }"
+    , signaturesAndBodiesOutcome "fn f(c: bool) -> i32 { loop { while c { loop { break; } } }; }"
+    ) `shouldBe` (accepted, accepted, accepted)
+
+  test "a break of the loop around a while or a for lets it finish, also from the value that the for iterates" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool) -> i32 { loop { if c { break; } while c { break; } }; }"
+      , "fn f(c: bool) -> i32 { loop { if c { break; } for i in 0..3 { break; } }; }"
+      , "fn f(c: bool) -> i32 { loop { while c { } if c { break; } }; }"
+      , "fn f() -> i32 { loop { for i in { break; 0..3 } { } }; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch i32 unit (spanAt 1 22))
+      , rejectedWith (TypeMismatch i32 unit (spanAt 1 22))
+      , rejectedWith (TypeMismatch i32 unit (spanAt 1 22))
+      , rejectedWith (TypeMismatch i32 unit (spanAt 1 15))
+      ]
+
   test "a reference compound-assigned after a target that diverges may wait for a constant declared later" $
     signaturesAndBodiesOutcome "fn f() -> i32 { let mut a = [0]; loop { a[{ return 0; 0 }] += &{ break 1; let b: [i32; N] = [0; N]; 0 }; } } const N: usize = 2;"
       `shouldBe` accepted

@@ -70,12 +70,21 @@ record ValuesJoinedSoFar where
 ||| of a value, as when it is `!` or still open as a whole (see inferLaterJoinedValue). It is
 ||| `ConditionExpected` for a `loop` in a condition, whose suggested type is `!`, which any value
 ||| may change.
+|||
+||| `aBreakLetsItFinish` is True once the `loop` has had a break that lets it finish: as in
+||| Rust, any break whose own value finishes, even one after a `return`. A `while` or a `for`
+||| may finish without a break, so its entry does not say.
 public export
-data LoopContext
-  = UnitLoop                      -- while / for: break takes no value
-  | ValueLoop (Maybe TcType)      -- `loop` without a suggested type: the type its break values join to so far, Nothing until a break has been seen
-  | ValueLoopWithTypeExpectation ValuesJoinedSoFar TypeExpectation Bool
-                                  -- `loop` with a suggested type: its break values joined so far, what it expects of each, True once a break has been seen
+data LoopContext : Type where
+  UnitLoop                     : LoopContext      -- while / for: break takes no value
+  ValueLoop                    : (joinedBreakValueType : Maybe TcType) ->
+                                 (aBreakLetsItFinish : Bool) ->
+                                 LoopContext      -- `loop` without a suggested type: the type its break values join to so far, Nothing until a break has been seen
+  ValueLoopWithTypeExpectation : (breakValues : ValuesJoinedSoFar) ->
+                                 (expectedOfBreakValues : TypeExpectation) ->
+                                 (aBreakHasBeenSeen : Bool) ->
+                                 (aBreakLetsItFinish : Bool) ->
+                                 LoopContext      -- `loop` with a suggested type: its break values joined so far and what it expects of each
 
 ||| The range check of an integer or float literal, left to writeback, which knows the
 ||| literal's final type. As in Rust, whose lint `overflowing_literals` runs after type
@@ -156,9 +165,6 @@ record InferenceState where                                          -- per func
   enclosingFunctionReturnType : Maybe LeafType                       -- declared return type of the function whose body is being checked; Nothing for a const
                                                                      -- initializer and in an isolated const context
   enclosingLoops              : List LoopContext                     -- stack of loops surrounding the code that pass B is checking right now, innermost first
-  innermostLoopHasBreakThatLetsItFinish : Bool                       -- whether the innermost `loop` around the code being checked has had a break so far that lets
-                                                                     -- it finish: as in Rust, any break whose own value finishes, even one after a `return`;
-                                                                     -- a `while` or `for` leaves it as it is
   currentPathDiverges         : Bool                                 -- whether the path to the code that pass B is checking right now has diverged since the start
                                                                      -- of the innermost block or `break` value around it
   -- Inference variables, and the `let` types that locate an error about an open one.
@@ -185,7 +191,6 @@ emptyInferenceState =
   MkInferenceState
     {enclosingFunctionReturnType = Nothing}
     {enclosingLoops = []}
-    {innermostLoopHasBreakThatLetsItFinish = False}
     {currentPathDiverges = False}
     {nextInferenceVariableId = 0}
     {inferenceVariables = empty}
@@ -310,11 +315,6 @@ export
 setCurrentPathDiverges : (pathDiverges : Bool) -> StateT TypeCheckerState (Either CheckFailure) ()
 setCurrentPathDiverges pathDiverges =
   modify $ \currentState => { inferenceState.currentPathDiverges := pathDiverges } currentState
-
-export
-setInnermostLoopHasBreakThatLetsItFinish : (loopHasBreakThatLetsItFinish : Bool) -> StateT TypeCheckerState (Either CheckFailure) ()
-setInnermostLoopHasBreakThatLetsItFinish loopHasBreakThatLetsItFinish =
-  modify $ \currentState => { inferenceState.innermostLoopHasBreakThatLetsItFinish := loopHasBreakThatLetsItFinish } currentState
 
 export
 pushEnclosingLoop : LoopContext -> StateT TypeCheckerState (Either CheckFailure) ()
