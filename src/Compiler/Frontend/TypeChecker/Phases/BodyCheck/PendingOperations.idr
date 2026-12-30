@@ -118,9 +118,10 @@ completeOperationOrKeepItPending pendingOperation = do
 
 ||| Applies the rule of every pending operation whose operand types are known by now. One
 ||| completed operation may decide the operand types of another, so the operations are gone
-||| through until none is completed. It runs after every expression and statement, and before
-||| an expression is checked against a type or joined with the values before it, so a rule or
-||| an expression that needs a type sees it as soon as other code has decided it, as in Rust.
+||| through until none is completed. It runs after every statement, after the expressions that
+||| completePendingOperationsAfterExpression names, and before an expression is checked against a
+||| type with an open part or joined with the values before it, so a rule or an expression that
+||| needs a type sees it as soon as other code has decided it, as in Rust.
 export
 completePendingOperations : StateT TypeCheckerState (Either CheckFailure) ()
 completePendingOperations = do
@@ -140,3 +141,58 @@ completePendingOperations = do
       checkerStateAfterRound <- get
       when (length checkerStateAfterRound.inferenceState.pendingOperations < length operationsBeforeRound) $
         completeWithFuel remainingFuel
+
+||| Completes the pending operations after an expression is typed, since it may have decided
+||| their operand types.
+|||
+||| A tuple, an array, a repetition, a block, an `if`, a `loop` or a borrow of which a type is
+||| expected leaves them to the next expression, or to the end of the statement or of the body.
+||| Its parts were checked against that type, so, as in Rust, a mismatch of the whole is reported
+||| before an error of such an operation: with `a: [i32; 1]` and a `k` whose type is open,
+||| `let x = a[k];` and then `let t: [bool; 2] = [k; 1];` is an error at `[k; 1]`. Where the
+||| elements of an array or the branches of an `if` are joined instead, the join may decide a type
+||| that the value is then coerced to, so the traversal completes the operations right after it.
+||| Where the `break` values of a `loop` are joined, it completes them after each `break`.
+|||
+||| Each construct has an arm of its own and there is no wildcard arm, so a new construct must
+||| say whether it leaves the operations where a type is expected of it.
+export
+completePendingOperationsAfterExpression : (expected : TypeExpectation) -> (typedExpressionNode : ExpressionNode ResolvedAstPhase) -> StateT TypeCheckerState (Either CheckFailure) ()
+completePendingOperationsAfterExpression expected typedExpressionNode =
+  case expected of
+    NoTypeExpected => completePendingOperations
+    ConditionExpected => completePendingOperations
+    TypeExpected _ =>
+      case typedExpressionNode of
+        ExprTuple _ => pure ()
+        ExprArray _ => pure ()
+        ExprRepeatedArray _ _ => pure ()
+        ExprBlock _ => pure ()
+        ExprIf _ => pure ()
+        ExprLoop _ => pure ()
+        ExprUnary (MkAstNode _ _ (UnaryBorrow _)) _ => pure ()
+        ExprUnary (MkAstNode _ _ UnaryNegate) _ => completePendingOperations
+        ExprUnary (MkAstNode _ _ UnaryLogicalNot) _ => completePendingOperations
+        ExprLiteral _ => completePendingOperations
+        ExprPlace _ => completePendingOperations
+        ExprCall _ _ => completePendingOperations
+        ExprBinary _ _ _ => completePendingOperations
+        ExprRange _ _ _ => completePendingOperations
+        ExprCast _ _ => completePendingOperations
+        ExprWhile _ _ => completePendingOperations
+        ExprFor _ _ _ => completePendingOperations
+        ExprBreak _ => completePendingOperations
+        ExprContinue => completePendingOperations
+        ExprReturn _ => completePendingOperations
+        ExprBuiltin _ => unreachable __FILE__ {function = "completePendingOperationsAfterExpression"} {reason = "typing a builtin outside the callee position never succeeds"}
+        ExprMethodCall _ _ _ => unreachable __FILE__ {function = "completePendingOperationsAfterExpression"} {reason = "typing a method call never succeeds"}
+        ExprPath _ => notImplemented __FILE__ {function = "completePendingOperationsAfterExpression"} {feature = "expression paths"}
+        ExprSelf _ => notImplemented __FILE__ {function = "completePendingOperationsAfterExpression"} {feature = "self"}
+        ExprStructLiteral _ _ => notImplemented __FILE__ {function = "completePendingOperationsAfterExpression"} {feature = "struct literals"}
+        ExprQIf _ => notImplemented __FILE__ {function = "completePendingOperationsAfterExpression"} {feature = "qif"}
+        ExprSIf _ => notImplemented __FILE__ {function = "completePendingOperationsAfterExpression"} {feature = "sif"}
+        ExprMatch _ => notImplemented __FILE__ {function = "completePendingOperationsAfterExpression"} {feature = "match"}
+        ExprQMatch _ => notImplemented __FILE__ {function = "completePendingOperationsAfterExpression"} {feature = "qmatch"}
+        ExprSMatch _ => notImplemented __FILE__ {function = "completePendingOperationsAfterExpression"} {feature = "smatch"}
+        ExprCtrl _ => notImplemented __FILE__ {function = "completePendingOperationsAfterExpression"} {feature = "ctrl blocks and stored controlled callables"}
+        ExprAdjoint _ => notImplemented __FILE__ {function = "completePendingOperationsAfterExpression"} {feature = "adjoint"}

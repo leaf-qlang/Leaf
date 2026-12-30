@@ -1066,6 +1066,94 @@ operatorTests = Test.do
       , rejectedWith (TypeMismatch (ref i32) i32 (spanAt 1 25))
       ]
 
+  -- As in Rust. A block hands the expected type on to its value, which is then reported itself.
+  test "an operand of - or ! that has a type of its own is not compared with the type expected of the operation" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(x: i32, b: bool) { let t: bool = !(x, b); }"
+      , "fn f(b: bool) { let t: bool = ![b]; }"
+      , "fn f(b: bool) { let t: bool = ![b; 1]; }"
+      , "fn f(x: i32) { let t: bool = !(x..x); }"
+      , "fn f(b: bool) { let t: bool = !(while b { }); }"
+      , "fn f(x: i32) { let t: bool = -(x + x); }"
+      , "fn f(x: i32) { let t: bool = -(x as i64); }"
+      , "fn h(q: i32) -> i32 { q } fn f(x: i32) { let t: bool = -h(x); }"
+      , "fn f(b: bool) { let t: bool = !{ while b { } }; }"
+      , "fn f(x: i32) { let t: bool = -{ x + x }; }"
+      ] `shouldBe`
+      [ rejectedWith (InvalidUnaryOperand "!" (tuple [i32, bool]) (spanAt 1 39))
+      , rejectedWith (InvalidUnaryOperand "!" (array bool 1) (spanAt 1 31))
+      , rejectedWith (InvalidUnaryOperand "!" (array bool 1) (spanAt 1 31))
+      , rejectedWith (InvalidUnaryOperand "!" (range (BoundedRange RangeExclusive) i32) (spanAt 1 30))
+      , rejectedWith (InvalidUnaryOperand "!" unit (spanAt 1 31))
+      , rejectedWith (TypeMismatch bool i32 (spanAt 1 30))
+      , rejectedWith (TypeMismatch bool i64 (spanAt 1 30))
+      , rejectedWith (TypeMismatch bool i32 (spanAt 1 56))
+      , rejectedWith (TypeMismatch bool unit (spanAt 1 34))
+      , rejectedWith (TypeMismatch bool i32 (spanAt 1 33))
+      ]
+
+  test "an operand of - or ! that has a type of its own is not compared with the expected type wherever that type comes from" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(n: i32, b: bool) { let t: &bool = &!(n, b); }"
+      , "fn f(b: bool) { let mut z = b; z = ![b]; }"
+      , "fn g(p: bool) { } fn f(b: bool) { g(![b; 1]); }"
+      , "fn f(b: bool) -> bool { !(b, b) }"
+      , "fn f(b: bool) { let t: (i32, bool) = (1, ![b]); }"
+      , "fn f(b: bool) { let t: [bool; 2] = [b, ![b; 1]]; }"
+      , "fn f(b: bool, c: bool) { let t: bool = if c { !(b, b) } else { b }; }"
+      , "fn f(b: bool) { let t: bool = loop { break ![b]; }; }"
+      , "fn f(b: bool) { let t = b && ![b; 1]; }"
+      , "fn f(x: i32, b: bool) { let mut z = b; z = !(x..x); }"
+      , "fn g(p: bool) { } fn f(x: i32) { g(!(x..=x)); }"
+      , "fn f(b: bool) { let t: (i32, bool) = (1, !(while b { })); }"
+      , "fn f(b: bool) -> bool { !(while b { }) }"
+      , "fn g(p: bool) { } fn f(x: i32) { g(-(x + x)); }"
+      , "fn f(x: i32, b: bool) { let mut z = b; z = -(x * x); }"
+      , "fn f(x: i32) { let t: &bool = &-(x + x); }"
+      , "fn f(x: i32) -> bool { -(x as i64) }"
+      , "fn f(x: i32) { let t: [bool; 1] = [!(x as i64)]; }"
+      , "fn h(q: i32) -> i32 { q } fn f(x: i32) -> bool { -h(x) }"
+      ] `shouldBe`
+      [ rejectedWith (InvalidUnaryOperand "!" (tuple [i32, bool]) (spanAt 1 41))
+      , rejectedWith (InvalidUnaryOperand "!" (array bool 1) (spanAt 1 36))
+      , rejectedWith (InvalidUnaryOperand "!" (array bool 1) (spanAt 1 37))
+      , rejectedWith (InvalidUnaryOperand "!" (tuple [bool, bool]) (spanAt 1 25))
+      , rejectedWith (InvalidUnaryOperand "!" (array bool 1) (spanAt 1 42))
+      , rejectedWith (InvalidUnaryOperand "!" (array bool 1) (spanAt 1 40))
+      , rejectedWith (InvalidUnaryOperand "!" (tuple [bool, bool]) (spanAt 1 47))
+      , rejectedWith (InvalidUnaryOperand "!" (array bool 1) (spanAt 1 44))
+      , rejectedWith (InvalidUnaryOperand "!" (array bool 1) (spanAt 1 30))
+      , rejectedWith (InvalidUnaryOperand "!" (range (BoundedRange RangeExclusive) i32) (spanAt 1 44))
+      , rejectedWith (InvalidUnaryOperand "!" (range (BoundedRange RangeInclusive) i32) (spanAt 1 36))
+      , rejectedWith (InvalidUnaryOperand "!" unit (spanAt 1 42))
+      , rejectedWith (InvalidUnaryOperand "!" unit (spanAt 1 25))
+      , rejectedWith (TypeMismatch bool i32 (spanAt 1 36))
+      , rejectedWith (TypeMismatch bool i32 (spanAt 1 44))
+      , rejectedWith (TypeMismatch (ref bool) (ref i32) (spanAt 1 31))
+      , rejectedWith (TypeMismatch bool i64 (spanAt 1 24))
+      , rejectedWith (TypeMismatch bool i64 (spanAt 1 36))
+      , rejectedWith (TypeMismatch bool i32 (spanAt 1 50))
+      ]
+
+  test "an expected type decides the open element that a block, an if or a loop in a - or ! gives, and not an element without them" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(i: usize) { let v = []; let b: bool = !v[i]; let d: [bool; 0] = v; }"
+      , "fn f(i: usize) { let v = []; let b: bool = !{ v[i] }; let d: [bool; 0] = v; }"
+      , "fn f(i: usize) { let v = []; let b: i32 = -{ v[i] }; let d: [i32; 0] = v; }"
+      , "fn f(i: usize) { let v = []; let b: i32 = -{ v[i] }; let d: [i64; 0] = v; }"
+      , "fn f(i: usize, c: bool) { let v = []; let b: i32 = -if c { v[i] } else { v[i] }; let d: [i32; 0] = v; }"
+      , "fn f(i: usize) { let v = []; let b: i32 = -loop { break v[i]; }; let d: [i32; 0] = v; }"
+      , "fn f(i: usize) { let v = []; let b: i32 = -loop { break v[i]; }; let d: [i64; 0] = v; }"
+      ] `shouldBe`
+      [ rejectedWith (CannotInferType (spanAt 1 22))
+      , accepted
+      , accepted
+      , rejectedWith (TypeMismatch (array i64 0) (array i32 0) (spanAt 1 72))
+      , accepted
+      , accepted
+      , rejectedWith (TypeMismatch (array i64 0) (array i32 0) (spanAt 1 84))
+      ]
+
   test "- does not read through a block's reference in an element, an operand, an assigned value or a break value" $
     ( signaturesAndBodiesOutcome "fn f(r: &i32) { let b = (-{ r }, 1); }"
     , signaturesAndBodiesOutcome "fn f(r: &i32) { let b = [1, -{ r }]; }"
@@ -1098,6 +1186,30 @@ operatorTests = Test.do
       , rejectedWith (TypeMismatch bool (ref bool) (spanAt 1 52))
       , accepted
       )
+
+  test "- and ! read through the shared reference that the branches of an if give, also where one branch is mutable" $
+    map describeCoercedExpressions
+      [ "fn f(c: bool, r: &bool, m: &mut bool) { let t = !if c { r } else { m }; }"
+      , "fn f(c: bool, r: &bool, m: &mut bool) { let t = !if c { m } else { r }; }"
+      , "fn f(c: bool, r: &i32, m: &mut i32) { let t = [-if c { r } else { m }, 1]; }"
+      , "fn f(c: bool, r: &bool) { let mut z; z = !if c { r } else { r }; z = true; }"
+      ] `shouldBe`
+      [ Right ["&mut bool (MutableToSharedReference)"]
+      , Right ["&mut bool (MutableToSharedReference)"]
+      , Right ["&mut i32 (MutableToSharedReference)"]
+      , Right []
+      ]
+
+  test "- and ! do not read through a mutable reference that a block or a loop gives" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(m: &mut bool) { let t = !{ m }; }"
+      , "fn f(m: &mut bool) { let t = !loop { break m; }; }"
+      , "fn f(m: &mut i32, r: &i32) { let t = -{ m } + -{ r }; }"
+      ] `shouldBe`
+      [ rejectedWith (InvalidUnaryOperand "!" (refMut bool) (spanAt 1 30))
+      , rejectedWith (InvalidUnaryOperand "!" (refMut bool) (spanAt 1 30))
+      , rejectedWith (InvalidUnaryOperand "-" (refMut i32) (spanAt 1 38))
+      ]
 
   test "the type expected of a - or ! must fit the value of a block, an if or a loop in it, and a name must fit it after the operation" $
     map signaturesAndBodiesOutcome
@@ -1197,6 +1309,9 @@ operatorTests = Test.do
       , "fn f() { let mut z; z = !{ z }; }"
       , "fn f() { let mut z; z = !loop { }; z = 1; }"
       , "fn f() { let mut z; z = !{ return; }; z = 1; }"
+      , "fn f() { for k in [] { let mut z; z = !{ k }; } }"
+      , "fn f() { for k in [] { let mut z; z = -{ let q = k; q }; } }"
+      , "fn f() { for k in [] { let mut z; z = !{ k }; z = true; let q: bool = k; } }"
       ] `shouldBe`
       [ rejectedWith (CannotInferType (spanAt 1 32))
       , rejectedWith (CannotInferType (spanAt 1 39))
@@ -1206,6 +1321,9 @@ operatorTests = Test.do
       , rejectedWith (CannotInferType (spanAt 1 14))
       , accepted
       , accepted
+      , rejectedWith (CannotInferType (spanAt 1 28))
+      , rejectedWith (CannotInferType (spanAt 1 28))
+      , rejectedWith (CannotInferType (spanAt 1 28))
       ]
 
   test "a type expected of a - or ! reaches the parts of a tuple, an array, a repetition or a borrow in it" $
@@ -2441,6 +2559,87 @@ operationWaitingForOperandTypeTests = Test.do
       , rejectedWith (TypeMismatch usize bool (spanAt 1 45))
       , rejectedWith (TypeMismatch usize bool (spanAt 1 45))
       , rejectedWith (TypeMismatch usize bool (spanAt 1 72))
+      ]
+
+  -- As in Rust. After a name, the block is reported first instead.
+  test "an earlier operation whose type a call, a - or a ! decides is reported before a block without a value after it" $
+    map signaturesAndBodiesOutcome
+      [ "fn g(p: bool) -> bool { p } fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: (bool, bool) = (g(k), { }); }"
+      , "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: (bool, bool) = (!{ k }, { }); }"
+      , "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: (i32, bool) = (-{ k }, { }); }"
+      , "fn g(p: bool) -> bool { p } fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: [bool; 2] = [g(k), { }]; }"
+      , "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: [bool; 2] = [!{ k }, { }]; }"
+      , "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: [i32; 2] = [-{ k }, { }]; }"
+      , "fn h(p: bool, q: bool) { } fn g(p: bool) -> bool { p } fn f(a: [i32; 1]) { let k = return; let x = a[k]; h(g(k), { }); }"
+      , "fn h(p: bool, q: bool) { } fn f(a: [i32; 1]) { let k = return; let x = a[k]; h(!{ k }, { }); }"
+      , "fn h(p: i32, q: bool) { } fn f(a: [i32; 1]) { let k = return; let x = a[k]; h(-{ k }, { }); }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch usize bool (spanAt 1 75))
+      , rejectedWith (TypeMismatch usize bool (spanAt 1 47))
+      , rejectedWith (TypeMismatch usize i32 (spanAt 1 47))
+      , rejectedWith (TypeMismatch usize bool (spanAt 1 75))
+      , rejectedWith (TypeMismatch usize bool (spanAt 1 47))
+      , rejectedWith (TypeMismatch usize i32 (spanAt 1 47))
+      , rejectedWith (TypeMismatch usize bool (spanAt 1 102))
+      , rejectedWith (TypeMismatch usize bool (spanAt 1 74))
+      , rejectedWith (TypeMismatch usize i32 (spanAt 1 73))
+      ]
+
+  test "a block without a value is reported before an earlier operation whose type a name in a larger value before it decides" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: (bool, bool) = ({ k }, { }); }"
+      , "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: ((bool, bool), bool) = ((true, k), { }); }"
+      , "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: ([bool; 1], bool) = ([k], { }); }"
+      , "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: ([bool; 1], bool) = ([k; 1], { }); }"
+      , "fn f(a: [i32; 1], c: bool) { let k = return; let x = a[k]; let t: (bool, bool) = (if c { true } else { k }, { }); }"
+      , "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: (&bool, bool) = (&{ k }, { }); }"
+      , "fn h(p: bool, q: bool) { } fn f(a: [i32; 1]) { let k = return; let x = a[k]; h({ k }, { }); }"
+      , "fn h(p: (bool, bool), q: bool) { } fn f(a: [i32; 1]) { let k = return; let x = a[k]; h((true, k), { }); }"
+      , "fn h(p: [bool; 1], q: bool) { } fn f(a: [i32; 1]) { let k = return; let x = a[k]; h([k], { }); }"
+      , "fn h(p: [bool; 1], q: bool) { } fn f(a: [i32; 1]) { let k = return; let x = a[k]; h([k; 1], { }); }"
+      , "fn h(p: bool, q: bool) { } fn f(a: [i32; 1], c: bool) { let k = return; let x = a[k]; h(if c { true } else { k }, { }); }"
+      , "fn h(p: &bool, q: bool) { } fn f(a: [i32; 1]) { let k = return; let x = a[k]; h(&{ k }, { }); }"
+      , "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: [(bool, bool); 2] = [(true, k), { }]; }"
+      , "fn f(a: [i32; 1]) -> (bool, bool) { let k = return (true, true); let x = a[k]; ({ k }, { }) }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch bool unit (spanAt 1 81))
+      , rejectedWith (TypeMismatch bool unit (spanAt 1 93))
+      , rejectedWith (TypeMismatch bool unit (spanAt 1 84))
+      , rejectedWith (TypeMismatch bool unit (spanAt 1 87))
+      , rejectedWith (TypeMismatch bool unit (spanAt 1 109))
+      , rejectedWith (TypeMismatch bool unit (spanAt 1 83))
+      , rejectedWith (TypeMismatch bool unit (spanAt 1 87))
+      , rejectedWith (TypeMismatch bool unit (spanAt 1 99))
+      , rejectedWith (TypeMismatch bool unit (spanAt 1 90))
+      , rejectedWith (TypeMismatch bool unit (spanAt 1 93))
+      , rejectedWith (TypeMismatch bool unit (spanAt 1 115))
+      , rejectedWith (TypeMismatch bool unit (spanAt 1 89))
+      , rejectedWith (TypeMismatch (tuple [bool, bool]) unit (spanAt 1 90))
+      , rejectedWith (TypeMismatch bool unit (spanAt 1 88))
+      ]
+
+  -- As in Rust. After a condition that is a name or a block, the error in the branch is reported first instead.
+  test "an earlier operation whose type a call, a - or a ! in a condition decides is reported before an error in the branch or the body" $
+    map signaturesAndBodiesOutcome
+      [ "fn g(p: bool) -> bool { p } fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: i32 = if g(k) { { } } else { 1 }; }"
+      , "fn g(p: bool) -> bool { p } fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: i32 = if !g(k) { { } } else { 1 }; }"
+      , "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: i32 = if !{ k } { { } } else { 1 }; }"
+      , "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: i32 = if !loop { break k; } { { } } else { 1 }; }"
+      , "fn f(a: [i32; 1], c: bool) { let k = return; let x = a[k]; let t: i32 = if !if c { k } else { k } { { } } else { 1 }; }"
+      , "fn g(p: bool) -> bool { p } fn f(a: [i32; 1]) { let k = return; let x = a[k]; while g(k) { let t: i32 = { }; } }"
+      , "fn f(a: [i32; 1]) { let k = return; let x = a[k]; while !{ k } { let t: i32 = { }; } }"
+      , "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: i32 = if k { { } } else { 1 }; }"
+      , "fn f(a: [i32; 1]) { let k = return; let x = a[k]; let t: i32 = if { k } { { } } else { 1 }; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch usize bool (spanAt 1 75))
+      , rejectedWith (TypeMismatch usize bool (spanAt 1 75))
+      , rejectedWith (TypeMismatch usize bool (spanAt 1 47))
+      , rejectedWith (TypeMismatch usize bool (spanAt 1 47))
+      , rejectedWith (TypeMismatch usize bool (spanAt 1 56))
+      , rejectedWith (TypeMismatch usize bool (spanAt 1 75))
+      , rejectedWith (TypeMismatch usize bool (spanAt 1 47))
+      , rejectedWith (TypeMismatch i32 unit (spanAt 1 71))
+      , rejectedWith (TypeMismatch i32 unit (spanAt 1 75))
       ]
 
   test "an array element that decides the type of an index decides the type expected of the next element too" $
@@ -4491,6 +4690,35 @@ conditionalTests = Test.do
       , Right ["[bool; 0]", "()", "()", "bool", "bool", "!", "[bool; 0]", "bool", "usize"]
       ]
 
+  test "a condition gives bool to an open value of a block, an if or a loop in a - or !, and later code must agree" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { for k in [] { if !{ k } { } } }"
+      , "fn f() { for k in [] { while !{ k } { } } }"
+      , "fn f() { for k in [] { if !!{ k } { } } }"
+      , "fn f() { for k in [] { let t = if !{ let q = k; q } { 1 } else { 2 }; } }"
+      , "fn f() { for k in [] { while !loop { break k; } { } } }"
+      , "fn f(c: bool) { for k in [] { while !if c { k } else { k } { } } }"
+      , "fn f() { for k in [] { if !{ k } { } let z: i32 = k; } }"
+      , "fn f() { for k in [] { while !loop { break k; } { } let z: i32 = k; } }"
+      , "fn f(c: bool) { for k in [] { if !if c { k } else { k } { } let z: i32 = k; } }"
+      , "fn f() { for k in [] { if -{ k } { } } }"
+      , "fn f() { for k in [] { while -loop { break k; } { } } }"
+      , "fn f(c: bool) { for k in [] { if -if c { k } else { k } { } } }"
+      ] `shouldBe`
+      [ accepted
+      , accepted
+      , accepted
+      , accepted
+      , accepted
+      , accepted
+      , rejectedWith (TypeMismatch i32 bool (spanAt 1 51))
+      , rejectedWith (TypeMismatch i32 bool (spanAt 1 66))
+      , rejectedWith (TypeMismatch i32 bool (spanAt 1 74))
+      , rejectedWith (InvalidUnaryOperand "-" bool (spanAt 1 27))
+      , rejectedWith (InvalidUnaryOperand "-" bool (spanAt 1 30))
+      , rejectedWith (InvalidUnaryOperand "-" bool (spanAt 1 34))
+      ]
+
   test "a condition whose value never finishes is a bool, a loop without a break is !, and a bit in another branch makes it a bit" $
     map typesAndCoercionsInBody
       [ "fn f() { if { return } { }; }"
@@ -4544,6 +4772,9 @@ conditionalTests = Test.do
       , "fn f(r: &bool) { while !{ r } { } }"
       , "fn f(c: bool, x: i32) { if !if c { x } else { x } { } }"
       , "fn f(x: i32) { if !loop { break x; } { } }"
+      , "fn f(m: &mut bool) { if !{ m } { } }"
+      , "fn f(c: bool, m: &mut bool, r: &bool) { while !if c { m } else { r } { } }"
+      , "fn f(m: &mut bool) { while !loop { break m; } { } }"
       ] `shouldBe`
       [ rejectedWith (TypeMismatch bool i32 (spanAt 1 21))
       , rejectedWith (TypeMismatch bool i32 (spanAt 1 22))
@@ -4567,6 +4798,9 @@ conditionalTests = Test.do
       , rejectedWith (TypeMismatch bool (ref bool) (spanAt 1 27))
       , rejectedWith (TypeMismatch bool i32 (spanAt 1 36))
       , rejectedWith (TypeMismatch bool i32 (spanAt 1 33))
+      , rejectedWith (TypeMismatch bool (refMut bool) (spanAt 1 28))
+      , rejectedWith (TypeMismatch bool (refMut bool) (spanAt 1 55))
+      , rejectedWith (TypeMismatch bool (refMut bool) (spanAt 1 42))
       ]
 
   test "the operand of a - or ! in a condition is checked again when later code in it has decided the type of its value" $
@@ -7994,8 +8228,15 @@ referenceJoinTests = Test.do
       ]
 
   test "a ! is checked against the type that the first break of the loop under it decides" $
-    signaturesAndBodiesOutcome "fn f(c: bool, m: &mut bool, r: &bool) { let e = !loop { if c { break m; } break r; }; }"
-      `shouldBe` rejectedWith (TypeMismatch (refMut bool) bool (spanAt 1 49))
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, m: &mut bool, r: &bool) { let e = !loop { if c { break m; } break r; }; }"
+      , "fn f(c: bool, m: &mut bool, r: &bool) { let e = !loop { if c { break r; } break m; }; }"
+      , "fn f(c: bool, m: &mut bool, r: &bool) { let mut e; e = !loop { if c { break m; } break r; }; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (refMut bool) bool (spanAt 1 49))
+      , rejectedWith (TypeMismatch (ref bool) bool (spanAt 1 49))
+      , rejectedWith (TypeMismatch (refMut bool) bool (spanAt 1 56))
+      ]
 
   -- The value of the first break has type `!`, so the loop in the second one decides the type that a `let`, an array or a tuple expects.
   test "a loop that is a later break value joins its own breaks in either direction, also after a break value of type !" $

@@ -1,5 +1,6 @@
 module Compiler.Frontend.TypeChecker.Phases.BodyCheck.ControlFlowRules
 
+import Compiler.Helper
 import Data.Maybe
 
 import Control.Monad.State
@@ -60,7 +61,7 @@ typeCondition constructName conditionSpan conditionNodeId conditionType = do
 ||| is a value of type `!`, which never exists. An open type and an {integer} variable may still
 ||| become either when the value is joined with another one, as in `if if c { v[i] } else { b }
 ||| { }` with `b: bit`, so they are left to typeCondition, which sees the whole condition, or,
-||| under a `-` or a `!`, to inferOperandOfNegationOrLogicalNot, which sees the whole operand.
+||| under a `-` or a `!`, to checkOperandOfNegationOrLogicalNot, which sees the whole operand.
 export
 checkValueWhereConditionIsExpected : (valueSpan : SourceSpan) -> (valueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 checkValueWhereConditionIsExpected valueSpan valueType = do
@@ -72,6 +73,90 @@ checkValueWhereConditionIsExpected valueSpan valueType = do
     TcVariable GeneralTypeDomain _ => pure ()
     TcVariable IntegerLiteralDomain _ => pure ()
     _ => reportTypeMismatch valueSpan (TcPrimitiveType TypPrimBool) resolvedValueType
+
+||| Checks the typed operand of a `-` or a `!` against what is expected of the operation, before
+||| the operator could read through a reference. As in Rust, what is expected of the operation is
+||| expected of its operand. The value of a block, an `if`, a `loop` or another `-` or `!` must
+||| then fit it, but a name or a part of one takes nothing from it: after `let v = [];`,
+||| `let b: bool = !{ v[i] };` makes the elements of `v` `bool`s, and `let b: bool = !v[i];` is
+||| CannotInferType. So with `r: &bool`, `let b: bool = !{ r };` is a TypeMismatch at `r`, while
+||| the operator reads through the reference in `!r`.
+|||
+||| No operation has the type of a tuple, an array or a reference, but an operand that builds one
+||| still hands the expected type on to its parts, so an error in a part comes before that of the
+||| operation: `let t: (i32, bool) = !(x, b);` with `x: i64` is a TypeMismatch at `x`, and
+||| InvalidUnaryOperand with `x: i32`.
+|||
+||| A `loop` hands an expected type that is still open to none of its `break` values, since these
+||| are joined, but the first of them decides it. A later one may change the type of the `loop`,
+||| and the operation is then checked against the type that the first one decided: with `m: &mut
+||| bool` and `r: &bool`, `let e = !loop { if c { break m; } break r; };` is a TypeMismatch at the
+||| `!`.
+|||
+||| In a condition, a branch of an `if` or a `break` value of a `loop` may have had an open type
+||| when it was checked, which later code in the `if` or the `loop` then decided. So the type that
+||| these values share is checked again here: with an `x` whose type is open, `!if c { x } else {
+||| let _: &bool = x; return; }` is a TypeMismatch at the `if`. The final expression of a block is
+||| checked after all the code in it. A type that is still open becomes `bool` here, before the
+||| operator needs it.
+|||
+||| Each construct has an arm of its own and there is no wildcard arm, so a new construct must
+||| say how it is checked as an operand. One that is not checked, though its value comes from an
+||| inner expression, makes Leaf accept a program that rustc rejects.
+export
+checkOperandOfNegationOrLogicalNot : (expectedOfOperation : TypeExpectation) -> (operand : ResolvedExpr) -> (operandType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+checkOperandOfNegationOrLogicalNot expectedOfOperation (MkAstNode operandInfo _ operandNode) operandType =
+  case operandNode of
+    ExprBlock _ =>
+      case expectedOfOperation of
+        NoTypeExpected => pure ()
+        TypeExpected expectedType => checkValueFitsOrDecidesExpectedType operandInfo.span operandInfo.nodeId expectedType operandType
+        ConditionExpected => giveExpectedTypeToOpenType operandInfo.span (TcPrimitiveType TypPrimBool) operandType
+    -- Each branch was checked against the expected type, or that type has an open part and is
+    -- expected of no branch.
+    ExprIf _ =>
+      case expectedOfOperation of
+        NoTypeExpected => pure ()
+        TypeExpected _ => pure ()
+        ConditionExpected => do
+          checkValueWhereConditionIsExpected operandInfo.span operandType
+          giveExpectedTypeToOpenType operandInfo.span (TcPrimitiveType TypPrimBool) operandType
+    -- The first `break` value was checked against the expected type, or decided its open part.
+    ExprLoop _ =>
+      case expectedOfOperation of
+        NoTypeExpected => pure ()
+        TypeExpected _ => pure ()
+        ConditionExpected => do
+          checkValueWhereConditionIsExpected operandInfo.span operandType
+          giveExpectedTypeToOpenType operandInfo.span (TcPrimitiveType TypPrimBool) operandType
+    -- The value of any other operand is its own, so only the operator's rule checks its type.
+    ExprLiteral _ => pure ()
+    ExprPlace _ => pure ()
+    ExprTuple _ => pure ()
+    ExprArray _ => pure ()
+    ExprRepeatedArray _ _ => pure ()
+    ExprCall _ _ => pure ()
+    ExprUnary _ _ => pure ()
+    ExprBinary _ _ _ => pure ()
+    ExprRange _ _ _ => pure ()
+    ExprCast _ _ => pure ()
+    ExprWhile _ _ => pure ()
+    ExprFor _ _ _ => pure ()
+    ExprBreak _ => pure ()
+    ExprContinue => pure ()
+    ExprReturn _ => pure ()
+    ExprBuiltin _ => unreachable __FILE__ {function = "checkOperandOfNegationOrLogicalNot"} {reason = "typing a builtin outside the callee position never succeeds"}
+    ExprMethodCall _ _ _ => unreachable __FILE__ {function = "checkOperandOfNegationOrLogicalNot"} {reason = "typing a method call never succeeds"}
+    ExprPath _ => notImplemented __FILE__ {function = "checkOperandOfNegationOrLogicalNot"} {feature = "expression paths"}
+    ExprSelf _ => notImplemented __FILE__ {function = "checkOperandOfNegationOrLogicalNot"} {feature = "self"}
+    ExprStructLiteral _ _ => notImplemented __FILE__ {function = "checkOperandOfNegationOrLogicalNot"} {feature = "struct literals"}
+    ExprQIf _ => notImplemented __FILE__ {function = "checkOperandOfNegationOrLogicalNot"} {feature = "qif"}
+    ExprSIf _ => notImplemented __FILE__ {function = "checkOperandOfNegationOrLogicalNot"} {feature = "sif"}
+    ExprMatch _ => notImplemented __FILE__ {function = "checkOperandOfNegationOrLogicalNot"} {feature = "match"}
+    ExprQMatch _ => notImplemented __FILE__ {function = "checkOperandOfNegationOrLogicalNot"} {feature = "qmatch"}
+    ExprSMatch _ => notImplemented __FILE__ {function = "checkOperandOfNegationOrLogicalNot"} {feature = "smatch"}
+    ExprCtrl _ => notImplemented __FILE__ {function = "checkOperandOfNegationOrLogicalNot"} {feature = "ctrl blocks and stored controlled callables"}
+    ExprAdjoint _ => notImplemented __FILE__ {function = "checkOperandOfNegationOrLogicalNot"} {feature = "adjoint"}
 
 ||| What is expected of the branches of an `if`, or of the `break` values of a `loop` without a
 ||| suggested type, of which `expected` is expected. A type that still holds an open general
