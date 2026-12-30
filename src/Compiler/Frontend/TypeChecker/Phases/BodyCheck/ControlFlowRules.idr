@@ -74,6 +74,10 @@ checkValueWhereConditionIsExpected valueSpan valueType = do
     TcVariable IntegerLiteralDomain _ => pure ()
     _ => reportTypeMismatch valueSpan (TcPrimitiveType TypPrimBool) resolvedValueType
 
+--------------------------------------------------------------------------------
+-- Pass B: operands of `-` and `!`
+--------------------------------------------------------------------------------
+
 ||| Checks the typed operand of a `-` or a `!` against what is expected of the operation, before
 ||| the operator could read through a reference. As in Rust, what is expected of the operation is
 ||| expected of its operand. The value of a block, an `if`, a `loop` or another `-` or `!` must
@@ -158,6 +162,10 @@ checkOperandOfNegationOrLogicalNot expectedOfOperation (MkAstNode operandInfo _ 
     ExprCtrl _ => notImplemented __FILE__ {function = "checkOperandOfNegationOrLogicalNot"} {feature = "ctrl blocks and stored controlled callables"}
     ExprAdjoint _ => notImplemented __FILE__ {function = "checkOperandOfNegationOrLogicalNot"} {feature = "adjoint"}
 
+--------------------------------------------------------------------------------
+-- Pass B: types expected of the parts of an `if`, a `loop` or a block
+--------------------------------------------------------------------------------
+
 ||| What is expected of the branches of an `if`, or of the `break` values of a `loop` without a
 ||| suggested type, of which `expected` is expected. A type that still holds an open general
 ||| variable is not expected of them: checking them in turn would fix that variable to the first
@@ -191,20 +199,15 @@ suggestedTypeOfLoop expected =
 
 ||| Whether a `break` value must fit `expectedType`, the type that its `loop` expects of it as
 ||| it was when the `loop` began, so that the value cannot change the type of the `loop`. As in
-||| Rust, a value with another type changes it only when both types are references, and a `-` or
-||| a `!` never gives one. A type with a part that was open was not expected of the `loop`: it
-||| is that of a value before it, with which any type may still be joined.
+||| Rust, a value with another type changes it only when both types are references. A type with a
+||| part that was open was not expected of the `loop`: it is that of a value before it, with
+||| which any type may still be joined.
 export
-breakValueMustFitExpectedType : (expectedType : TcType) -> (breakValue : ResolvedExpr) -> Bool
-breakValueMustFitExpectedType expectedType (MkAstNode _ _ breakValueNode) =
-  if resolvedTypeHoldsOpenGeneralVariable expectedType
-    then False
-    else
-      case (expectedType, breakValueNode) of
-        (TcReferenceType _ _, ExprUnary (MkAstNode _ _ UnaryNegate) _) => True
-        (TcReferenceType _ _, ExprUnary (MkAstNode _ _ UnaryLogicalNot) _) => True
-        (TcReferenceType _ _, _) => False
-        _ => True
+breakValueMustFitExpectedType : (expectedType : TcType) -> Bool
+breakValueMustFitExpectedType expectedType =
+  case expectedType of
+    TcReferenceType _ _ => False
+    _ => not (resolvedTypeHoldsOpenGeneralVariable expectedType)
 
 ||| Whether a type is expected that is still open as a whole, so that other code decides it.
 export
@@ -234,6 +237,10 @@ typeExpectationOfBlockTail expectedOfBlock expectedTypeWasOpenBeforeBlock =
       pure (if expectedTypeWasOpenBeforeBlock && resolvedTypeHoldsFunctionValue resolvedExpectedType then NoTypeExpected else expectedOfBlock)
     NoTypeExpected => pure NoTypeExpected
     ConditionExpected => pure ConditionExpected
+
+--------------------------------------------------------------------------------
+-- Pass B: where the value of a block or a branch comes from
+--------------------------------------------------------------------------------
 
 ||| Where a block's value comes from, for a diagnostic about that value: its tail expression, or the whole block when it has no tail.
 export

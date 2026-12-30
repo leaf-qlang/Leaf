@@ -18,7 +18,7 @@ import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ReferenceRules
 %default total
 
 --------------------------------------------------------------------------------
--- Pass B: joins
+-- Pass B: joins of types
 --------------------------------------------------------------------------------
 
 -- Joining a component may fix a variable that a later component holds, so going on with the
@@ -105,6 +105,10 @@ joinTypesAndReturnNothingIfIncompatible sourceSpan resolvedFirstAlternativeType 
       checkerState <- get
       joinTypesWithFuel checkerState.inferenceState.nextInferenceVariableId sourceSpan resolvedFirstAlternativeType resolvedSecondAlternativeType
 
+--------------------------------------------------------------------------------
+-- Pass B: joins of values
+--------------------------------------------------------------------------------
+
 ||| One value, not joined with any other yet. A value of type `!` decides nothing of the values
 ||| after it. As in Rust, that also holds for a name whose open type has become `!` before the
 ||| value is typed. So the caller resolves the type of an array element or a `break` value right
@@ -167,8 +171,9 @@ checkTypeFitsWithoutRecordingCoercions sourceSpan expectedType actualType = do
 ||| `&[T]` to `&[T]`. The coercions are recorded at the values' nodes, after those an earlier
 ||| join recorded there. Only the values themselves coerce, not a part of one, so `(&[T; n],)`
 ||| and `(&[T],)` do not join. Any other types join by joinTypesAndReturnNothingIfIncompatible.
-||| When every value is joined, the caller runs checkReborrowsOfCompletedJoin, and then
-||| recordReborrowsOfCompletedJoin for the elements of an array and for breaks.
+||| When all the elements of an array or all the breaks of a `loop` are joined, the caller runs
+||| checkReborrowsOfCompletedJoin, and then recordReborrowsOfCompletedJoin. The branches of an
+||| `if` need neither: a block moves its value out, so no reference is on the way to it.
 export
 joinValues : SourceSpan -> (earlierValues : ValuesJoinedSoFar) -> (laterValues : ValuesJoinedSoFar) -> StateT TypeCheckerState (Either CheckFailure) ValuesJoinedSoFar
 joinValues sourceSpan earlierValues laterValues = do
@@ -211,32 +216,35 @@ joinValues sourceSpan earlierValues laterValues = do
         Just commonType => pure (MkValuesJoinedSoFar commonType typeOfFirstValue (laterValues.values ++ earlierValuesThatMayExist))
         Nothing => reportTypeMismatch sourceSpan resolvedEarlierType resolvedLaterType
 
-||| Joins the first `break` value of a `loop` with a suggested type to that type, which
-||| `suggestedValues` holds without any value. As in Rust, a reference must be coerced to
-||| the suggested type, which only a later `break` may change: with `m`, `n: &mut i32` and
-||| `s: &i32`, `[m, loop { if c { break n; } break s; }]` joins to `&i32`, and
-||| `[m, loop { if c { break s; } break n; }]` is a TypeMismatch at `s`. For the same reason, a
-||| suggested type that was open when the `loop` began and has become `!` since then takes only a
-||| `!` or an open type: with an `x` of open type, `[x, loop { break [{ let _ = [&x, &return]; 1
+--------------------------------------------------------------------------------
+-- Pass B: joins of the `break` values of a `loop`
+--------------------------------------------------------------------------------
+
+||| Joins the first `break` value of a `loop` with a suggested type to that type. As in Rust, a
+||| reference must be coerced to the suggested type, which only a later `break` may change: with
+||| `m`, `n: &mut i32` and `s: &i32`, `[m, loop { if c { break n; } break s; }]` joins to `&i32`,
+||| and `[m, loop { if c { break s; } break n; }]` is a TypeMismatch at `s`. For the same reason,
+||| a suggested type that was open when the `loop` began and has become `!` since then takes only
+||| a `!` or an open type: with an `x` of open type, `[x, loop { break [{ let _ = [&x, &return]; 1
 ||| }]; }]` is a TypeMismatch at the inner array. Any other type joins by joinValues.
-export
-joinFirstBreakValueToSuggestedType : SourceSpan -> (suggestedValues : ValuesJoinedSoFar) -> (firstBreakValues : ValuesJoinedSoFar) -> StateT TypeCheckerState (Either CheckFailure) ValuesJoinedSoFar
-joinFirstBreakValueToSuggestedType sourceSpan suggestedValues firstBreakValues = do
-  resolvedSuggestedType <- resolveTcTypeThroughFixedVariables suggestedValues.commonType
-  resolvedBreakValueType <- resolveTcTypeThroughFixedVariables firstBreakValues.commonType
+joinFirstBreakValueToSuggestedType : (suggestedType : TcType) -> (breakValue : JoinedValue) -> (resolvedBreakValueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ValuesJoinedSoFar
+joinFirstBreakValueToSuggestedType suggestedType breakValue resolvedBreakValueType = do
+  resolvedSuggestedType <- resolveTcTypeThroughFixedVariables suggestedType
   case (resolvedSuggestedType, resolvedBreakValueType) of
     (TcNeverType, _) => do
-      unify sourceSpan TcNeverType resolvedBreakValueType
+      unify breakValue.span TcNeverType resolvedBreakValueType
       -- The break value has type `!` now, so it is left out and no later join coerces it.
-      pure (MkValuesJoinedSoFar resolvedSuggestedType suggestedValues.typeOfFirstValue [])
+      pure (MkValuesJoinedSoFar {commonType = resolvedSuggestedType} {typeOfFirstValue = suggestedType} {values = []})
     (TcReferenceType suggestedBorrowKind suggestedReferencedType, TcReferenceType breakBorrowKind breakReferencedType) => do
-      maybeCoercionsOfBreakValue <- coercionsBetweenReferences sourceSpan suggestedBorrowKind suggestedReferencedType breakBorrowKind breakReferencedType
+      maybeCoercionsOfBreakValue <- coercionsBetweenReferences breakValue.span suggestedBorrowKind suggestedReferencedType breakBorrowKind breakReferencedType
       case maybeCoercionsOfBreakValue of
         Just coercionsOfBreakValue => do
-          reborrowedBreakValues <- recordCoercionsAndMarkAsReborrowed suggestedBorrowKind coercionsOfBreakValue firstBreakValues.values
-          pure (MkValuesJoinedSoFar resolvedSuggestedType suggestedValues.typeOfFirstValue reborrowedBreakValues)
-        Nothing => reportTypeMismatch sourceSpan resolvedSuggestedType resolvedBreakValueType
-    _ => joinValues sourceSpan suggestedValues firstBreakValues
+          reborrowedBreakValues <- recordCoercionsAndMarkAsReborrowed suggestedBorrowKind coercionsOfBreakValue [breakValue]
+          pure (MkValuesJoinedSoFar {commonType = resolvedSuggestedType} {typeOfFirstValue = suggestedType} {values = reborrowedBreakValues})
+        Nothing => reportTypeMismatch breakValue.span resolvedSuggestedType resolvedBreakValueType
+    _ => do
+      let suggestedTypeWithoutValues = MkValuesJoinedSoFar {commonType = suggestedType} {typeOfFirstValue = suggestedType} {values = []}
+      joinValues breakValue.span suggestedTypeWithoutValues (joinedValuesOfOneValue breakValue resolvedBreakValueType)
 
 ||| Joins the first `break` value of a `loop` without a suggested type, whose open type
 ||| `noBreakValues` holds. As in Rust, the value decides that type at once. It may be the type
@@ -246,7 +254,10 @@ joinFirstBreakValueToSuggestedType sourceSpan suggestedValues firstBreakValues =
 ||| it, as joinFirstBreakValueToSuggestedType says: `e = loop { e = s; if c { break a; } break s;
 ||| };` is accepted. A value of type `!` decides nothing. Neither does one that holds a function
 ||| or a gate: a later one may need a greater effect, so the type of the whole `loop` decides.
-export
+||| The value's type counts as it is at the `break`: one that is still open there decides, also
+||| when it turns out to be a function later. With `h: fn()` and an `x` of open type, `let g =
+||| loop { if c { break x; } let _: classical fn() = x; break h; };` is a TypeMismatch at the
+||| `loop`.
 joinFirstBreakValueToOpenType : (noBreakValues : ValuesJoinedSoFar) -> (breakValue : JoinedValue) -> (resolvedBreakValueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ValuesJoinedSoFar
 joinFirstBreakValueToOpenType noBreakValues breakValue resolvedBreakValueType = do
   resolvedOpenType <- resolveTcTypeThroughFixedVariables noBreakValues.commonType
@@ -256,21 +267,43 @@ joinFirstBreakValueToOpenType noBreakValues breakValue resolvedBreakValueType = 
       unless (resolvedTypeHoldsFunctionValue resolvedBreakValueType) $
         checkValueFitsOrDecidesExpectedType breakValue.span breakValue.nodeId resolvedOpenType resolvedBreakValueType
       pure (joinedValuesOfOneValue breakValue resolvedBreakValueType)
-    _ => do
-      let suggestedValues = MkValuesJoinedSoFar {commonType = resolvedOpenType} {typeOfFirstValue = resolvedOpenType} {values = []}
-      joinFirstBreakValueToSuggestedType breakValue.span suggestedValues (joinedValuesOfOneValue breakValue resolvedBreakValueType)
+    _ => joinFirstBreakValueToSuggestedType resolvedOpenType breakValue resolvedBreakValueType
 
 ||| Joins a later `break` value of a `loop` to the ones before it, as joinValues says. While the
 ||| type of the earlier ones is still open as a whole, a value that holds a function or a gate
 ||| does not decide it, as in joinFirstBreakValueToOpenType: with `k: classical fn()` and `h:
 ||| fn()`, `let g = loop { if c { break return; } if c { break k; } break h; };` is accepted.
-export
 joinLaterBreakValue : (earlierBreakValues : ValuesJoinedSoFar) -> (breakValue : JoinedValue) -> (resolvedBreakValueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ValuesJoinedSoFar
 joinLaterBreakValue earlierBreakValues breakValue resolvedBreakValueType = do
   resolvedCommonType <- resolveTcTypeThroughFixedVariables earlierBreakValues.commonType
   case (resolvedCommonType, resolvedTypeHoldsFunctionValue resolvedBreakValueType) of
     (TcVariable GeneralTypeDomain _, True) => pure (joinedValuesOfOneValue breakValue resolvedBreakValueType)
     _ => joinValues breakValue.span earlierBreakValues (joinedValuesOfOneValue breakValue resolvedBreakValueType)
+
+||| Joins a `break` value, once it is typed, to the earlier ones of the innermost loop, which is a
+||| `loop`, and updates the entry of that `loop`. The break lets the `loop` finish unless its own
+||| value has diverged. A break inside the value belongs to the same `loop` and comes before this
+||| one, so the entry is read here and not before the value is typed.
+export
+joinBreakValueToInnermostLoop : (breakValue : JoinedValue) -> (breakValueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+joinBreakValueToInnermostLoop breakValue breakValueType = do
+  resolvedBreakValueType <- resolveTcTypeThroughFixedVariables breakValueType
+  checkerState <- get
+  let thisBreakLetsTheLoopFinish = not checkerState.inferenceState.currentPathDiverges
+  case checkerState.inferenceState.enclosingLoops of
+    ValueLoop earlierBreakValues expectedOfBreakValues aBreakHasBeenSeen anEarlierBreakLetsItFinish :: _ => do
+      breakValuesSoFar <-
+        case (aBreakHasBeenSeen, earlierBreakValues.typeOfFirstValue) of
+          (True, _) => joinLaterBreakValue earlierBreakValues breakValue resolvedBreakValueType
+          -- The `loop` has no suggested type.
+          (False, TcNeverType) => joinFirstBreakValueToOpenType earlierBreakValues breakValue resolvedBreakValueType
+          (False, suggestedType) => joinFirstBreakValueToSuggestedType suggestedType breakValue resolvedBreakValueType
+      popEnclosingLoop
+      pushEnclosingLoop $
+        ValueLoop breakValuesSoFar expectedOfBreakValues
+          {aBreakHasBeenSeen = True}
+          {aBreakLetsItFinish = anEarlierBreakLetsItFinish || thisBreakLetsTheLoopFinish}
+    _ => unreachable __FILE__ {function = "joinBreakValueToInnermostLoop"} {reason = "a break value belongs to a loop, whose entry stays the innermost one while the value is typed"}
 
 ||| Checks a `loop` of which a tuple or an array type with an open part is expected, once its
 ||| `break` values are joined. As in Rust, the first `break` value decides the open part.
@@ -284,6 +317,10 @@ checkFirstBreakValueFitsExpectedTypeWithOpenPart loopSpan expectedTypeWithOpenPa
   resolvedLoopType <- resolveTcTypeThroughFixedVariables loopType
   unless (resolvedTypeHoldsFunctionValue resolvedLoopType) $
     checkTypeFitsWithoutRecordingCoercions loopSpan expectedTypeWithOpenPart typeOfFirstBreakValue
+
+--------------------------------------------------------------------------------
+-- Pass B: reborrows of joined values
+--------------------------------------------------------------------------------
 
 ||| Records the borrow check of each reborrow that joinValues made, once all the values are
 ||| joined; writeback runs it (see checkMutableBorrowThroughReferences). As in Rust,

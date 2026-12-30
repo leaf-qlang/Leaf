@@ -61,21 +61,26 @@ record ValuesJoinedSoFar where
   typeOfFirstValue : TcType
   values           : List JoinedValue
 
-||| A loop around the code that is checked. A `loop` has a suggested type when a known type, or
-||| a reference type with an open part, is expected of it, or when it is joined with values
-||| before it, whose first one has that type, unless that is `!`. The first `break` value must fit
-||| the suggested type, and a later one may still change it. Any other `loop` begins with an open
-||| type, and `!` as the type of its first value. The open type is the one expected of the `loop`
-||| where that is still open as a whole, and a new one otherwise. The first `break` value decides
-||| it, for the code after the `break` and for the rest of a `break` value around it, unless the
-||| value holds a function or a gate (see joinFirstBreakValueToOpenType).
+||| A loop around the code that is checked: a UnitLoop for a `while` or a `for`, and a ValueLoop
+||| for a `loop`.
 |||
-||| The TypeExpectation of a `loop` is what inferBreakType expects of each `break` value. It
-||| holds the suggested type as it was when the `loop` began, so a part that was open then is
-||| still seen to be one. It is `NoTypeExpected` when the `loop` has no suggested type, and when
-||| the type of the values before it says nothing about the parts of a value, as when it is
-||| still open as a whole (see inferLaterJoinedValue). It is `ConditionExpected` for a `loop` in
-||| a condition.
+||| `breakValues` holds the `break` values joined so far. Before the first `break` it holds no
+||| value, but already a type for them, of one of two kinds:
+|||   - A suggested type, which is also given as the type of the first value. A `loop` has one when
+|||     a known type, or a reference type with an open part, is expected of it, or when it is
+|||     joined with values before it, whose first one has that type, unless that is `!`. The first
+|||     `break` value must fit the suggested type, and a later one may still change it.
+|||   - An open type, with `!` as the type of the first value. It is the type expected of the
+|||     `loop` where that is still open as a whole, and a new one otherwise. The first `break`
+|||     value decides it, for the code after the `break` and for the rest of a `break` value
+|||     around it, unless the value holds a function or a gate (see
+|||     joinFirstBreakValueToOpenType).
+|||
+||| `expectedOfBreakValues` is what inferBreakType expects of each `break` value. It holds the
+||| suggested type as it was when the `loop` began, so a part that was open then is still seen to
+||| be one. It is `NoTypeExpected` when the `loop` has no suggested type, and when the type of the
+||| values before it says nothing about the parts of a value, as when it is still open as a whole
+||| (see inferLaterJoinedValue). It is `ConditionExpected` for a `loop` in a condition.
 |||
 ||| `aBreakLetsItFinish` is True once the `loop` has had a break that lets it finish: as in
 ||| Rust, any break whose own value finishes, even one after a `return`. A `while` or a `for`

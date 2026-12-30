@@ -411,6 +411,10 @@ reportCouldNotInferOperandType variableId = do
   reportSpan <- reportSpanOfOpenGeneralVariable variableId
   liftTypeError (CannotInferType reportSpan)
 
+--------------------------------------------------------------------------------
+-- Pass B: types that are still open
+--------------------------------------------------------------------------------
+
 ||| Whether an operand's type is known well enough for an operation to apply its rule: False
 ||| for a general variable that is still open, and for a reference to one, since an operator
 ||| may read through a reference. An open `{integer}` or `{float}` variable counts as known.

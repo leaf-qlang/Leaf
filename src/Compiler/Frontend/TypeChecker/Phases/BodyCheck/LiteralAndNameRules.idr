@@ -23,8 +23,7 @@ import Compiler.Frontend.TypeChecker.TypeError
 -- Pass B: literals and names
 --------------------------------------------------------------------------------
 
-||| The primitive an expected type resolves to, which checking mode passes to a literal.
-export
+-- The primitive that an expected type resolves to, if it is one.
 resolvedExpectedPrimitive : (expected : TcType) -> StateT TypeCheckerState (Either CheckFailure) (Maybe TypPrimName)
 resolvedExpectedPrimitive expectedType = do
   resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType

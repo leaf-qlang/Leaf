@@ -48,7 +48,8 @@ typeBorrow borrowSpan borrowKind borrowedType = do
           borrowedTypeIsKnown <- typeHoldsNoOpenGeneralVariable resolvedBorrowedType
           pure (if borrowedTypeIsKnown then GivesType referenceType else GivesTypeToConfirm referenceType)
 
--- What expectedTypeOfBorrowedOperand returns once it knows the expected referenced type.
+-- The type that typeExpectationOfBorrowedOperand expects of the operand, if any, once it knows
+-- the expected referenced type.
 operandTypeFromExpectedReferencedType : (resolvedReferencedType : TcType) -> (operand : ResolvedExpr) -> Maybe TcType
 operandTypeFromExpectedReferencedType resolvedReferencedType operand@(MkAstNode _ _ operandNode) =
   if resolvedTypeHoldsOwnedQbit resolvedReferencedType
@@ -70,7 +71,7 @@ operandTypeFromExpectedReferencedType resolvedReferencedType operand@(MkAstNode 
       (ExprMatch _, _) => notImplemented __FILE__ {function = "operandTypeFromExpectedReferencedType"} {feature = "match"}
       _ => Nothing
 
-||| What is expected of a borrow's operand where `expectedType` is expected of the borrow.
+||| What is expected of a borrow's operand where `expected` is expected of the borrow.
 ||| As in Rust, the operand is not coerced itself and keeps its own type, but an operand that
 ||| builds a new value takes the expected types of its parts, so that each part may be
 ||| coerced: with `&[&[i32]]` expected, both elements of `&[&[1, 2], &[3]]` become `&[i32]`.
@@ -80,18 +81,23 @@ operandTypeFromExpectedReferencedType resolvedReferencedType operand@(MkAstNode 
 ||| does the same for its own operand: `& &[1, 2]` is a `& &[i32; 2]`, and no `& &[i32]`.
 ||| Nothing is expected of any other operand, a place above all, nor of an operand whose
 ||| expected type holds an open general variable, which the operand's first part would fix,
-||| or an owned qubit, whose quantum usage no referenced type states.
+||| or an owned qubit, whose quantum usage no referenced type states. In a condition, nothing is
+||| expected of the operand either, since no reference is a condition.
 export
-expectedTypeOfBorrowedOperand : (expectedType : TcType) -> (operand : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
-expectedTypeOfBorrowedOperand expectedType operand = do
-  resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
-  expectedTypeIsKnown <- typeHoldsNoOpenGeneralVariable resolvedExpectedType
-  case resolvedExpectedType of
-    TcReferenceType _ resolvedReferencedType =>
-      if expectedTypeIsKnown
-        then pure (maybe NoTypeExpected TypeExpected (operandTypeFromExpectedReferencedType resolvedReferencedType operand))
-        else pure NoTypeExpected
-    _ => pure NoTypeExpected
+typeExpectationOfBorrowedOperand : (expected : TypeExpectation) -> (operand : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
+typeExpectationOfBorrowedOperand expected operand =
+  case expected of
+    TypeExpected expectedType => do
+      resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
+      expectedTypeIsKnown <- typeHoldsNoOpenGeneralVariable resolvedExpectedType
+      case resolvedExpectedType of
+        TcReferenceType _ resolvedReferencedType =>
+          if expectedTypeIsKnown
+            then pure (maybe NoTypeExpected TypeExpected (operandTypeFromExpectedReferencedType resolvedReferencedType operand))
+            else pure NoTypeExpected
+        _ => pure NoTypeExpected
+    NoTypeExpected => pure NoTypeExpected
+    ConditionExpected => pure NoTypeExpected
 
 --------------------------------------------------------------------------------
 -- Pass B: places reached through references
