@@ -77,13 +77,6 @@ runTcTypeTests = runTests $ Test.do
 
   -- References
 
-  test "a type holds a reference that it is or that a value of it holds" $
-    typesWithWrongAnswer resolvedTypeHoldsReference True (ref i32 :: refMut i32 :: typesThatHoldByValue (ref i32) ++ typesThatHoldByValue (refMut i32))
-      `shouldBe` []
-
-  test "a type holds no reference in a function's signature or in a plain type" $
-    typesWithWrongAnswer resolvedTypeHoldsReference False (typesOfFunctionsOver (ref i32) ++ plainTypes) `shouldBe` []
-
   test "a `&mut` and a shared reference that reaches a qubit are exclusive, wherever a value holds them" $
     typesWithWrongAnswer resolvedTypeHoldsExclusiveReference True
       (refMut i32 :: qbitRef :: ref qbitRef :: ref (slice qbitRef) :: ref (tuple [i32, linearQbit]) :: typesThatHoldByValue (refMut i32) ++ typesThatHoldByValue qbitRef)
@@ -108,9 +101,9 @@ runTcTypeTests = runTests $ Test.do
     ( map show (partsHeldByValue (gateType 1 2 EffectUnitary))
     , typesWithWrongAnswer resolvedTypeHoldsFunctionValue True (gateType 1 2 EffectUnitary :: typesThatHoldByValue (gateType 1 2 EffectUnitary))
     , map (\question => question (gateType 1 2 EffectUnitary))
-        [ resolvedTypeHoldsOwnedQbit, resolvedTypeHoldsQbitEvenBehindReferences, resolvedTypeHoldsReference
+        [ resolvedTypeHoldsOwnedQbit, resolvedTypeHoldsQbitEvenBehindReferences
         , resolvedTypeHoldsExclusiveReference, isJust . firstSliceTypeHeldByValue ] )
-      `shouldBe` ([], [], [False, False, False, False, False])
+      `shouldBe` ([], [], [False, False, False, False])
 
   -- Slices
 

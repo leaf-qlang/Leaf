@@ -174,17 +174,6 @@ resolvedTypeHoldsQbitEvenBehindReferences resolvedType =
     recur : TcType -> Bool
     recur componentType = resolvedTypeHoldsQbitEvenBehindReferences (assert_smaller resolvedType componentType)
 
-||| Whether a resolved type holds a reference: it is one, or a value of it has one as a part.
-export
-resolvedTypeHoldsReference : (resolvedType : TcType) -> Bool
-resolvedTypeHoldsReference resolvedType =
-  case resolvedType of
-    TcReferenceType _ _ => True
-    _ => any recur (partsHeldByValue resolvedType)
-  where
-    recur : TcType -> Bool
-    recur componentType = resolvedTypeHoldsReference (assert_smaller resolvedType componentType)
-
 ||| Whether a resolved type holds a function value or a gate, one that is not behind a reference.
 export
 resolvedTypeHoldsFunctionValue : (resolvedType : TcType) -> Bool
