@@ -116,6 +116,7 @@ checkOperandOfNegationOrLogicalNot expectedOfOperation (MkAstNode operandInfo _ 
       case expectedOfOperation of
         NoTypeExpected => pure ()
         TypeExpected expectedType => checkValueFitsOrDecidesExpectedType operandInfo.span operandInfo.nodeId expectedType operandType
+        OpenTypeExpected _ => pure ()
         ConditionExpected => giveExpectedTypeToOpenType operandInfo.span (TcPrimitiveType TypPrimBool) operandType
         TupleExpected _ => pure ()
         ArrayExpected _ => pure ()
@@ -126,6 +127,7 @@ checkOperandOfNegationOrLogicalNot expectedOfOperation (MkAstNode operandInfo _ 
       case expectedOfOperation of
         NoTypeExpected => pure ()
         TypeExpected _ => pure ()
+        OpenTypeExpected _ => pure ()
         ConditionExpected => do
           checkValueWhereConditionIsExpected operandInfo.span operandType
           giveExpectedTypeToOpenType operandInfo.span (TcPrimitiveType TypPrimBool) operandType
@@ -137,6 +139,7 @@ checkOperandOfNegationOrLogicalNot expectedOfOperation (MkAstNode operandInfo _ 
       case expectedOfOperation of
         NoTypeExpected => pure ()
         TypeExpected _ => pure ()
+        OpenTypeExpected _ => pure ()
         ConditionExpected => do
           checkValueWhereConditionIsExpected operandInfo.span operandType
           giveExpectedTypeToOpenType operandInfo.span (TcPrimitiveType TypPrimBool) operandType
@@ -176,44 +179,135 @@ checkOperandOfNegationOrLogicalNot expectedOfOperation (MkAstNode operandInfo _ 
 -- Pass B: types expected of the parts of an `if`, a `loop` or a block
 --------------------------------------------------------------------------------
 
-||| What is expected of the branches of an `if` of which `expected` is expected. An open part of
-||| a type is a hole for them: checking them in turn would fix that part to the first one's type,
-||| where a join finds the type they share (for functions, with the least effect that allows them
-||| all). The other parts are expected of them, and the branches are then joined: with an `x` whose
-||| type is open and `s: &[i32]`, `t = if c { (x, &[1]) } else { (x, &[1, 2]) };` is accepted after
-||| `let mut t = (x, s);`.
-|||
-||| A type that is expected only in part may still hold open parts, which become holes too: with
-||| `k: classical fn()` and `h: fn()`, `[(h, []), if c { (h, [k; 0]) } else { (h, [h; 0]) }]` is
-||| accepted in either order of the branches. The first element leaves a hole for its function, and
-||| the element type of its `[]` is open.
+||| Whether a type is expected that is still open as a whole, so that other code decides it.
+export
+expectedTypeIsOpenAsAWhole : (expected : TypeExpectation) -> StateT TypeCheckerState (Either CheckFailure) Bool
+expectedTypeIsOpenAsAWhole expected =
+  case expected of
+    TypeExpected expectedType => typeIsOpenAsAWhole expectedType
+    OpenTypeExpected expectedType => typeIsOpenAsAWhole expectedType
+    NoTypeExpected => pure False
+    ConditionExpected => pure False
+    TupleExpected _ => pure False
+    ArrayExpected _ => pure False
+    SliceElementsExpected _ => pure False
+  where
+    typeIsOpenAsAWhole : (expectedType : TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
+    typeIsOpenAsAWhole expectedType = do
+      resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
+      pure $ case resolvedExpectedType of
+        TcVariable GeneralTypeDomain _ => True
+        _ => False
+
+||| What is expected of the branches of an `if` of which `expected` is expected. Where that type is
+||| open as a whole, nothing is expected of them: checking them in turn would fix it to the first
+||| one's type, where a join finds the type they share (for functions, with the least effect that
+||| allows them all). A type with an open part is expected of them part by part, and they are joined
+||| as well. The first branch decides the open parts, as typeExpectationWithOpenParts says, and
+||| typeExpectationOfNextJoinedValue says what a later one takes.
 export
 typeExpectationOfBranches : (expected : TypeExpectation) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
-typeExpectationOfBranches expected =
+typeExpectationOfBranches expected = do
+  expectedTypeIsOpen <- expectedTypeIsOpenAsAWhole expected
+  if expectedTypeIsOpen
+    then pure NoTypeExpected
+    else typeExpectationOfPart expected
+  where
+    typeExpectationOfPart : (expectedOfPart : TypeExpectation) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
+    typeExpectationOfPart expectedOfPart =
+      case expectedOfPart of
+        TypeExpected expectedType => typeExpectationWithOpenParts (const False) <$> resolveTcTypeThroughFixedVariables expectedType
+        OpenTypeExpected expectedType => typeExpectationWithOpenParts (const False) <$> resolveTcTypeThroughFixedVariables expectedType
+        NoTypeExpected => pure NoTypeExpected
+        ConditionExpected => pure ConditionExpected
+        TupleExpected expectedOfComponents =>
+          TupleExpected <$> traverse (\expectedOfComponent => typeExpectationOfPart (assert_smaller expectedOfComponents expectedOfComponent)) expectedOfComponents
+        ArrayExpected expectedOfElements => ArrayExpected <$> typeExpectationOfPart expectedOfElements
+        SliceElementsExpected expectedOfElements => SliceElementsExpected <$> typeExpectationOfPart expectedOfElements
+
+||| `expected` with a hole for each part that is still open. With `k: classical fn()` and `h: fn()`,
+||| `[(h, []), if c { (h, [k; 0]) } else { (h, [h; 0]) }]` is accepted in either order of the
+||| branches: the element type of `[]` is open, and the first branch does not decide it, since its
+||| own element type is a function, which is joined with that of the second one.
+export
+typeExpectationWithHolesForOpenParts : (expected : TypeExpectation) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
+typeExpectationWithHolesForOpenParts expected =
   case expected of
-    TypeExpected expectedType => do
-      resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
-      pure (typeExpectationWithHoles resolvedTypeHoldsOpenGeneralVariable resolvedExpectedType)
+    TypeExpected expectedType => typeExpectationWithHoles resolvedTypeHoldsOpenGeneralVariable <$> resolveTcTypeThroughFixedVariables expectedType
+    OpenTypeExpected expectedType => typeExpectationWithHoles resolvedTypeHoldsOpenGeneralVariable <$> resolveTcTypeThroughFixedVariables expectedType
     NoTypeExpected => pure NoTypeExpected
     ConditionExpected => pure ConditionExpected
     TupleExpected expectedOfComponents =>
-      TupleExpected <$> traverse (\expectedOfComponent => typeExpectationOfBranches (assert_smaller expectedOfComponents expectedOfComponent)) expectedOfComponents
-    ArrayExpected expectedOfElements => ArrayExpected <$> typeExpectationOfBranches expectedOfElements
-    SliceElementsExpected expectedOfElements => SliceElementsExpected <$> typeExpectationOfBranches expectedOfElements
+      TupleExpected <$> traverse (\expectedOfComponent => typeExpectationWithHolesForOpenParts (assert_smaller expectedOfComponents expectedOfComponent)) expectedOfComponents
+    ArrayExpected expectedOfElements => ArrayExpected <$> typeExpectationWithHolesForOpenParts expectedOfElements
+    SliceElementsExpected expectedOfElements => SliceElementsExpected <$> typeExpectationWithHolesForOpenParts expectedOfElements
+
+||| What is expected of the next one of several joined values, where `expectedOfValues` is expected
+||| of all of them, only in part, and `typeOfFirstValue` is the type of the first one, or `!` before
+||| it. A first value decides the open parts, except one where it holds a function, which is a hole
+||| for a later value, as fillHolesWithTypeOfFirstValue says. A first value of type `!` or of an open
+||| type decides nothing, so the next one counts as the first.
+export
+typeExpectationOfNextJoinedValue : (expectedOfValues : TypeExpectation) -> (typeOfFirstValue : TcType) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
+typeExpectationOfNextJoinedValue expectedOfValues typeOfFirstValue = do
+  resolvedTypeOfFirstValue <- resolveTcTypeThroughFixedVariables typeOfFirstValue
+  case resolvedTypeOfFirstValue of
+    TcNeverType => pure expectedOfValues
+    TcVariable GeneralTypeDomain _ => pure expectedOfValues
+    _ => do
+      expectedWithHoles <- typeExpectationWithHolesForOpenParts expectedOfValues
+      pure (fillHolesWithTypeOfFirstValue expectedWithHoles resolvedTypeOfFirstValue)
 
 ||| What is expected of the next branch of an `if`, where `expectedOfBranches` is expected of all
-||| of them and `typeOfFirstBranch` is the type of the first one, or `!` before it. A type that is
-||| expected only in part takes the type of the first branch where nothing else is expected, as
-||| fillHolesWithTypeOfFirstValue says. That type is resolved anew for each branch, since the one
-||| before may have decided an open part of it.
+||| of them and `typeOfFirstBranch` is the type of the first one, or `!` before it, as
+||| typeExpectationOfNextJoinedValue says. Both are resolved anew for each `if` of a chain, since the
+||| branch before may have decided an open part of them.
 export
 typeExpectationOfNextBranch : (expectedOfBranches : TypeExpectation) -> (typeOfFirstBranch : TcType) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
 typeExpectationOfNextBranch expectedOfBranches typeOfFirstBranch =
   case expectedOfBranches of
     NoTypeExpected => pure NoTypeExpected
     _ => do
-      resolvedTypeOfFirstBranch <- resolveTcTypeThroughFixedVariables typeOfFirstBranch
-      pure (fillHolesWithTypeOfFirstValue expectedOfBranches resolvedTypeOfFirstBranch)
+      resolvedExpectedOfBranches <- resolveTypeExpectationThroughFixedVariables expectedOfBranches
+      typeExpectationOfNextJoinedValue resolvedExpectedOfBranches typeOfFirstBranch
+
+||| Whether a part of a value leaves the type open that is expected of it. A function or a gate
+||| does, since it may be joined with another one, to the least effect that allows both, and so does
+||| an owned qubit, since the type may be that of a borrow's operand, which states no quantum usage.
+export
+partLeavesExpectedTypeOpen : (partType : TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
+partLeavesExpectedTypeOpen partType = do
+  resolvedPartType <- resolveTcTypeThroughFixedVariables partType
+  pure (resolvedTypeHoldsFunctionValue resolvedPartType || resolvedTypeHoldsOwnedQbit resolvedPartType)
+
+||| Lets a value that is typed decide the open parts of a type that is expected of it only in part,
+||| for the code after it: with `p: [usize; 1]`, `b: [&[i32]; 1]` and a `k` whose type is open, after
+||| `let mut t = ([k], b[k]);`, the `p` in `t = if c { (p, &[1]) } else { (p, &[1, 2]) };` decides
+||| the type of `k`, and so the one expected of `&[1]`. As in Rust, a part that does not fit is a
+||| TypeMismatch at the value. A part of type `!` decides nothing, and neither does a function or an
+||| owned qubit, as partLeavesExpectedTypeOpen says.
+export
+decideOpenPartsOfExpectedType : (valueSpan : SourceSpan) -> (expected : TypeExpectation) -> (valueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+decideOpenPartsOfExpectedType valueSpan expected valueType = do
+  resolvedValueType <- resolveTcTypeThroughFixedVariables valueType
+  case (expected, resolvedValueType) of
+    (_, TcNeverType) => pure ()
+    (TypeExpected expectedType, _) => decideOpenPartsOfType expectedType resolvedValueType
+    (OpenTypeExpected expectedType, _) => decideOpenPartsOfType expectedType resolvedValueType
+    (TupleExpected expectedOfComponents, TcTupleType componentTypes) =>
+      when (length expectedOfComponents == length componentTypes) $
+        traverse_
+          (\(expectedOfComponent, componentType) => decideOpenPartsOfExpectedType valueSpan (assert_smaller expected expectedOfComponent) componentType)
+          (zip expectedOfComponents componentTypes)
+    (ArrayExpected expectedOfElements, TcArrayType elementType _) => decideOpenPartsOfExpectedType valueSpan (assert_smaller expected expectedOfElements) elementType
+    _ => pure ()
+  where
+    decideOpenPartsOfType : (expectedType : TcType) -> (resolvedTypeOfPart : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+    decideOpenPartsOfType expectedType resolvedTypeOfPart = do
+      expectedTypeIsKnown <- typeHoldsNoOpenGeneralVariable expectedType
+      expectedTypeIsLeftOpen <- partLeavesExpectedTypeOpen resolvedTypeOfPart
+      unless (expectedTypeIsKnown || expectedTypeIsLeftOpen) $
+        unify valueSpan expectedType resolvedTypeOfPart
 
 ||| The type of the first branch of an `if` for the branches after a `then` block of type
 ||| `thenType`. `typeOfFirstBranch` is that type before the block, or `!` when there is none. It
@@ -229,8 +323,8 @@ typeOfFirstBranchAfterThenBlock typeOfFirstBranch thenType = do
     _ => typeOfFirstBranch
 
 ||| What is expected of the `break` values of a `loop` of which `expected` is expected, when no type
-||| is suggested to it or the suggested one is expected only in part: what is expected of the
-||| branches of an `if`, but, as in Rust, the elements of an expected slice do not reach them.
+||| is suggested to it: what is expected of the branches of an `if`, but, as in Rust, the elements of
+||| an expected slice do not reach them.
 export
 typeExpectationOfBreakValues : (expected : TypeExpectation) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
 typeExpectationOfBreakValues expected =
@@ -252,6 +346,7 @@ suggestedTypeOfLoop expected =
       pure $ case resolvedExpectedType of
         TcReferenceType _ _ => Just resolvedExpectedType
         _ => if resolvedTypeHoldsOpenGeneralVariable resolvedExpectedType then Nothing else Just resolvedExpectedType
+    OpenTypeExpected _ => pure Nothing
     NoTypeExpected => pure Nothing
     ConditionExpected => pure Nothing
     TupleExpected _ => pure Nothing
@@ -270,22 +365,6 @@ breakValueMustFitExpectedType expectedType =
     TcReferenceType _ _ => False
     _ => not (resolvedTypeHoldsOpenGeneralVariable expectedType)
 
-||| Whether a type is expected that is still open as a whole, so that other code decides it.
-export
-expectedTypeIsOpenAsAWhole : (expected : TypeExpectation) -> StateT TypeCheckerState (Either CheckFailure) Bool
-expectedTypeIsOpenAsAWhole expected =
-  case expected of
-    TypeExpected expectedType => do
-      resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
-      pure $ case resolvedExpectedType of
-        TcVariable GeneralTypeDomain _ => True
-        _ => False
-    NoTypeExpected => pure False
-    ConditionExpected => pure False
-    TupleExpected _ => pure False
-    ArrayExpected _ => pure False
-    SliceElementsExpected _ => pure False
-
 ||| What is expected of the final expression of a block of which `expectedOfBlock` is expected,
 ||| once the statements of the block are checked. A statement may decide a type that was open as
 ||| a whole before the block, as a `break` of the loop around it does. That type is then expected
@@ -299,6 +378,7 @@ typeExpectationOfBlockTail expectedOfBlock expectedTypeWasOpenBeforeBlock =
     TypeExpected expectedType => do
       resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
       pure (if expectedTypeWasOpenBeforeBlock && resolvedTypeHoldsFunctionValue resolvedExpectedType then NoTypeExpected else expectedOfBlock)
+    OpenTypeExpected _ => pure expectedOfBlock
     NoTypeExpected => pure NoTypeExpected
     ConditionExpected => pure ConditionExpected
     TupleExpected _ => pure expectedOfBlock

@@ -84,8 +84,9 @@ record ValuesJoinedSoFar where
 ||| be one. It is `NoTypeExpected` when nothing is expected of the `loop`, and when the type that is
 ||| expected, or that of the values before it, says nothing about the parts of a value, as when it
 ||| is still open as a whole (see inferLaterJoinedValue). It is a type only in part when that type
-||| has parts that are not expected of a value, such as an open part or a function. It is
-||| `ConditionExpected` for a `loop` in a condition.
+||| has parts that are not expected of a value, such as a function, or an open part, which the first
+||| value decides (see typeExpectationWithOpenParts). It is `ConditionExpected` for a `loop` in a
+||| condition.
 |||
 ||| `aBreakLetsItFinish` is True once the `loop` has had a break that lets it finish: as in
 ||| Rust, any break whose own value finishes, even one after a `return`. A `while` or a `for`

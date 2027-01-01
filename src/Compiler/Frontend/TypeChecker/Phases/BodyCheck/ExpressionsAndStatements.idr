@@ -110,6 +110,42 @@ coerceExpressionToExpectedType expectedType typedExpression@(MkAstNode expressio
             recordAccessThroughReferencesCheck (MutableBorrowThroughReferencesCheck expressionInfo.span referenceTypesReborrowedThrough)
         _ => pure ()
 
+||| Lets a typed part of a value that is joined with others decide `openExpectedType`, the type
+||| expected of the part, which is still open as a whole. The part is coerced to that type, as in
+||| Rust, and the result is the type that the part then has. A function, a gate or an owned qubit
+||| decides nothing and keeps its own type, as partLeavesExpectedTypeOpen says. So, unlike in Rust,
+||| with `k: classical fn()`, `h: fn()` and a `y` whose type is open, after `let mut e = (y, 1);`,
+||| `e = if c { (k, 1) } else { (h, 1) };` is accepted.
+decideOpenTypeExpectedOfPart : (openExpectedType : TcType) -> (typedPart : ResolvedExpr) -> (partType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
+decideOpenTypeExpectedOfPart openExpectedType typedPart partType = do
+  expectedTypeIsLeftOpen <- partLeavesExpectedTypeOpen partType
+  if expectedTypeIsLeftOpen
+    then do
+      ignore (applyTypingRule (ValueHeldByValueRule typedPart.astInfo.span partType))
+      pure partType
+    else do
+      coerceExpressionToExpectedType openExpectedType typedPart partType
+      pure openExpectedType
+
+||| What is expected of the next `break` value of a `loop`, where `expectedOfBreakValues` is expected
+||| of all of them only in part, as typeExpectationOfNextJoinedValue says. It is NoTypeExpected where
+||| a type is expected of them as a whole or not at all. While no earlier value counts as the first
+||| one, what is known of the type of the `loop` decides the open parts first: a value of open type
+||| has that type, which other code may have decided since. An array type that the first value gives
+||| to a hole is hidden from a repetition, as hideArrayTypesInFilledHolesFromRepetitions says.
+partialTypeExpectationOfNextBreakValue : (breakValueSpan : SourceSpan) -> (expectedOfBreakValues : TypeExpectation) -> (earlierBreakValues : ValuesJoinedSoFar) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
+partialTypeExpectationOfNextBreakValue breakValueSpan expectedOfBreakValues earlierBreakValues =
+  case expectedOfBreakValues of
+    NoTypeExpected => pure NoTypeExpected
+    ConditionExpected => pure NoTypeExpected
+    TypeExpected _ => pure NoTypeExpected
+    _ => do
+      case earlierBreakValues.typeOfFirstValue of
+        TcNeverType => decideOpenPartsOfExpectedType breakValueSpan expectedOfBreakValues earlierBreakValues.commonType
+        _ => pure ()
+      expectedWithFilledHoles <- typeExpectationOfNextJoinedValue expectedOfBreakValues earlierBreakValues.typeOfFirstValue
+      hideArrayTypesInFilledHolesFromRepetitions breakValueSpan expectedOfBreakValues expectedWithFilledHoles
+
 --------------------------------------------------------------------------------
 -- Pass B: expressions and statements
 --------------------------------------------------------------------------------
@@ -558,19 +594,38 @@ mutual
   ||| an array, a repeated element, the first or only endpoint of a range, the first argument of
   ||| a math function and the value that a `for` iterates. Where a type is expected of the
   ||| expression, it has that type, to which it may be coerced. Where a type is expected only in
-  ||| part, the expression keeps its own type, whose parts fit the expected ones.
+  ||| part, the expression keeps its own type, whose parts fit the expected ones, and decides the
+  ||| parts that are still open, as decideOpenPartsOfExpectedType says.
+  |||
+  ||| A part that is expected as an OpenTypeExpected is decided by the expression too, as
+  ||| decideOpenTypeExpectedOfPart says. The part before may have decided the operand types of earlier
+  ||| operations, and one of these a type that is still open here, so they are completed first.
   inferSizedExpression : (expected : TypeExpectation) -> ResolvedExpr -> StateT TypeCheckerState (Either CheckFailure) TcType
   inferSizedExpression expected expression =
     case expected of
       TypeExpected expectedType => do
         checkExpression expectedType expression
         pure expectedType
-      _ => do
-        expressionType <-
-          case expected of
-            NoTypeExpected => inferExpressionWhereOpenTypeIsExpected expression
-            _ => inferExpression expected expression
+      OpenTypeExpected expectedType => do
+        completePendingOperations
+        expectedTypeIsStillOpen <- expectedTypeIsOpenAsAWhole expected
+        if expectedTypeIsStillOpen
+          then do
+            expressionType <- inferExpression (TypeExpected expectedType) expression
+            decideOpenTypeExpectedOfPart expectedType expression expressionType
+          else do
+            checkExpression expectedType expression
+            pure expectedType
+      NoTypeExpected => do
+        expressionType <- inferExpressionWhereOpenTypeIsExpected expression
         ignore (applyTypingRule (ValueHeldByValueRule expression.astInfo.span expressionType))
+        pure expressionType
+      -- A type is expected of the expression only in part.
+      _ => do
+        completePendingOperations
+        expressionType <- inferExpression expected expression
+        ignore (applyTypingRule (ValueHeldByValueRule expression.astInfo.span expressionType))
+        decideOpenPartsOfExpectedType expression.astInfo.span expected expressionType
         pure expressionType
 
   ||| When a type is expected of the elements, each of them is checked against it. Otherwise
@@ -581,7 +636,7 @@ mutual
   ||| element is typed, as joinedValuesOfOneValue requires.
   |||
   ||| The elements are also joined when a type is expected of them only in part. It is then
-  ||| expected of each element, and, as fillHolesWithTypeOfFirstValue says, a later one takes the
+  ||| expected of each element, and, as typeExpectationOfNextJoinedValue says, a later one takes the
   ||| type of the first one where nothing else is expected.
   inferArrayType : (expected : TypeExpectation) -> (arrayInfo : AstInfo) -> (elements : List ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TcType
   inferArrayType expected arrayInfo elements = do
@@ -610,8 +665,7 @@ mutual
                         -- As in inferLaterJoinedValue, a value before may have decided the type of
                         -- an operation in the first one.
                         completePendingOperations
-                        resolvedTypeOfFirstValue <- resolveTcTypeThroughFixedVariables elementsJoinedSoFar.typeOfFirstValue
-                        let expectedWithFilledHoles = fillHolesWithTypeOfFirstValue expectedOfElements resolvedTypeOfFirstValue
+                        expectedWithFilledHoles <- typeExpectationOfNextJoinedValue expectedOfElements elementsJoinedSoFar.typeOfFirstValue
                         expectedOfLaterElement <- hideArrayTypesInFilledHolesFromRepetitions laterElement.astInfo.span expectedOfElements expectedWithFilledHoles
                         inferExpression expectedOfLaterElement (assert_smaller elements laterElement)
                   ignore (applyTypingRule (ValueHeldByValueRule laterElement.astInfo.span laterElementType))
@@ -709,9 +763,12 @@ mutual
   |||     earlier value has type `!`: with `k: classical fn()` and `h: fn()`, `let g = loop { if c
   |||     { break return; } break loop { if c { break k; } break h; }; };` is accepted.
   |||   - Where that is a type only in part, the values are joined as well. It is expected of each
-  |||     value. Where nothing else is expected, a later one takes the type of the first one, as
-  |||     fillHolesWithTypeOfFirstValue says, and, while every earlier one has type `!` or an open
-  |||     type, what is known of the type of the loop, as fillHolesWithDecidedPartsOfLoopType says.
+  |||     value. The first one decides its open parts, unless other code did, and a later one takes
+  |||     the type of the first one where nothing else is expected, as
+  |||     typeExpectationOfNextJoinedValue says. While every earlier value has type `!` or an open
+  |||     type, what is known by now of the type of the loop decides the open parts first: with `y`
+  |||     and `z` of open type, after `let mut e = &[y];`, `e = &loop { if c { break z; } let _:
+  |||     [&[i32]; 1] = z; break [&[1]]; };` is accepted.
   |||   - In a condition, checkValueWhereConditionIsExpected checks each value, and the values are
   |||     then joined. Once the earlier ones are `bool`, a later one can only be a `bool` too, so it
   |||     is checked against that type, as in Rust: `if loop { if c { break true; } break loop {
@@ -740,6 +797,8 @@ mutual
           Nothing => pure TcNeverType
           Just _ => liftTypeError (BreakValueInUnitLoop breakInfo.span)
       ValueLoop earlierBreakValues expectedOfBreakValues aBreakHasBeenSeen _ :: _ => do
+        let breakValueSpan = maybe breakInfo.span (\value => value.astInfo.span) breakValue
+        partialExpectationOfThisBreakValue <- partialTypeExpectationOfNextBreakValue breakValueSpan expectedOfBreakValues earlierBreakValues
         breakValueType : TcType <-
           case breakValue of
             Nothing => pure TcUnitType
@@ -770,17 +829,8 @@ mutual
                     -- The type of the first break value, or the suggested type before it.
                     (typeOfFirstValue, _, _) => inferLaterJoinedValue typeOfFirstValue (assert_smaller breakValue value) {aRepetitionIsTypedByItself = True}
                 -- A type is expected of the break values only in part.
-                _ => do
-                  resolvedTypeOfFirstValue <- resolveTcTypeThroughFixedVariables earlierBreakValues.typeOfFirstValue
-                  resolvedTypeOfLoop <- resolveTcTypeThroughFixedVariables earlierBreakValues.commonType
-                  let expectedWithFilledHoles =
-                        case resolvedTypeOfFirstValue of
-                          TcNeverType => fillHolesWithDecidedPartsOfLoopType expectedOfBreakValues resolvedTypeOfLoop
-                          _ => fillHolesWithTypeOfFirstValue expectedOfBreakValues resolvedTypeOfFirstValue
-                  expectedOfThisBreakValue <- hideArrayTypesInFilledHolesFromRepetitions value.astInfo.span expectedOfBreakValues expectedWithFilledHoles
-                  inferExpression expectedOfThisBreakValue (assert_smaller breakValue value)
+                _ => inferExpression partialExpectationOfThisBreakValue (assert_smaller breakValue value)
         let breakValueNodeId = maybe breakInfo.nodeId (\value => value.astInfo.nodeId) breakValue
-        let breakValueSpan = maybe breakInfo.span (\value => value.astInfo.span) breakValue
         -- A slice is a TypeMismatch where a known type is expected, as in Rust, and in a condition.
         case expectedOfBreakValues of
           TypeExpected expectedType =>
@@ -790,6 +840,9 @@ mutual
           _ => ignore (applyTypingRule (ValueHeldByValueRule breakValueSpan breakValueType))
         referenceTypesToReachBreakValue <- maybe (pure []) referenceTypesToReachPlace breakValue
         joinBreakValueToInnermostLoop (MkJoinedValue breakValueNodeId breakValueSpan referenceTypesToReachBreakValue {isReborrowed = False}) breakValueType
+        -- Typing an array literal or a variable decides no open part of the type expected of it. The
+        -- value decides them only once the join has found that it fits, as in Rust.
+        decideOpenPartsOfExpectedType breakValueSpan partialExpectationOfThisBreakValue breakValueType
         pure TcNeverType
 
   ||| A call of a declared function, a gate or a function-typed value. The callee is typed
@@ -955,8 +1008,9 @@ mutual
   ||| so a mismatch is reported at the tail, and the block has the expected type. The type of a
   ||| block without a tail is checked against the expected one at the block. In a condition,
   ||| both are checked by checkValueWhereConditionIsExpected instead. A type that is expected only
-  ||| in part guides the tail, and the code around the block checks the block's type. The statements
-  ||| of the block may decide an expected type that was open, as typeExpectationOfBlockTail says.
+  ||| in part guides the tail, which decides its open parts, and the code around the block checks the
+  ||| block's type. The statements of the block may decide an expected type that was open, as
+  ||| typeExpectationOfBlockTail says.
   inferBlockType : (expected : TypeExpectation) -> Block ResolvedAstPhase -> StateT TypeCheckerState (Either CheckFailure) TcType
   inferBlockType expected block@(MkAstNode blockInfo _ (MkBlockNode _ blockStatements finalExpression)) = do
     checkerStateBeforeBlock <- get
@@ -984,6 +1038,7 @@ mutual
             _ => do
               tailType <- inferExpression expectedOfTail (assert_smaller block tailExpression)
               ignore (applyTypingRule (ValueHeldByValueRule tailExpression.astInfo.span tailType))
+              decideOpenPartsOfExpectedType tailExpression.astInfo.span expectedOfTail tailType
               openTypeIfNever tailExpression.astInfo.span tailType
         Nothing => do
           checkerStateAfterStatements <- get
@@ -1146,8 +1201,9 @@ mutual
                 (TcVariable GeneralTypeDomain _, _) => pure NoTypeExpected
                 -- The suggested type, which each value is checked against or joined with.
                 (_, TypeExpected _) => pure expectedOfLaterValue
-                -- The `break` values are joined, so the parts that are still open become holes.
-                _ => typeExpectationOfBreakValues expectedOfLaterValue
+                -- The `break` values are joined, and a function in one of them does not decide a part
+                -- that the first value leaves open, so these parts become holes.
+                _ => typeExpectationWithHolesForOpenParts expectedOfLaterValue
             let loopContext = ValueLoop suggestedValues expectedOfBreakValues {aBreakHasBeenSeen = False} {aBreakLetsItFinish = False}
             loopType <- inferLoopType loopContext valueInfo.span loopBody
             -- This `loop` does not go through inferExpression, which records the type of any other

@@ -41,6 +41,7 @@ typeExpectationsOfTupleComponents expected components = do
           TcTupleType expectedComponentTypes => map TypeExpected (forget expectedComponentTypes)
           _ => []
       TupleExpected expectedOfComponents => forget <$> traverse resolveTypeExpectationThroughFixedVariables expectedOfComponents
+      OpenTypeExpected _ => pure []
       NoTypeExpected => pure []
       ConditionExpected => pure []
       ArrayExpected _ => pure []
@@ -57,7 +58,8 @@ typeExpectationsOfTupleComponents expected components = do
 ||| nothing of the elements: checking them in turn would fix it to the first one's type, where
 ||| a join finds the type they share. With a `k` whose type is open, `a: &[i32; 1]` and
 ||| `s: &[i32]`, `[[k; 2], [a, s]]` makes `k` a `&[i32]`. An element type with only an open
-||| part is still expected of them: `a` is coerced in `[[(s, k)], [(a, k)]]`.
+||| part is still expected of them: `a` is coerced in `[[(s, k)], [(a, k)]]`. Both hold also where
+||| the array is expected only in part.
 export
 typeExpectationOfArrayElements : (expected : TypeExpectation) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
 typeExpectationOfArrayElements expected =
@@ -68,11 +70,20 @@ typeExpectationOfArrayElements expected =
         TcArrayType (TcVariable GeneralTypeDomain _) _ => NoTypeExpected
         TcArrayType expectedElementType _ => TypeExpected expectedElementType
         _ => NoTypeExpected
-    ArrayExpected expectedOfElements => resolveTypeExpectationThroughFixedVariables expectedOfElements
-    SliceElementsExpected expectedOfElements => resolveTypeExpectationThroughFixedVariables expectedOfElements
+    ArrayExpected expectedOfElements => typeExpectationUnlessOpenAsAWhole expectedOfElements
+    SliceElementsExpected expectedOfElements => typeExpectationUnlessOpenAsAWhole expectedOfElements
+    OpenTypeExpected _ => pure NoTypeExpected
     NoTypeExpected => pure NoTypeExpected
     ConditionExpected => pure NoTypeExpected
     TupleExpected _ => pure NoTypeExpected
+  where
+    typeExpectationUnlessOpenAsAWhole : (expectedOfElement : TypeExpectation) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
+    typeExpectationUnlessOpenAsAWhole expectedOfElement = do
+      resolvedExpectedOfElement <- resolveTypeExpectationThroughFixedVariables expectedOfElement
+      pure $ case resolvedExpectedOfElement of
+        TypeExpected (TcVariable GeneralTypeDomain _) => NoTypeExpected
+        OpenTypeExpected _ => NoTypeExpected
+        _ => resolvedExpectedOfElement
 
 ||| What is expected of the element of a repetition `[element; count]`: the element type of an
 ||| expected array type of any length, also when that type is still open. As in Rust, the elements
@@ -90,6 +101,7 @@ typeExpectationOfRepeatedElement expected =
   case expected of
     TypeExpected (TcArrayType expectedElementType _) => TypeExpected expectedElementType
     TypeExpected _ => NoTypeExpected
+    OpenTypeExpected _ => NoTypeExpected
     ArrayExpected expectedOfElement => expectedOfElement
     NoTypeExpected => NoTypeExpected
     ConditionExpected => NoTypeExpected
@@ -110,6 +122,7 @@ hideArrayTypesInFilledHolesFromRepetitions valueSpan expected expectedWithFilled
   case (expected, expectedWithFilledHoles) of
     (NoTypeExpected, TypeExpected arrayType@(TcArrayType _ _)) => expectVariableFixedTo arrayType
     (TypeExpected (TcVariable GeneralTypeDomain _), TypeExpected arrayType@(TcArrayType _ _)) => expectVariableFixedTo arrayType
+    (OpenTypeExpected _, TypeExpected arrayType@(TcArrayType _ _)) => expectVariableFixedTo arrayType
     (TupleExpected expectedOfComponents, TupleExpected filledExpectedOfComponents) =>
       TupleExpected <$> traverse (\(expectedOfComponent, filledExpectedOfComponent) => recur expectedOfComponent filledExpectedOfComponent) (zip expectedOfComponents filledExpectedOfComponents)
     (ArrayExpected expectedOfElements, ArrayExpected filledExpectedOfElements) => ArrayExpected <$> recur expectedOfElements filledExpectedOfElements

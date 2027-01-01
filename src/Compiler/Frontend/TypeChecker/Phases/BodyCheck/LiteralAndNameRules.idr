@@ -33,6 +33,7 @@ expectedPrimitiveOfLiteral expected =
       pure $ case resolvedExpectedType of
         TcPrimitiveType primitiveName => Just primitiveName
         _ => Nothing
+    OpenTypeExpected _ => pure Nothing
     NoTypeExpected => pure Nothing
     ConditionExpected => pure Nothing
     TupleExpected _ => pure Nothing

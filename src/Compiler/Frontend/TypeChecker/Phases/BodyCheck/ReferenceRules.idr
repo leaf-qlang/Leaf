@@ -53,9 +53,11 @@ typeBorrow borrowSpan borrowKind borrowedType = do
 ||| An inner borrow does the same for its own operand: `& &[1, 2]` is a `& &[i32; 2]`, and no
 ||| `& &[i32]`. Nothing is expected of any other operand, a place above all.
 |||
-||| Two kinds of parts are holes: an open part, which the operand's first part would fix, and an
-||| owned qubit, whose quantum usage no referenced type states. The elements of a slice are
-||| expected of an array of any length, as SliceElementsExpected says.
+||| An owned qubit is a hole, since no referenced type states its quantum usage. An open part is
+||| decided by the operand's own part, as typeExpectationWithOpenParts says, and so is a referenced
+||| type that is open as a whole: with `a: &[i32; 2]` and a `y` whose type is open, after `let mut t =
+||| &y;`, `t = &loop { if c { break a; } let w: &[i32] = *t; break a; };` is accepted. The elements of
+||| a slice are expected of an array of any length, as SliceElementsExpected says.
 |||
 ||| In a condition, nothing is expected of the operand, since no reference is a condition, nor
 ||| where a tuple or an array is expected.
@@ -70,8 +72,9 @@ typeExpectationOfBorrowedOperand expected (MkAstNode _ _ operandNode) =
           let expectedOfNewValue : TypeExpectation
               expectedOfNewValue =
                 case resolvedReferencedType of
-                  TcSliceType elementType => SliceElementsExpected (typeExpectationWithHoles typeHoldsOpenPartOrOwnedQbit elementType)
-                  _ => typeExpectationWithHoles typeHoldsOpenPartOrOwnedQbit resolvedReferencedType
+                  TcSliceType elementType => SliceElementsExpected (typeExpectationWithOpenParts resolvedTypeHoldsOwnedQbit elementType)
+                  TcVariable GeneralTypeDomain _ => TypeExpected resolvedReferencedType
+                  _ => typeExpectationWithOpenParts resolvedTypeHoldsOwnedQbit resolvedReferencedType
           in case operandNode of
             ExprTuple _ => expectedOfNewValue
             ExprArray _ => expectedOfNewValue
@@ -83,15 +86,12 @@ typeExpectationOfBorrowedOperand expected (MkAstNode _ _ operandNode) =
             ExprMatch _ => notImplemented __FILE__ {function = "typeExpectationOfBorrowedOperand"} {feature = "match"}
             _ => NoTypeExpected
         _ => NoTypeExpected
+    OpenTypeExpected _ => pure NoTypeExpected
     NoTypeExpected => pure NoTypeExpected
     ConditionExpected => pure NoTypeExpected
     TupleExpected _ => pure NoTypeExpected
     ArrayExpected _ => pure NoTypeExpected
     SliceElementsExpected _ => pure NoTypeExpected
-  where
-    typeHoldsOpenPartOrOwnedQbit : (resolvedType : TcType) -> Bool
-    typeHoldsOpenPartOrOwnedQbit resolvedType =
-      resolvedTypeHoldsOpenGeneralVariable resolvedType || resolvedTypeHoldsOwnedQbit resolvedType
 
 --------------------------------------------------------------------------------
 -- Pass B: places reached through references

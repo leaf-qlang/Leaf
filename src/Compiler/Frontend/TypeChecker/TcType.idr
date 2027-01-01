@@ -69,6 +69,18 @@ data TcType
 ||| expected must fit it. The value as a whole is not compared with such a type: the code around
 ||| the value checks its type, which is made of the types of its parts.
 |||
+||| A part that is still open is either an OpenTypeExpected or a TypeExpected. The value's part
+||| decides both, but a function, a gate or an owned qubit there decides only a TypeExpected, as
+||| partLeavesExpectedTypeOpen says:
+|||   - An OpenTypeExpected comes from outside the values that are joined, and functions are joined:
+|||     with `k: classical fn()`, `h: fn()` and a `y` whose type is open, after `let mut t = (y,
+|||     1);`, `t = if c { (k, 1) } else { (h, 1) };` is accepted.
+|||   - A TypeExpected comes from the first value, for a later one. As in Rust, each part with that
+|||     type must fit what the part before decided: after `(h, y, y)`, the array element `(h, h, k)`
+|||     is accepted and `(h, k, h)` is a TypeMismatch.
+||| An OpenTypeExpected is only ever expected of a part. The expression that is the part is itself
+||| given a TypeExpected.
+|||
 ||| SliceElementsExpected is what a borrow expects of its operand where a slice reference is
 ||| expected. As in Rust, it reaches an array literal, also through a block and an `if`, but no
 ||| repetition and no `loop`, while ArrayExpected reaches these too: `&{ [&[1]; 2] }` is a
@@ -77,6 +89,7 @@ public export
 data TypeExpectation
   = NoTypeExpected                           -- the expression is typed by itself
   | TypeExpected TcType                      -- each part of the value must fit its own part of this type, which may be or hold an open variable
+  | OpenTypeExpected TcType                  -- a part that was still open when it was looked up; the value's part decides it, unless it is a function, a gate or an owned qubit
   | ConditionExpected                        -- the value of a condition: a `bool` or a `bit`; an open type becomes `bool`
   | TupleExpected (List1 TypeExpectation)    -- a tuple, by what is expected of the component at each position
   | ArrayExpected TypeExpectation            -- an array of any length, by what is expected of each element
@@ -283,6 +296,29 @@ typeExpectationWithHoles typeNeedsHole resolvedType =
     recur : TcType -> TypeExpectation
     recur partType = typeExpectationWithHoles typeNeedsHole (assert_smaller resolvedType partType)
 
+||| What is expected of the first of several values that are joined, such as the first branch of an
+||| `if`, where `resolvedType` is expected of all of them: as typeExpectationWithHoles says, but a
+||| part that is still open is an OpenTypeExpected. As in Rust, the value's own part decides it while
+||| the rest of the value is checked: with `b: [&[i32]; 1]`, `i: usize` and a `k` whose type is open,
+||| after `let mut t = (k, b[k]);`, the first `i` in `t = if c { (i, &[1]) } else { (i, &[1, 2]) };`
+||| decides the type of `k`, and so the one expected of `&[1]`.
+export
+typeExpectationWithOpenParts : (typeNeedsHole : TcType -> Bool) -> (resolvedType : TcType) -> TypeExpectation
+typeExpectationWithOpenParts typeNeedsHole resolvedType =
+  case resolvedType of
+    TcReferenceType _ _ => TypeExpected resolvedType
+    TcVariable GeneralTypeDomain _ => OpenTypeExpected resolvedType
+    _ =>
+      if typeNeedsHole resolvedType || resolvedTypeHoldsOpenGeneralVariable resolvedType
+        then case resolvedType of
+          TcTupleType componentTypes => TupleExpected (map recur componentTypes)
+          TcArrayType elementType _ => ArrayExpected (recur elementType)
+          _ => if typeNeedsHole resolvedType then NoTypeExpected else TypeExpected resolvedType
+        else TypeExpected resolvedType
+  where
+    recur : TcType -> TypeExpectation
+    recur partType = typeExpectationWithOpenParts typeNeedsHole (assert_smaller resolvedType partType)
+
 ||| What is expected of a value that is joined with the values before it, where a type is expected
 ||| of all of them only in part. As in Rust, each hole takes the type that the first value has
 ||| there: after `let mut y = (v[i], r);`, where the type of `v[i]` is open, `y = if c { (s, r) }
@@ -290,16 +326,17 @@ typeExpectationWithHoles typeNeedsHole resolvedType =
 ||| functions are joined. So does a part that is `!`, which tells nothing: a first value that never
 ||| finishes, such as `{ return }`, leaves `expected` as it is.
 |||
-||| A part of the first value that is still open fills its hole with that open type, so that a part
-||| of a later value may decide it: with `b: [&[i32]; 1]`, `i: usize` and a `k` whose type is open,
-||| after `let mut t = (k, b[k]);`, the `i` in `t = loop { if c { break (k, b[k]); } break (i,
-||| &[1]); };` decides the type of `k`, and so the one expected of `&[1]`.
+||| A part of the first value that is still open fills its hole with that open type, as an
+||| OpenTypeExpected, so that a part of a later value may decide it: with `b: [&[i32]; 1]`, `i:
+||| usize` and a `k` whose type is open, after `let mut t = (k, b[k]);`, the `i` in `t = loop { if c
+||| { break (k, b[k]); } break (i, &[1]); };` decides the type of `k`, and so the one expected of
+||| `&[1]`.
 export
 fillHolesWithTypeOfFirstValue : (expected : TypeExpectation) -> (resolvedTypeOfFirstValue : TcType) -> TypeExpectation
 fillHolesWithTypeOfFirstValue expected resolvedTypeOfFirstValue =
   case (expected, resolvedTypeOfFirstValue) of
     (NoTypeExpected, TcNeverType) => NoTypeExpected
-    (NoTypeExpected, _) => typeExpectationWithHoles resolvedTypeHoldsFunctionValue resolvedTypeOfFirstValue
+    (NoTypeExpected, _) => typeExpectationWithOpenParts resolvedTypeHoldsFunctionValue resolvedTypeOfFirstValue
     (TupleExpected expectedOfComponents, TcTupleType componentTypes) =>
       if length expectedOfComponents == length componentTypes
         then TupleExpected (zipWith recur expectedOfComponents componentTypes)
@@ -310,27 +347,6 @@ fillHolesWithTypeOfFirstValue expected resolvedTypeOfFirstValue =
   where
     recur : TypeExpectation -> TcType -> TypeExpectation
     recur expectedOfPart partType = fillHolesWithTypeOfFirstValue expectedOfPart (assert_smaller resolvedTypeOfFirstValue partType)
-
-||| What is expected of a `break` value, where a type is expected of all of them only in part and
-||| every earlier one has type `!` or an open type, so that there is no first value to fill the
-||| holes. As in Rust, each hole takes what is known by now of the type of the `loop`, which other
-||| code may have decided: with `s: &[i32]` and a `y` whose type is open, after `let mut e = (y,
-||| 1);`, `e = loop { e = (s, 1); break (&[1], 1); };` is accepted. A part that is still open stays
-||| a hole, since a function may decide it, and so does a function, since functions are joined.
-export
-fillHolesWithDecidedPartsOfLoopType : (expected : TypeExpectation) -> (resolvedLoopType : TcType) -> TypeExpectation
-fillHolesWithDecidedPartsOfLoopType expected resolvedLoopType =
-  case (expected, resolvedLoopType) of
-    (NoTypeExpected, _) => typeExpectationWithHoles (\partType => resolvedTypeHoldsFunctionValue partType || resolvedTypeHoldsOpenGeneralVariable partType) resolvedLoopType
-    (TupleExpected expectedOfComponents, TcTupleType componentTypes) =>
-      if length expectedOfComponents == length componentTypes
-        then TupleExpected (zipWith recur expectedOfComponents componentTypes)
-        else expected
-    (ArrayExpected expectedOfElements, TcArrayType elementType _) => ArrayExpected (recur expectedOfElements elementType)
-    _ => expected
-  where
-    recur : TypeExpectation -> TcType -> TypeExpectation
-    recur expectedOfPart partType = fillHolesWithDecidedPartsOfLoopType expectedOfPart (assert_smaller resolvedLoopType partType)
 
 --------------------------------------------------------------------------------
 -- The function types of a gate
