@@ -454,26 +454,20 @@ mutual
             let loopContext = ValueLoop noBreakValues (TypeExpected suggestedType) {aBreakHasBeenSeen = False} {aBreakLetsItFinish = False}
             inferLoopType loopContext expressionInfo.span loopBody
           Nothing => do
-            expectedTypeIsOpen <- expectedTypeIsOpenAsAWhole expected
-            case (expected, expectedTypeIsOpen) of
-              -- As in Rust, the first `break` value decides the expected type itself, so the code
-              -- after the `break` finds it decided.
-              (TypeExpected openExpectedType, True) => do
+            expectedOfBreakValues <- typeExpectationOfBreakValues expected
+            case expected of
+              -- This type is open, as a whole or in a part. As in Rust, the first `break` value
+              -- decides the expected type itself, so the code after the `break` finds it decided.
+              TypeExpected openExpectedType => do
                 let noBreakValues = MkValuesJoinedSoFar {commonType = openExpectedType} {typeOfFirstValue = TcNeverType} {values = []}
-                let loopContext = ValueLoop noBreakValues NoTypeExpected {aBreakHasBeenSeen = False} {aBreakLetsItFinish = False}
+                let loopContext = ValueLoop noBreakValues expectedOfBreakValues {aBreakHasBeenSeen = False} {aBreakLetsItFinish = False}
                 inferLoopType loopContext expressionInfo.span loopBody
-              -- Nothing is expected of the `loop`, or a condition, or a type with an open part that is
-              -- not a reference type, or a type only in part.
+              -- Nothing is expected of the `loop`, or a condition, or a type only in part.
               _ => do
                 typeOfFirstBreakValue <- freshTypeVariableThatMayBecomeSlice expressionInfo.span
-                expectedOfBreakValues <- typeExpectationOfBreakValues expected
                 let noBreakValues = MkValuesJoinedSoFar {commonType = typeOfFirstBreakValue} {typeOfFirstValue = TcNeverType} {values = []}
                 let loopContext = ValueLoop noBreakValues expectedOfBreakValues {aBreakHasBeenSeen = False} {aBreakLetsItFinish = False}
                 loopType <- inferLoopType loopContext expressionInfo.span loopBody
-                case expected of
-                  TypeExpected expectedTypeWithOpenPart =>
-                    checkFirstBreakValueFitsExpectedTypeWithOpenPart expressionInfo.span expectedTypeWithOpenPart typeOfFirstBreakValue loopType
-                  _ => pure ()
                 -- A `loop` without a `break` leaves the new type open, and so does one whose first
                 -- `break` value holds a function or a gate, but every type must be known in the end.
                 giveExpectedTypeToOpenType expressionInfo.span loopType typeOfFirstBreakValue
@@ -715,8 +709,9 @@ mutual
   |||     earlier value has type `!`: with `k: classical fn()` and `h: fn()`, `let g = loop { if c
   |||     { break return; } break loop { if c { break k; } break h; }; };` is accepted.
   |||   - Where that is a type only in part, the values are joined as well. It is expected of each
-  |||     value, and, as fillHolesWithTypeOfFirstValue says, a later one takes the type of the first
-  |||     one where nothing else is expected.
+  |||     value. Where nothing else is expected, a later one takes the type of the first one, as
+  |||     fillHolesWithTypeOfFirstValue says, and, while every earlier one has type `!` or an open
+  |||     type, what is known of the type of the loop, as fillHolesWithDecidedPartsOfLoopType says.
   |||   - In a condition, checkValueWhereConditionIsExpected checks each value, and the values are
   |||     then joined. Once the earlier ones are `bool`, a later one can only be a `bool` too, so it
   |||     is checked against that type, as in Rust: `if loop { if c { break true; } break loop {
@@ -777,7 +772,11 @@ mutual
                 -- A type is expected of the break values only in part.
                 _ => do
                   resolvedTypeOfFirstValue <- resolveTcTypeThroughFixedVariables earlierBreakValues.typeOfFirstValue
-                  let expectedWithFilledHoles = fillHolesWithTypeOfFirstValue expectedOfBreakValues resolvedTypeOfFirstValue
+                  resolvedTypeOfLoop <- resolveTcTypeThroughFixedVariables earlierBreakValues.commonType
+                  let expectedWithFilledHoles =
+                        case resolvedTypeOfFirstValue of
+                          TcNeverType => fillHolesWithDecidedPartsOfLoopType expectedOfBreakValues resolvedTypeOfLoop
+                          _ => fillHolesWithTypeOfFirstValue expectedOfBreakValues resolvedTypeOfFirstValue
                   expectedOfThisBreakValue <- hideArrayTypesInFilledHolesFromRepetitions value.astInfo.span expectedOfBreakValues expectedWithFilledHoles
                   inferExpression expectedOfThisBreakValue (assert_smaller breakValue value)
         let breakValueNodeId = maybe breakInfo.nodeId (\value => value.astInfo.nodeId) breakValue

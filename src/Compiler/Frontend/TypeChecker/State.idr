@@ -73,10 +73,11 @@ record ValuesJoinedSoFar where
 |||     joined with values before it, whose first one has that type, unless that is `!`. The first
 |||     `break` value must fit the suggested type, and a later one may still change it.
 |||   - An open type, with `!` as the type of the first value. It is the type expected of the
-|||     `loop` where that is still open as a whole, and a new one otherwise. The first `break`
-|||     value decides it, for the code after the `break` and for the rest of a `break` value
-|||     around it, unless the value has type `!` or holds a function or a gate (see
-|||     joinFirstBreakValueToOpenType).
+|||     `loop` where that is still open, as a whole or in a part, and a new one otherwise. The
+|||     first `break` value decides it, for the code after the `break` and for the rest of a
+|||     `break` value around it, unless the value has type `!`. What a function or a gate in the
+|||     value would decide stays open (see joinFirstBreakValueToOpenType and
+|||     joinBreakValueToTypeWithOpenPart).
 |||
 ||| `expectedOfBreakValues` is what inferBreakType expects of each `break` value. It holds the
 ||| suggested type as it was when the `loop` began, so a part that was open then is still seen to

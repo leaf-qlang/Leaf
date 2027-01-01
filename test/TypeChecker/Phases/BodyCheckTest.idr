@@ -8334,8 +8334,8 @@ referenceJoinTests = Test.do
 
   test "a function in a break value does not decide an open part of the type expected of the loop, so a later one may have a greater effect" $
     map signaturesAndBodiesOutcome
-      [ "fn f(c: bool, h: fn(), i: usize) { let v = []; let x = v[i]; for y in [] { let mut g = (y, 1); g = loop { if c { break (x, 1); } let _: classical fn() = x; break (h, 1); }; } }"
-      , "fn f(c: bool, h: fn(), i: usize) { let v = []; let x = v[i]; for y in [] { let mut g = [y]; g = loop { if c { break [x]; } let _: classical fn() = x; break [h]; }; } }"
+      [ "fn f(c: bool, k: classical fn(), h: fn()) { for y in [] { let mut e = (y, 1); e = loop { if c { break (k, 1); } break (h, 1); }; } }"
+      , "fn f(c: bool, k: classical fn(), h: fn()) { for y in [] { let mut e = [y]; e = loop { if c { break [k]; } break [h]; }; } }"
       , "fn f(c: bool) { for y in [] { let mut g = (y, 1); g = loop { if c { break (X, 1); } break (H, 1); }; } }"
       ] `shouldBe` replicate 3 accepted
 
@@ -8500,16 +8500,15 @@ referenceJoinTests = Test.do
       , rejectedWith (TypeMismatch (ref (ref i32)) (ref i32) (spanAt 1 72))
       ]
 
-  -- A component of a tuple takes the known type of its place, so a mismatch there is reported at the component. Rust reports the other two at the break value.
-  test "a first break value that cannot fit the known parts of the type expected of the loop is an error at the component of a tuple and otherwise at the loop, also under a - or !" $
+  test "a first break value that cannot fit the known parts of the type expected of the loop is an error at the component of a tuple and otherwise at the break value, also under a - or !" $
     map signaturesAndBodiesOutcome
       [ "fn f() { for x in [] { let mut t = (x, 1i32); t = !loop { break (true, 1i64); }; } }"
       , "fn f() { for x in [] { let mut t = [x]; t = -loop { break [true, false]; }; } }"
       , "fn f(c: bool, m: &mut i32, r: &i32) { for x in [] { let mut v = [x]; v = loop { if c { break m; } break r; }; } }"
       ] `shouldBe`
       [ rejectedWith (TypeMismatch i32 i64 (spanAt 1 72))
-      , rejectedWith (TypeMismatch (array bool 1) (array bool 2) (spanAt 1 46))
-      , rejectedWith (TypeMismatch (array unknown 1) (refMut i32) (spanAt 1 74))
+      , rejectedWith (TypeMismatch (array unknown 1) (array bool 2) (spanAt 1 59))
+      , rejectedWith (TypeMismatch (array unknown 1) (refMut i32) (spanAt 1 94))
       ]
 
   test "a - or ! of a loop whose first break value fits the type expected of it is an error at the operator when that type is a tuple or an array" $
@@ -9526,7 +9525,7 @@ constructSituationTests = Test.do
       , rejectedWith (TypeMismatch (ref (array bool 2)) (ref (array bool 1)) (spanAt 1 71))
       , rejectedWith (TypeMismatch (ref i32) (ref never) (spanAt 1 65))
       , rejectedWith (TypeMismatch (refMut i32) (ref i32) (spanAt 1 100))
-      , rejectedWith (TypeMismatch (array bool 0) (array bool 1) (spanAt 1 80))
+      , rejectedWith (TypeMismatch (array unknown 0) (array bool 1) (spanAt 1 100))
       ]
 
   test "an earlier operation is a mismatch where the value that decides its operand type fits" $
@@ -10258,12 +10257,11 @@ expectedTypeWithHolesTests = Test.do
       , "fn f(c: bool, b: [&[i32]; 1], i: usize) { for k in [] { let mut t = (k, b[k]); t = if c { ({ return }, b[k]) } else if c { (k, b[k]) } else { (i, &[1]) }; } }"
       ] `shouldBe` replicate 8 accepted
 
-  test "functions are joined where the first value has an open type" $
+  test "functions are joined where the first branch has an open type" $
     map signaturesAndBodiesOutcome
       [ "fn f(c: bool, i: usize, k: classical fn(), h: fn()) { let v = []; let w = []; let mut y = (v[i], 1); y = if c { (w[i], 1) } else if c { (k, 1) } else { (h, 1) }; }"
-      , "fn f(c: bool, i: usize, k: classical fn(), h: fn()) { let v = []; let w = []; let mut y = (v[i], 1); y = loop { if c { break (w[i], 1); } if c { break (k, 1); } break (h, 1); }; }"
       , "fn f(c: bool, i: usize, k: classical fn(), h: fn()) { let v = []; let w = []; let mut y = &(v[i], 1); y = &if c { (w[i], 1) } else if c { (k, 1) } else { (h, 1) }; }"
-      ] `shouldBe` replicate 3 accepted
+      ] `shouldBe` replicate 2 accepted
 
   -- `(h, [])` leaves a hole for its function, and the element type of its `[]` is open.
   test "the effect of functions that fill an open part of a type expected only in part does not depend on their order" $
@@ -10484,6 +10482,171 @@ elementsRecordAReborrowBeforeTheirCoercions typeTables =
   case values typeTables.coercions of
     [[Reborrow, MutableToSharedReference, ArrayToSlice 2], [Reborrow, MutableToSharedReference, ArrayToSlice 2]] => True
     _ => False
+
+-- A tuple or an array type with an open part that is expected of a `loop`. As in Rust, the first
+-- `break` value decides the part, and the code after the `break` must fit it. Where other code
+-- has decided the part before a `break` value, it is expected of that value.
+openPartsDecidedByBreakValuesTests : List TestResult
+openPartsDecidedByBreakValuesTests = Test.do
+  test "the first break value decides an open part of the type expected of a loop for the code after the break" $
+    map typesAndCoercionsInBody
+      [ "fn f(c: bool, t: (i32, bool)) { for y in [] { let mut e = (y, 1); e = loop { if c { break (t, 1); } let z: i32 = (e.0).0; }; } }"
+      , "fn f(c: bool, a: &[i32; 2]) { for y in [] { let mut e = (y, 1); e = loop { if c { break (a, 1); } let z: &[i32] = e.0; }; } }"
+      , "fn f(c: bool, a: &[i32; 2]) { for y in [] { let mut e = [y]; e = loop { if c { break [a]; } let z: &[i32] = e[0]; }; } }"
+      ] `shouldBe`
+      [ Right ["[(i32, bool); 0]", "((i32, bool), i32)", "(i32, bool)", "i32", "((i32, bool), i32)", "((i32, bool), i32)", "()", "()", "bool", "!", "((i32, bool), i32)", "(i32, bool)", "i32", "(i32, bool)", "((i32, bool), i32)", "i32"]
+      , Right ["[&[i32; 2]; 0]", "(&[i32; 2], i32)", "&[i32; 2]", "i32", "(&[i32; 2], i32)", "(&[i32; 2], i32)", "()", "()", "bool", "!", "(&[i32; 2], i32)", "&[i32; 2]", "i32", "(&[i32; 2], i32)", "&[i32; 2] (ArrayToSlice 2)"]
+      , Right ["[&[i32; 2]; 0]", "[&[i32; 2]; 1]", "&[i32; 2]", "[&[i32; 2]; 1]", "[&[i32; 2]; 1]", "()", "()", "bool", "!", "[&[i32; 2]; 1]", "&[i32; 2]", "[&[i32; 2]; 1]", "&[i32; 2] (ArrayToSlice 2)", "usize"]
+      ]
+
+  test "the first break value decides an open part in a block, an if, a break around it, an array element and a nested array, and beside another open part" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, a: &[i32; 2]) { for y in [] { let mut e = (y, 1); e = { loop { if c { break (a, 1); } let z: &[i32] = e.0; } }; } }"
+      , "fn f(c: bool, a: &[i32; 2]) { for y in [] { let mut e = (y, 1); e = loop { if c { break { (a, 1) }; } let z: &[i32] = e.0; }; } }"
+      , "fn f(c: bool, a: &[i32; 2]) { for y in [] { let mut e = (y, 1); e = loop { if c { break if c { (a, 1) } else { (a, 2) }; } let z: &[i32] = e.0; }; } }"
+      , "fn f(c: bool, a: &[i32; 2]) { for y in [] { let mut e = (y, 1); e = loop { break { if c { break (a, 1); } let z: &[i32] = e.0; (a, 1) }; }; } }"
+      , "fn f(c: bool, a: &[i32; 2]) { for y in [] { let mut e = (y, 1); let t = [e, loop { if c { break (a, 1); } let z: &[i32] = e.0; }]; } }"
+      , "fn f(c: bool, a: &[i32; 2]) { for y in [] { let mut e = ([y], 1); e = loop { if c { break ([a], 1); } let z: &[i32] = (e.0)[0]; }; } }"
+      , "fn f(c: bool, t: (i32, bool), a: &[i32; 2]) { for y in [] { for w in [] { let mut e = (y, w); e = loop { if c { break (t, a); } let z: i32 = (e.0).0; let x: &[i32] = e.1; }; } } }"
+      ] `shouldBe` replicate 7 accepted
+
+  test "a break value that never finishes or has an open type, as a whole or in the open part, leaves the part to other code, and so does a loop without a value" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, a: &[i32; 2]) { for y in [] { let mut e = (y, 1); e = loop { if c { break return; } if c { break (a, 1); } let z: &[i32] = e.0; }; } }"
+      , "fn f(c: bool, a: &[i32; 2]) { for y in [] { let mut e = (y, 1); e = loop { if c { break { return }; } if c { break (a, 1); } let z: &[i32] = e.0; }; } }"
+      , "fn f(c: bool, a: &[i32; 2]) { for y in [] { let mut e = (y, 1); e = loop { if c { break (return, 1); } if c { break (a, 1); } let z: &[i32] = e.0; }; } }"
+      , "fn f(c: bool, a: &[i32; 2]) { for y in [] { let mut e = (y, 1); e = loop { if c { break ({ return }, 1); } if c { break (a, 1); } let z: &[i32] = e.0; }; } }"
+      , "fn f(c: bool, a: &[i32; 2], i: usize) { let v = []; for y in [] { let mut e = (y, 1); e = loop { if c { break v[i]; } if c { break (a, 1); } let z: &[i32] = e.0; }; } }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32], i: usize) { let v = []; for y in [] { let mut e = (y, 1); e = loop { if c { break (v[i], 1); } e = (s, 1); break (a, 1); }; } }"
+      , "fn f() { for y in [] { let mut e = (y, 1); e = loop { }; e = (1, 1); } }"
+      , "fn f() { for y in [] { let mut e = (y, 1); e = loop { break return; }; e = (1, 1); } }"
+      ] `shouldBe` replicate 8 accepted
+
+  test "code after the first break and a later break value must fit the open part that the break value decided" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, a: &[i32; 2], s: &[i32]) { for y in [] { let mut e = (y, 1); e = loop { if c { break (a, 1); } e = (s, 1); }; } }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { for y in [] { let mut e = [y]; e = loop { if c { break [a]; } e = [s]; }; } }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { for y in [] { let mut e = (y, 1); e = loop { if c { break return; } if c { break (a, 1); } e = (s, 1); }; } }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { for y in [] { let mut e = (y, 1); e = loop { if c { break (return, 1); } if c { break (a, 1); } e = (s, 1); }; } }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { for y in [] { let mut e = (y, 1); e = loop { if c { break (a, 1); } break (s, 1); }; } }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (ref (array i32 2)) (ref (slice i32)) (spanAt 1 115))
+      , rejectedWith (TypeMismatch (ref (array i32 2)) (ref (slice i32)) (spanAt 1 109))
+      , rejectedWith (TypeMismatch (ref (array i32 2)) (ref (slice i32)) (spanAt 1 138))
+      , rejectedWith (TypeMismatch (ref (array i32 2)) (ref (slice i32)) (spanAt 1 143))
+      , rejectedWith (TypeMismatch (ref (array i32 2)) (ref (slice i32)) (spanAt 1 117))
+      ]
+
+  test "a first break value of another shape or with another known part is a mismatch at that value" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, t: (i32, bool)) { for y in [] { let mut e = (y, 1); e = loop { if c { break (t, 1, 2); } break (t, 1); }; } }"
+      , "fn f(c: bool, t: (i32, bool)) { for y in [] { let mut e = (y, 1); e = loop { if c { break 5; } break (t, 1); }; } }"
+      , "fn f(c: bool, a: &[i32; 2]) { for y in [] { let mut e = [y]; e = loop { if c { break [a, a]; } break [a]; }; } }"
+      , "fn f(c: bool, t: (i32, bool)) { for y in [] { let mut e = (y, 1); let _: i32 = e.1; let p = (t, 2u8); e = loop { if c { break p; } break (t, 1i32); }; } }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (tuple [tuple [i32, bool], i32]) (tuple [tuple [i32, bool], i32, i32]) (spanAt 1 91))
+      , rejectedWith (TypeMismatch (tuple [unknown, i32]) i32 (spanAt 1 91))
+      , rejectedWith (TypeMismatch (array unknown 1) (array (ref (array i32 2)) 2) (spanAt 1 86))
+      , rejectedWith (TypeMismatch (tuple [tuple [i32, bool], i32]) (tuple [tuple [i32, bool], u8]) (spanAt 1 127))
+      ]
+
+  test "functions in an open part are joined, also after a break value that decides nothing and beside a part that the first break value decides" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, k: classical fn(), h: fn()) { for y in [] { let mut e = (y, 1); e = loop { if c { break return; } if c { break (k, 1); } break (h, 1); }; } }"
+      , "fn f(c: bool, k: classical fn(), h: fn(), i: usize) { let v = []; for y in [] { let mut e = (y, 1); e = loop { if c { break v[i]; } if c { break (k, 1); } break (h, 1); }; } }"
+      , "fn f(c: bool, k: classical fn(), h: fn(), a: &[i32; 2]) { for y in [] { for w in [] { let mut e = (y, w); e = loop { if c { break (k, a); } let z: &[i32] = e.1; break (h, a); }; } } }"
+      , "fn f(c: bool, k: classical fn(), h: fn(), a: &[i32; 2]) { for y in [] { for w in [] { let mut e = (y, w); e = loop { if c { break ([k], a); } let z: &[i32] = e.1; break ([h], a); }; } } }"
+      ] `shouldBe` replicate 4 accepted
+
+  -- A later value may need a greater effect, so the function is known only when the loop ends.
+  test "a function leaves its open part undecided for the code after the break, but the parts beside it are decided" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, k: classical fn(), h: fn(), a: &[i32; 2], s: &[i32]) { for y in [] { for w in [] { let mut e = (y, w); e = loop { if c { break (k, a); } e.1 = s; break (h, a); }; } } }"
+      , "fn f(c: bool, h: fn()) { for y in [] { let mut e = (y, 1); e = loop { if c { break (h, 1); } (e.0)(); }; } }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (ref (array i32 2)) (ref (slice i32)) (spanAt 1 158))
+      , rejectedWith (CannotInferType (spanAt 1 44))
+      ]
+
+  test "a first break value that is open at its break decides the open part, also when it turns out to be a function, so a later one may not have a greater effect" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, h: fn(), i: usize) { let v = []; let x = v[i]; for y in [] { let mut g = (y, 1); g = loop { if c { break (x, 1); } let _: classical fn() = x; break (h, 1); }; } }"
+      , "fn f(c: bool, h: fn(), i: usize) { let v = []; let x = v[i]; for y in [] { let mut g = [y]; g = loop { if c { break [x]; } let _: classical fn() = x; break [h]; }; } }"
+      , "fn f(c: bool, i: usize, k: classical fn(), h: fn()) { let v = []; let w = []; let mut y = (v[i], 1); y = loop { if c { break (w[i], 1); } if c { break (k, 1); } break (h, 1); }; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (tuple [fnType EffectClassical [] unit, i32]) (tuple [fnType EffectGeneral [] unit, i32]) (spanAt 1 100))
+      , rejectedWith (TypeMismatch (array (fnType EffectClassical [] unit) 1) (array (fnType EffectGeneral [] unit) 1) (spanAt 1 97))
+      , rejectedWith (TypeMismatch (tuple [fnType EffectClassical [] unit, i32]) (tuple [fnType EffectGeneral [] unit, i32]) (spanAt 1 106))
+      ]
+
+  test "a loop inside the first break value decides its own open part before the next break value is coerced" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, i: usize, b: [&[i32]; 1]) { for k in [] { let mut y = [(k, b[k]), (k, b[k])]; y = [loop { if c { break (i, loop { if c { break b[k]; } break b[k]; }); } break (i, &[1, 2]); }, (k, { return })]; let _: usize = k; } }"
+      ] `shouldBe` [accepted]
+
+  test "a later break value is coerced to the type that an annotation gave a first break value of open type" $
+    map typesAndCoercionsInBody
+      [ "fn f(c: bool) { for (y, z) in [] { let mut e = (y, 1); e = loop { if c { break z; } let _: (&[i32], i32) = z; break (&[1], 1); }; } }"
+      , "fn f(c: bool) { for (y, z) in [] { let mut e = [y]; e = loop { if c { break z; } let _: [&[i32]; 1] = z; break [&[1]]; }; } }"
+      , "fn f(c: bool, m: &mut i32) { for (y, z) in [] { let mut e = (y, 1); e = loop { if c { break z; } let _: (&i32, i32) = z; break (m, 1); }; } }"
+      ] `shouldBe`
+      [ Right ["[(&[i32], (&[i32], i32)); 0]", "(&[i32], i32)", "&[i32]", "i32", "(&[i32], i32)", "(&[i32], i32)", "()", "()", "bool", "!", "(&[i32], i32)", "(&[i32], i32)", "!", "(&[i32], i32)", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "i32"]
+      , Right ["[(&[i32], [&[i32]; 1]); 0]", "[&[i32]; 1]", "&[i32]", "[&[i32]; 1]", "[&[i32]; 1]", "()", "()", "bool", "!", "[&[i32]; 1]", "usize", "[&[i32]; 1]", "!", "[&[i32]; 1]", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+      , Right ["[(&i32, (&i32, i32)); 0]", "(&i32, i32)", "&i32", "i32", "(&i32, i32)", "(&i32, i32)", "()", "()", "bool", "!", "(&i32, i32)", "(&i32, i32)", "!", "(&i32, i32)", "&mut i32 (Reborrow, MutableToSharedReference)", "i32"]
+      ]
+
+  test "what other code decides after a break value of open type or one that never finishes reaches the parts of every later break value, also in a block, an if and a repetition" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, a: &[i32; 2]) { for (y, z) in [] { let mut e = (y, 1); e = loop { if c { break z; } let _: (&[i32], i32) = e; break (a, 1); }; } }"
+      , "fn f(c: bool, a: &[i32; 2]) { for (y, z) in [] { let mut e = (y, 1); e = loop { if c { break z; } let _: (&[i32], i32) = z; break { (a, 1) }; }; } }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { for (y, z) in [] { let mut e = (y, 1); e = loop { if c { break z; } let _: (&[i32], i32) = z; break if c { (a, 1) } else { (s, 1) }; }; } }"
+      , "fn f(c: bool, a: &[i32; 2]) { for (y, z) in [] { let mut e = (y, 1); e = loop { if c { break z; } let _: (&[i32], i32) = z; if c { break (a, 1); } break (&[1], 1); }; } }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { for (y, z) in [] { let mut e = (y, 1); e = loop { if c { break return; } if c { break z; } e = (s, 1); break (a, 1); }; } }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { for (y, z) in [] { let mut e = (y, 1); e = loop { if c { break (z, 1); } e = (s, 1); break (a, 1); }; } }"
+      , "fn f(c: bool, a: &[i32; 2]) { for (y, z) in [] { let mut e = ([y], 1); e = loop { if c { break z; } let _: ([&[i32]; 1], i32) = z; break ([a], 1); }; } }"
+      , "fn f(c: bool, a: &[i32; 2]) { for (y, z) in [] { let mut e = [y]; e = loop { if c { break z; } let _: [&[i32]; 1] = z; break [a; 1]; }; } }"
+      , "fn f(c: bool, a: &[i32; 2]) { for (y, z) in [] { let mut e = (y, 1); e = loop { if c { break z; } let _: ([&[i32]; 1], i32) = z; break ([a; 1], 1); }; } }"
+      , "fn f(c: bool, a: &[i32; 2]) { for (y, z) in [] { let mut e = [y]; e = loop { if c { break z; } let _: [[&[i32]; 1]; 1] = z; break [[a]; 1]; }; } }"
+      , "fn f(c: bool, a: &[i32; 2]) { for (y, z) in [] { let mut e = ([y], 1); e = loop { if c { break z; } let _: ([&[i32]; 1], i32) = z; break ([a; 1], 1); }; } }"
+      ] `shouldBe` replicate 11 accepted
+
+  test "what the code before the first break decides reaches the parts of the break value, also in a block and beside an earlier array element" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, a: &[i32; 2], s: &[i32]) { for y in [] { let mut e = (y, 1); e = loop { e = (s, 1); if c { break (a, 1); } break (a, 1); }; } }"
+      , "fn f(c: bool, a: &[i32; 2]) { for y in [] { let mut e = (y, 1); e = loop { let _: &[i32] = e.0; break (a, 1); }; } }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { for y in [] { let mut e = [y]; e = loop { e = [s]; break [a]; }; } }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { for y in [] { let mut e = (y, 1); e = loop { if c { break return; } e = (s, 1); break (a, 1); }; } }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { for y in [] { let mut e = (y, 1); e = loop { e = (s, 1); break { if c { break (a, 1); } (a, 1) }; }; } }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { for y in [] { let mut e = (y, 1); let t = [e, loop { e = (s, 1); break (a, 1); }]; } }"
+      ] `shouldBe` replicate 6 accepted
+
+  test "a later break value that does not fit what other code decided is a mismatch, and so is a repetition inside another one, which takes nothing from a type that was open when the loop began" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, a: &[i32; 2], s: &[i32]) { for (y, z) in [] { let mut e = (y, 1); e = loop { if c { break z; } let _: (&[i32; 2], i32) = z; break (s, 1); }; } }"
+      , "fn f(c: bool, a: &[i32; 2], s: &[i32]) { for y in [] { let mut e = (y, 1); e = loop { e = (a, 1); break (s, 1); }; } }"
+      , "fn f(c: bool, a: &[i32; 2]) { for (y, z) in [] { let mut e = (y, 1); let p = (a, 1); e = loop { if c { break z; } let _: (&[i32], i32) = z; break p; }; } }"
+      , "fn f(c: bool, a: &[i32; 2]) { for (y, z) in [] { let mut e = [y]; e = loop { if c { break z; } let _: [[&[i32]; 1]; 1] = z; break [[a; 1]; 1]; }; } }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (ref (array i32 2)) (ref (slice i32)) (spanAt 1 146))
+      , rejectedWith (TypeMismatch (ref (array i32 2)) (ref (slice i32)) (spanAt 1 106))
+      , rejectedWith (TypeMismatch (tuple [ref (slice i32), i32]) (tuple [ref (array i32 2), i32]) (spanAt 1 147))
+      , rejectedWith (TypeMismatch (array (ref (slice i32)) 1) (array (ref (array i32 2)) 1) (spanAt 1 132))
+      ]
+
+  test "functions are joined after a break value of open type and after an assignment in the loop, unless an annotation decides the effect" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, k: classical fn(), h: fn()) { for (y, z) in [] { let mut e = (y, 1); e = loop { if c { break z; } if c { break (k, 1); } break (h, 1); }; } }"
+      , "fn f(c: bool, k: classical fn(), h: fn()) { for (y, z) in [] { let mut e = (y, 1); e = loop { if c { break z; } let _: (fn(), i32) = z; break (k, 1); }; } }"
+      , "fn f(c: bool, k: classical fn(), h: fn()) { for y in [] { let mut e = (y, 1); e = loop { e = (h, 1); break (k, 1); }; } }"
+      , "fn f(c: bool, k: classical fn(), h: fn(), a: &[i32; 2]) { for (y, z) in [] { for w in [] { let mut e = (y, w); e = loop { if c { break z; } let _: &[i32] = e.1; if c { break (k, a); } break (h, a); }; } } }"
+      , "fn f(c: bool, h: fn()) { for (y, z) in [] { let mut e = (y, 1); e = loop { if c { break z; } let _: (classical fn(), i32) = z; break (h, 1); }; } }"
+      ] `shouldBe`
+      [ accepted
+      , accepted
+      , accepted
+      , accepted
+      , rejectedWith (TypeMismatch (tuple [fnType EffectClassical [] unit, i32]) (tuple [fnType EffectGeneral [] unit, i32]) (spanAt 1 69))
+      ]
 
 -- The type of a first value that holds neither a reference nor an open part. Nothing coerces to
 -- such a type, but, as in Rust, a later value takes it, so it may decide an open type in that
@@ -12208,6 +12371,7 @@ runBodyCheckTests =
     , constructSituationTests
     , partlyKnownExpectedTypeTests
     , expectedTypeWithHolesTests
+    , openPartsDecidedByBreakValuesTests
     , firstValueWithoutReferencesTests
     , reborrowTests
     , callTests

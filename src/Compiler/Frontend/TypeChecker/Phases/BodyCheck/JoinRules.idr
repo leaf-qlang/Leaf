@@ -244,6 +244,46 @@ joinFirstBreakValueToOpenType noBreakValues breakValue resolvedBreakValueType = 
       pure (joinedValuesOfOneValue breakValue resolvedBreakValueType)
     _ => joinFirstBreakValueToSuggestedType resolvedOpenType breakValue resolvedBreakValueType
 
+-- An open type, with each open part that faces a function or a gate in the type of a value
+-- replaced by what the value has there. A part of the value that holds a function counts as one.
+fillOpenPartsWithFunctionsOfValue : (resolvedOpenType : TcType) -> (resolvedValueType : TcType) -> TcType
+fillOpenPartsWithFunctionsOfValue resolvedOpenType resolvedValueType =
+  case (resolvedOpenType, resolvedValueType) of
+    (TcVariable GeneralTypeDomain _, _) => if resolvedTypeHoldsFunctionValue resolvedValueType then resolvedValueType else resolvedOpenType
+    (TcTupleType openComponentTypes, TcTupleType valueComponentTypes) =>
+      if length openComponentTypes == length valueComponentTypes
+        then TcTupleType (zipWith recur openComponentTypes valueComponentTypes)
+        else resolvedOpenType
+    (TcArrayType openElementType arrayLength, TcArrayType valueElementType _) => TcArrayType (recur openElementType valueElementType) arrayLength
+    _ => resolvedOpenType
+  where
+    recur : TcType -> TcType -> TcType
+    recur openPartType valuePartType = fillOpenPartsWithFunctionsOfValue (assert_smaller resolvedOpenType openPartType) valuePartType
+
+||| Joins a `break` value of a `loop` of which a type is expected only in part, or one with an
+||| open part, while no value before it has told what that part is. `undecidedValues` holds the
+||| type of the `loop` so far: the expected type, or a new one where only parts are expected. As in
+||| Rust, the value decides the open parts of that type at once, and the code after the `break`
+||| must fit them: with `a: &[i32; 2]`, `s: &[i32]` and a `y` whose type is open, after `let mut e
+||| = (y, 1);`, `e = loop { if c { break (a, 1); } e = (s, 1); };` is a TypeMismatch at `s`.
+|||
+||| A part that holds a function or a gate stays open until the `loop` ends, since a later value
+||| may need a greater effect there: with `k: classical fn()` and `h: fn()`, `e = loop { if c {
+||| break (k, 1); } break (h, 1); };` is accepted. A value of type `!` decides nothing, and neither
+||| does one whose type is open as a whole, which takes the type of the `loop`.
+joinBreakValueToTypeWithOpenPart : (undecidedValues : ValuesJoinedSoFar) -> (breakValue : JoinedValue) -> (resolvedBreakValueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ValuesJoinedSoFar
+joinBreakValueToTypeWithOpenPart undecidedValues breakValue resolvedBreakValueType =
+  case resolvedBreakValueType of
+    TcNeverType => pure undecidedValues
+    TcVariable GeneralTypeDomain _ => do
+      unify breakValue.span undecidedValues.commonType resolvedBreakValueType
+      pure undecidedValues
+    _ => do
+      resolvedOpenType <- resolveTcTypeThroughFixedVariables undecidedValues.commonType
+      let openTypeWithFunctionsOfValue = fillOpenPartsWithFunctionsOfValue resolvedOpenType resolvedBreakValueType
+      let typeWithoutValues = MkValuesJoinedSoFar {commonType = openTypeWithFunctionsOfValue} {typeOfFirstValue = openTypeWithFunctionsOfValue} {values = []}
+      joinValues breakValue.span typeWithoutValues (joinedValuesOfOneValue breakValue resolvedBreakValueType)
+
 ||| Joins a later `break` value of a `loop` to the ones before it, as joinValues says. While the
 ||| type of the earlier ones is still open as a whole, a value that holds a function or a gate
 ||| does not decide it, as in joinFirstBreakValueToOpenType: with `k: classical fn()` and `h:
@@ -268,31 +308,20 @@ joinBreakValueToInnermostLoop breakValue breakValueType = do
   case checkerState.inferenceState.enclosingLoops of
     ValueLoop earlierBreakValues expectedOfBreakValues aBreakHasBeenSeen anEarlierBreakLetsItFinish :: _ => do
       breakValuesSoFar <-
-        case (aBreakHasBeenSeen, earlierBreakValues.typeOfFirstValue) of
-          (True, _) => joinLaterBreakValue earlierBreakValues breakValue resolvedBreakValueType
+        case (expectedOfBreakValues, aBreakHasBeenSeen, earlierBreakValues.typeOfFirstValue) of
+          -- Every earlier `break` value has type `!` or an open type, or there is none.
+          (TupleExpected _, _, TcNeverType) => joinBreakValueToTypeWithOpenPart earlierBreakValues breakValue resolvedBreakValueType
+          (ArrayExpected _, _, TcNeverType) => joinBreakValueToTypeWithOpenPart earlierBreakValues breakValue resolvedBreakValueType
+          (_, True, _) => joinLaterBreakValue earlierBreakValues breakValue resolvedBreakValueType
           -- The `loop` has no suggested type.
-          (False, TcNeverType) => joinFirstBreakValueToOpenType earlierBreakValues breakValue resolvedBreakValueType
-          (False, suggestedType) => joinFirstBreakValueToSuggestedType suggestedType breakValue resolvedBreakValueType
+          (_, False, TcNeverType) => joinFirstBreakValueToOpenType earlierBreakValues breakValue resolvedBreakValueType
+          (_, False, suggestedType) => joinFirstBreakValueToSuggestedType suggestedType breakValue resolvedBreakValueType
       popEnclosingLoop
       pushEnclosingLoop $
         ValueLoop breakValuesSoFar expectedOfBreakValues
           {aBreakHasBeenSeen = True}
           {aBreakLetsItFinish = anEarlierBreakLetsItFinish || thisBreakLetsTheLoopFinish}
     _ => unreachable __FILE__ {function = "joinBreakValueToInnermostLoop"} {reason = "a break value belongs to a loop, whose entry stays the innermost one while the value is typed"}
-
-||| Checks a `loop` of which a type with an open part is expected that is neither open as a whole
-||| nor a reference type, such as a tuple or an array type, once its `break` values are joined.
-||| As in Rust, the first `break` value decides the open part.
-||| Functions and gates are joined to the least effect that allows them all, which may be greater
-||| than that of the first one, so a `loop` whose type holds one decides the expected type only as
-||| a whole: after `let mut g = (x, 1);` with an `x` of open type, `g = loop { if c { break (X, 1);
-||| } break (H, 1); };` is accepted.
-export
-checkFirstBreakValueFitsExpectedTypeWithOpenPart : (loopSpan : SourceSpan) -> (expectedTypeWithOpenPart : TcType) -> (typeOfFirstBreakValue : TcType) -> (loopType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
-checkFirstBreakValueFitsExpectedTypeWithOpenPart loopSpan expectedTypeWithOpenPart typeOfFirstBreakValue loopType = do
-  resolvedLoopType <- resolveTcTypeThroughFixedVariables loopType
-  unless (resolvedTypeHoldsFunctionValue resolvedLoopType) $
-    unify loopSpan expectedTypeWithOpenPart typeOfFirstBreakValue
 
 --------------------------------------------------------------------------------
 -- Pass B: reborrows of joined values

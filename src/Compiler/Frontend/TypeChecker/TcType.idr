@@ -311,6 +311,27 @@ fillHolesWithTypeOfFirstValue expected resolvedTypeOfFirstValue =
     recur : TypeExpectation -> TcType -> TypeExpectation
     recur expectedOfPart partType = fillHolesWithTypeOfFirstValue expectedOfPart (assert_smaller resolvedTypeOfFirstValue partType)
 
+||| What is expected of a `break` value, where a type is expected of all of them only in part and
+||| every earlier one has type `!` or an open type, so that there is no first value to fill the
+||| holes. As in Rust, each hole takes what is known by now of the type of the `loop`, which other
+||| code may have decided: with `s: &[i32]` and a `y` whose type is open, after `let mut e = (y,
+||| 1);`, `e = loop { e = (s, 1); break (&[1], 1); };` is accepted. A part that is still open stays
+||| a hole, since a function may decide it, and so does a function, since functions are joined.
+export
+fillHolesWithDecidedPartsOfLoopType : (expected : TypeExpectation) -> (resolvedLoopType : TcType) -> TypeExpectation
+fillHolesWithDecidedPartsOfLoopType expected resolvedLoopType =
+  case (expected, resolvedLoopType) of
+    (NoTypeExpected, _) => typeExpectationWithHoles (\partType => resolvedTypeHoldsFunctionValue partType || resolvedTypeHoldsOpenGeneralVariable partType) resolvedLoopType
+    (TupleExpected expectedOfComponents, TcTupleType componentTypes) =>
+      if length expectedOfComponents == length componentTypes
+        then TupleExpected (zipWith recur expectedOfComponents componentTypes)
+        else expected
+    (ArrayExpected expectedOfElements, TcArrayType elementType _) => ArrayExpected (recur expectedOfElements elementType)
+    _ => expected
+  where
+    recur : TypeExpectation -> TcType -> TypeExpectation
+    recur expectedOfPart partType = fillHolesWithDecidedPartsOfLoopType expectedOfPart (assert_smaller resolvedLoopType partType)
+
 --------------------------------------------------------------------------------
 -- The function types of a gate
 --------------------------------------------------------------------------------
