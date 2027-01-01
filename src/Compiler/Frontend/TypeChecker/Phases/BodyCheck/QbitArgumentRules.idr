@@ -33,7 +33,6 @@ import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Unification
 ||| first argument whose type is known selects: a reference the borrowed form, and any other
 ||| type the owned one. An argument of type `!` fits either form, so it is passed over.
 ||| Nothing means that no argument has selected a form yet.
-export
 qbitPassingSelectedByArgumentsSoFar : (qbitArgumentTypes : List TcType) -> StateT TypeCheckerState (Either CheckFailure) (Maybe ArgumentPassing)
 qbitPassingSelectedByArgumentsSoFar qbitArgumentTypes = do
   resolvedArgumentTypes <- traverse resolveTcTypeThroughFixedVariables qbitArgumentTypes
@@ -237,7 +236,6 @@ checkTypedQbitArgument parameterType argument argumentType = do
 
 ||| Checks a qbit argument that was typed before the form of the call was known, and gives its
 ||| parameter's type.
-export
 checkTypedQbitArgumentForPassing : (qbitPassing : ArgumentPassing) -> (typedArgument : (ResolvedExpr, TcType)) -> StateT TypeCheckerState (Either CheckFailure) TcType
 checkTypedQbitArgumentForPassing qbitPassing (argument, argumentType) = do
   parameterType <- qbitParameterTypeForPassing qbitPassing

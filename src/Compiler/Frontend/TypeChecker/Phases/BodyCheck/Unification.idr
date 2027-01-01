@@ -91,7 +91,6 @@ checkGeneralVariableTypeHoldsNoSliceByValue variableId candidateType =
           reportSpan <- reportSpanOfUnsizedGeneralVariable variableId
           reportUnsizedValue reportSpan sliceType
 
-export
 unifyQuantumUsagesAndReturnWhetherTheyMatch : (expected : TcQuantumUsage) -> (actual : TcQuantumUsage) -> StateT TypeCheckerState (Either CheckFailure) Bool
 unifyQuantumUsagesAndReturnWhetherTheyMatch expectedQuantumUsage actualQuantumUsage = do
   resolvedExpectedQuantumUsage <- resolveQuantumUsageThroughFixedVariables expectedQuantumUsage

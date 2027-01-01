@@ -53,7 +53,6 @@ checkArgumentCount callSpan parameterCount argumentCount =
 ||| references (`&qbit`, `&[qbit]`, `&[&qbit]`), thread the referenced place through the
 ||| call. An owned value, and a shared reference to classical data, which is read only,
 ||| are passed by value.
-export
 argumentPassingForParameterType : (resolvedParameterType : TcType) -> ArgumentPassing
 argumentPassingForParameterType resolvedParameterType =
   case resolvedParameterType of
