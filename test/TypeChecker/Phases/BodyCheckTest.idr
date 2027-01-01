@@ -9919,6 +9919,410 @@ constructSituationTests = Test.do
       , rejectedWith (UnsizedValue (slice i32) (spanAt 1 65))
       ]
 
+-- An expected type of which a later value, a branch, a `break` value or the operand of a borrow
+-- cannot use every part. The programs of this group are accepted or rejected as in Rust.
+partlyKnownExpectedTypeTests : List TestResult
+partlyKnownExpectedTypeTests = Test.do
+  -- Every element must fit the annotation, so no function is left to join.
+  test "an annotated type with a function is expected whole of every element" $
+    typesAndCoercionsInBody "fn f(h: fn(), s: &[i32]) { let t: [(fn(), &[i32]); 2] = [(h, s), (h, &[1])]; }"
+      `shouldBe` Right ["usize", "[(general fn() -> (), &[i32]); 2]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+
+  -- A join does not change what a reference refers to, so no function is left to join here either.
+  test "the type of an earlier value with a function behind a reference is expected whole of a later value" $
+    map typesAndCoercionsInBody
+      [ "fn f(h: fn(), s: &[i32]) { let t = [&(h, s), &(h, &[1])]; }"
+      , "fn f(h: fn(), s: &[i32]) { let t = [(&h, s), (&h, &[1])]; }"
+      ] `shouldBe`
+      [ Right ["[&(general fn() -> (), &[i32]); 2]", "&(general fn() -> (), &[i32])", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "&(general fn() -> (), &[i32])", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+      , Right ["[(&general fn() -> (), &[i32]); 2]", "(&general fn() -> (), &[i32])", "&general fn() -> ()", "general fn() -> ()", "&[i32]", "(&general fn() -> (), &[i32])", "&general fn() -> ()", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+      ]
+
+  test "a later value decides the type of a component whose earlier value never finishes" $
+    map typesAndCoercionsInBody
+      [ "fn f(s: &[i32]) { let t = [(s, loop {}), (s, 1)]; }"
+      , "fn f(c: bool, s: &[i32]) { let t = loop { if c { break (s, loop {}); } break (s, 1); }; }"
+      , "fn f(s: &[i32]) { let t = [&(s, loop {}), &(s, 1)]; }"
+      , "fn f(s: &[i32]) { let t = (s, loop {}); let u: (&[i32], i32) = t; }"
+      ] `shouldBe`
+      [ Right ["[(&[i32], i32); 2]", "(&[i32], i32)", "&[i32]", "!", "(&[i32], i32)", "&[i32]", "i32"]
+      , Right ["(&[i32], i32)", "()", "()", "bool", "!", "(&[i32], i32)", "&[i32]", "!", "!", "(&[i32], i32)", "&[i32]", "i32"]
+      , Right ["[&(&[i32], i32); 2]", "&(&[i32], i32)", "(&[i32], i32)", "&[i32]", "!", "&(&[i32], i32)", "(&[i32], i32)", "&[i32]", "i32"]
+      , Right ["(&[i32], i32)", "&[i32]", "!", "(&[i32], i32)"]
+      ]
+
+  -- `[&p.1, &return]` makes the second component of `p` a `!`.
+  test "a component of an earlier value whose type has become ! is expected to be a ! in a later value too" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(s: &[i32]) { let p = (s, return); let r = [&p.1, &return]; let t = [p, (s, 1)]; }"
+      , "fn f(c: bool, s: &[i32]) { let p = (s, return); let r = [&p.1, &return]; let t = loop { if c { break p; } break (s, 1); }; }"
+      , "fn f(s: &[i32]) { let p = (s, return); let r = [&p.1, &return]; let t = [&p, &(s, 1)]; }"
+      , "fn f(s: &[i32]) { let p = (s, return); let r = [&p.1, &return]; let t = [p, (&[1], return)]; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch never i32 (spanAt 1 81))
+      , rejectedWith (TypeMismatch never i32 (spanAt 1 117))
+      , rejectedWith (TypeMismatch never i32 (spanAt 1 83))
+      , accepted
+      ]
+
+  test "the elements of an expected array reach a repetition and a loop in a borrowed block" $
+    map typesAndCoercionsInBody
+      [ "fn f() { let t: &[&[i32]; 2] = &{ [&[1]; 2] }; }"
+      , "fn f() { let t: &[&[i32]; 2] = &{ loop { break [&[1, 2], &[1]]; } }; }"
+      ] `shouldBe`
+      [ Right ["usize", "&[&[i32]; 2]", "[&[i32]; 2]", "[&[i32]; 2]", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "usize"]
+      , Right ["usize", "&[&[i32]; 2]", "[&[i32]; 2]", "[&[i32]; 2]", "!", "[&[i32]; 2]", "&[i32; 2] (ArrayToSlice 2)", "[i32; 2]", "i32", "i32", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+      ]
+
+  test "the elements of an expected array are checked one by one, whatever the first one is" $
+    map typesAndCoercionsInBody
+      [ "fn f(h: fn()) { let t: [(fn(), &[i32]); 2] = [{ return }, (h, &[1])]; }"
+      , "fn f(m: &mut i32, r: &i32) { let mut y = [([], r), ([], r)]; y = [{ return }, ([1; 0], m)]; }"
+      , "fn f(s: &[i32], m: &mut i32, r: &i32, i: usize) { let mut v = []; let mut y = [(v[i], r), (v[i], r)]; y = [(s, m), (&[1], r)]; }"
+      , "fn f(s: &[i32], m: &mut i32, r: &i32, i: usize) { let mut v = []; let mut y = [(v[i], r), (v[i], r)]; y = [{ return }, (s, m)]; }"
+      ] `shouldBe`
+      [ Right ["usize", "[(general fn() -> (), &[i32]); 2]", "(general fn() -> (), &[i32])", "!", "()", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+      , Right ["[([i32; 0], &i32); 2]", "([i32; 0], &i32)", "[i32; 0]", "&i32", "([i32; 0], &i32)", "[i32; 0]", "&i32", "[([i32; 0], &i32); 2]", "[([i32; 0], &i32); 2]", "([i32; 0], &i32)", "!", "()", "([i32; 0], &i32)", "[i32; 0]", "i32", "usize", "&mut i32 (Reborrow, MutableToSharedReference)"]
+      , Right ["[&[i32]; 0]", "[(&[i32], &i32); 2]", "(&[i32], &i32)", "[&[i32]; 0]", "&[i32]", "usize", "&i32", "(&[i32], &i32)", "[&[i32]; 0]", "&[i32]", "usize", "&i32", "[(&[i32], &i32); 2]", "[(&[i32], &i32); 2]", "(&[i32], &i32)", "&[i32]", "&mut i32 (Reborrow, MutableToSharedReference)", "(&[i32], &i32)", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "&i32"]
+      , Right ["[&[i32]; 0]", "[(&[i32], &i32); 2]", "(&[i32], &i32)", "[&[i32]; 0]", "&[i32]", "usize", "&i32", "(&[i32], &i32)", "[&[i32]; 0]", "&[i32]", "usize", "&i32", "[(&[i32], &i32); 2]", "[(&[i32], &i32); 2]", "(&[i32], &i32)", "!", "()", "(&[i32], &i32)", "&[i32]", "&mut i32 (Reborrow, MutableToSharedReference)"]
+      ]
+
+  test "the elements of an expected slice do not reach an array through a loop or a repetition" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let t: &[&[i32]] = &loop { break [&[1, 2], &[1]]; }; }"
+      , "fn f() { let t: &[&[i32]] = &[&[1]; 2]; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (ref (array i32 2)) (ref (array i32 1)) (spanAt 1 53))
+      , rejectedWith (TypeMismatch (ref (slice (ref (slice i32)))) (ref (array (ref (array i32 1)) 2)) (spanAt 1 29))
+      ]
+
+-- An expected type with a part of which nothing is expected: a function that is still to be
+-- joined, a type that is still open, an owned qubit behind a reference, or the length of an array
+-- where a slice is expected. As in Rust, the other parts are still expected of their own values.
+expectedTypeWithHolesTests : List TestResult
+expectedTypeWithHolesTests = Test.do
+  test "a value beside a function is coerced to the type of the same component of an earlier value" $
+    map typesAndCoercionsInBody
+      [ "fn f(h: fn(), s: &[i32]) { let t = [(h, s), (h, &[1])]; }"
+      , "fn f(c: bool, h: fn(), s: &[i32]) { let t = loop { if c { break (h, s); } break (h, &[1]); }; }"
+      ] `shouldBe`
+      [ Right ["[(general fn() -> (), &[i32]); 2]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+      , Right ["(general fn() -> (), &[i32])", "()", "()", "bool", "!", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "!", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+      ]
+
+  test "the effects of functions are joined although the values beside them are coerced" $
+    map typesAndCoercionsInBody
+      [ "fn f(k: classical fn(), h: fn(), s: &[i32]) { let t = [(k, s), (h, &[1])]; }"
+      , "fn f(c: bool, k: classical fn(), h: fn(), s: &[i32]) { let t = loop { if c { break (k, s); } break (h, &[1]); }; }"
+      ] `shouldBe`
+      [ Right ["[(general fn() -> (), &[i32]); 2]", "(classical fn() -> (), &[i32])", "classical fn() -> ()", "&[i32]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+      , Right ["(general fn() -> (), &[i32])", "()", "()", "bool", "!", "(classical fn() -> (), &[i32])", "classical fn() -> ()", "&[i32]", "!", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+      ]
+
+  test "a value beside a function that does not fit the type of the same component of an earlier value is a mismatch at that value" $
+    signaturesAndBodiesOutcome "fn f(h: fn(), s: &[i32]) { let t = [(h, s), (h, 5)]; }"
+      `shouldBe` rejectedWith (TypeMismatch (ref (slice i32)) i32 (spanAt 1 49))
+
+  test "a value beside one of open type is coerced to the type of the same component of an earlier value" $
+    map typesAndCoercionsInBody
+      [ "fn f(s: &[i32]) { let mut v = []; let t = [&(v, s), &(v, &[1])]; v = [1u8; 0]; }"
+      , "fn f(c: bool, s: &[i32]) { let mut v = []; let t = [(v, s), if c { (v, &[1]) } else { (v, &[1, 2]) }]; v = [1u8; 0]; }"
+      , "fn f(s: &[i32]) { let t = [&(s, loop {}), &(&[1], 1)]; }"
+      ] `shouldBe`
+      [ Right ["[u8; 0]", "[&([u8; 0], &[i32]); 2]", "&([u8; 0], &[i32])", "([u8; 0], &[i32])", "[u8; 0]", "&[i32]", "&([u8; 0], &[i32]) (Reborrow)", "([u8; 0], &[i32])", "[u8; 0]", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "[u8; 0]", "[u8; 0]", "u8", "usize"]
+      , Right ["[u8; 0]", "[([u8; 0], &[i32]); 2]", "([u8; 0], &[i32])", "[u8; 0]", "&[i32]", "([u8; 0], &[i32])", "bool", "([u8; 0], &[i32])", "[u8; 0]", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "([u8; 0], &[i32])", "[u8; 0]", "&[i32; 2] (ArrayToSlice 2)", "[i32; 2]", "i32", "i32", "[u8; 0]", "[u8; 0]", "u8", "usize"]
+      , Right ["[&(&[i32], i32); 2]", "&(&[i32], i32)", "(&[i32], i32)", "&[i32]", "!", "&(&[i32], i32)", "(&[i32], i32)", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "i32"]
+      ]
+
+  test "a value beside one of open type is coerced to its part of the type of an assignment's target" $
+    map typesAndCoercionsInBody
+      [ "fn f(m: &mut i32, r: &i32) { let mut y = ([], r); y = loop { break ([1; 0], m); }; }"
+      , "fn f(c: bool, m: &mut i32, r: &i32) { let mut y = ([], r); y = if c { ([1; 0], m) } else { ([1; 0], m) }; }"
+      , "fn f(m: &mut i32, r: &i32) { let mut y = &([], r); y = &([1; 0], m); }"
+      , "fn f(s: &[i32]) { let mut y = &([], s); y = loop { break &([1; 0], &[1, 2]); }; }"
+      ] `shouldBe`
+      [ Right ["([i32; 0], &i32)", "[i32; 0]", "&i32", "([i32; 0], &i32)", "([i32; 0], &i32)", "!", "([i32; 0], &i32)", "[i32; 0]", "i32", "usize", "&mut i32 (Reborrow, MutableToSharedReference)"]
+      , Right ["([i32; 0], &i32)", "[i32; 0]", "&i32", "([i32; 0], &i32)", "([i32; 0], &i32)", "bool", "([i32; 0], &i32)", "[i32; 0]", "i32", "usize", "&mut i32 (Reborrow, MutableToSharedReference)", "([i32; 0], &i32)", "[i32; 0]", "i32", "usize", "&mut i32 (Reborrow, MutableToSharedReference)"]
+      , Right ["&([i32; 0], &i32)", "([i32; 0], &i32)", "[i32; 0]", "&i32", "&([i32; 0], &i32)", "&([i32; 0], &i32)", "([i32; 0], &i32)", "[i32; 0]", "i32", "usize", "&mut i32 (Reborrow, MutableToSharedReference)"]
+      , Right ["&([i32; 0], &[i32])", "([i32; 0], &[i32])", "[i32; 0]", "&[i32]", "&([i32; 0], &[i32])", "&([i32; 0], &[i32])", "!", "&([i32; 0], &[i32])", "([i32; 0], &[i32])", "[i32; 0]", "i32", "usize", "&[i32; 2] (ArrayToSlice 2)", "[i32; 2]", "i32", "i32"]
+      ]
+
+  -- Only the type of the qubit is left out: a reference states no quantum usage.
+  test "a value beside an owned qubit in a borrowed tuple is coerced to the type expected of it" $
+    map typesAndCoercionsInBody
+      [ "fn f(q: qbit) { let t: &(qbit, &[i32]) = &(q, &[1]); }"
+      , "fn f(q: qbit) { let t: &[(qbit, &[i32])] = &[(q, &[1])]; }"
+      ] `shouldBe`
+      [ Right ["&(qbit, &[i32])", "(qbit, &[i32])", "qbit", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+      , Right ["&[(qbit, &[i32]); 1] (ArrayToSlice 1)", "[(qbit, &[i32]); 1]", "(qbit, &[i32])", "qbit", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+      ]
+
+  test "the elements of an array in a borrowed block or if are coerced to those of the expected slice" $
+    map typesAndCoercionsInBody
+      [ "fn f() { let t: &[&[i32]] = &{ [&[1, 2], &[1]] }; }"
+      , "fn f(c: bool) { let t: &[&[i32]] = &if c { [&[1, 2], &[1]] } else { [&[1], &[1, 2]] }; }"
+      ] `shouldBe`
+      [ Right ["&[&[i32]; 2] (ArrayToSlice 2)", "[&[i32]; 2]", "[&[i32]; 2]", "&[i32; 2] (ArrayToSlice 2)", "[i32; 2]", "i32", "i32", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+      , Right ["&[&[i32]; 2] (ArrayToSlice 2)", "[&[i32]; 2]", "bool", "[&[i32]; 2]", "&[i32; 2] (ArrayToSlice 2)", "[i32; 2]", "i32", "i32", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "[&[i32]; 2]", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "&[i32; 2] (ArrayToSlice 2)", "[i32; 2]", "i32", "i32"]
+      ]
+
+  test "the elements of an expected slice reach an array through nested blocks and ifs" $
+    map typesAndCoercionsInBody
+      [ "fn f() { let t: &[&[i32]] = &{ { [&[1, 2], &[1]] } }; }"
+      , "fn f(c: bool) { let t: &[&[i32]] = &{ if c { [&[1, 2], &[1]] } else { [&[1], &[1, 2]] } }; }"
+      , "fn f(c: bool) { let t: &[&[i32]] = &if c { { [&[1, 2], &[1]] } } else { [&[1], &[1, 2]] }; }"
+      ] `shouldBe`
+      [ Right ["&[&[i32]; 2] (ArrayToSlice 2)", "[&[i32]; 2]", "[&[i32]; 2]", "[&[i32]; 2]", "&[i32; 2] (ArrayToSlice 2)", "[i32; 2]", "i32", "i32", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+      , Right ["&[&[i32]; 2] (ArrayToSlice 2)", "[&[i32]; 2]", "[&[i32]; 2]", "bool", "[&[i32]; 2]", "&[i32; 2] (ArrayToSlice 2)", "[i32; 2]", "i32", "i32", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "[&[i32]; 2]", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "&[i32; 2] (ArrayToSlice 2)", "[i32; 2]", "i32", "i32"]
+      , Right ["&[&[i32]; 2] (ArrayToSlice 2)", "[&[i32]; 2]", "bool", "[&[i32]; 2]", "[&[i32]; 2]", "&[i32; 2] (ArrayToSlice 2)", "[i32; 2]", "i32", "i32", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "[&[i32]; 2]", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "&[i32; 2] (ArrayToSlice 2)", "[i32; 2]", "i32", "i32"]
+      ]
+
+  test "the elements of an expected slice do not reach a repetition or a loop in a borrowed block or if" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let t: &[&[i32]] = &{ [&[1]; 2] }; }"
+      , "fn f() { let t: &[&[i32]] = &{ { [&[1]; 2] } }; }"
+      , "fn f(c: bool) { let t: &[&[i32]] = &if c { [&[1]; 2] } else { [&[1]; 2] }; }"
+      , "fn f() { let t: &mut [&[i32]] = &mut { [&[1]; 2] }; }"
+      , "fn f(m: &mut i32, r: &i32) { let mut y = &[([], r)][0..1]; y = &{ [([1; 0], m); 1] }; }"
+      , "fn f() { let t: &[&[i32]] = &{ loop { break [&[1, 2], &[1]]; } }; }"
+      , "fn f(c: bool) { let t: &[&[i32]] = &if c { loop { break [&[1, 2], &[1]]; } } else { [&[1], &[1, 2]] }; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (ref (slice (ref (slice i32)))) (ref (array (ref (array i32 1)) 2)) (spanAt 1 29))
+      , rejectedWith (TypeMismatch (ref (slice (ref (slice i32)))) (ref (array (ref (array i32 1)) 2)) (spanAt 1 29))
+      , rejectedWith (TypeMismatch (ref (slice (ref (slice i32)))) (ref (array (ref (array i32 1)) 2)) (spanAt 1 36))
+      , rejectedWith (TypeMismatch (refMut (slice (ref (slice i32)))) (refMut (array (ref (array i32 1)) 2)) (spanAt 1 33))
+      , rejectedWith (TypeMismatch (ref (slice (tuple [array i32 0, ref i32]))) (ref (array (tuple [array i32 0, refMut i32]) 1)) (spanAt 1 64))
+      , rejectedWith (TypeMismatch (ref (array i32 2)) (ref (array i32 1)) (spanAt 1 55))
+      , rejectedWith (TypeMismatch (ref (array i32 2)) (ref (array i32 1)) (spanAt 1 67))
+      ]
+
+  test "the type of an element of an expected slice reaches a repetition or a loop that is an element" $
+    map typesAndCoercionsInBody
+      [ "fn f() { let t: &[[&[i32]; 2]] = &{ [[&[1]; 2]] }; }"
+      , "fn f() { let t: &[[&[i32]; 2]] = &{ [loop { break [&[1], &[1, 2]]; }] }; }"
+      ] `shouldBe`
+      [ Right ["usize", "&[[&[i32]; 2]; 1] (ArrayToSlice 1)", "[[&[i32]; 2]; 1]", "[[&[i32]; 2]; 1]", "[&[i32]; 2]", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "usize"]
+      , Right ["usize", "&[[&[i32]; 2]; 1] (ArrayToSlice 1)", "[[&[i32]; 2]; 1]", "[[&[i32]; 2]; 1]", "[&[i32]; 2]", "!", "[&[i32]; 2]", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "&[i32; 2] (ArrayToSlice 2)", "[i32; 2]", "i32", "i32"]
+      ]
+
+  test "the elements of an expected array with an open part reach a repetition and a loop in a borrowed block" $
+    map typesAndCoercionsInBody
+      [ "fn f(m: &mut i32, r: &i32) { let mut y = &[([], r); 1]; y = &{ [([1; 0], m); 1] }; }"
+      , "fn f(m: &mut i32, r: &i32) { let mut y = &[([], r)]; y = &{ loop { break [([1; 0], m)]; } }; }"
+      ] `shouldBe`
+      [ Right ["&[([i32; 0], &i32); 1]", "[([i32; 0], &i32); 1]", "([i32; 0], &i32)", "[i32; 0]", "&i32", "usize", "&[([i32; 0], &i32); 1]", "&[([i32; 0], &i32); 1]", "[([i32; 0], &i32); 1]", "[([i32; 0], &i32); 1]", "([i32; 0], &i32)", "[i32; 0]", "i32", "usize", "&mut i32 (Reborrow, MutableToSharedReference)", "usize"]
+      , Right ["&[([i32; 0], &i32); 1]", "[([i32; 0], &i32); 1]", "([i32; 0], &i32)", "[i32; 0]", "&i32", "&[([i32; 0], &i32); 1]", "&[([i32; 0], &i32); 1]", "[([i32; 0], &i32); 1]", "[([i32; 0], &i32); 1]", "!", "[([i32; 0], &i32); 1]", "([i32; 0], &i32)", "[i32; 0]", "i32", "usize", "&mut i32 (Reborrow, MutableToSharedReference)"]
+      ]
+
+  test "the parts expected of a later value are expected of the value of a block, an if or a loop" $
+    map typesAndCoercionsInBody
+      [ "fn f(h: fn(), s: &[i32]) { let t = [(h, s), { (h, &[1]) }]; }"
+      , "fn f(c: bool, h: fn(), s: &[i32]) { let t = [(h, s), if c { (h, &[1]) } else if c { (h, s) } else { (h, &[1, 2]) }]; }"
+      , "fn f(h: fn(), s: &[i32]) { let t = [(h, s), loop { break (h, &[1]); }]; }"
+      ] `shouldBe`
+      [ Right ["[(general fn() -> (), &[i32]); 2]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "(general fn() -> (), &[i32])", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+      , Right ["[(general fn() -> (), &[i32]); 2]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "(general fn() -> (), &[i32])", "bool", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "bool", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 2] (ArrayToSlice 2)", "[i32; 2]", "i32", "i32"]
+      , Right ["[(general fn() -> (), &[i32]); 2]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "(general fn() -> (), &[i32])", "!", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+      ]
+
+  test "a value in a branch or a break that does not fit its part of the expected type is a mismatch at that value" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(h: fn(), s: &[i32]) { let t = [(h, s), if true { (h, 5) } else { (h, s) }]; }"
+      , "fn f(h: fn(), s: &[i32]) { let t = [(h, s), loop { break (h, 5); }]; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (ref (slice i32)) i32 (spanAt 1 59))
+      , rejectedWith (TypeMismatch (ref (slice i32)) i32 (spanAt 1 62))
+      ]
+
+  test "the parts expected of a later value are expected inside nested tuples, arrays and repetitions" $
+    map typesAndCoercionsInBody
+      [ "fn f(h: fn(), s: &[i32]) { let t = [(1, (h, s)), (1, (h, &[1]))]; }"
+      , "fn f(h: fn(), s: &[i32]) { let t = [[(h, s), (h, s)], [(h, &[1]), (h, &[1, 2])]]; }"
+      , "fn f(h: fn(), s: &[i32]) { let t = [[(h, s), (h, s)], [return, (h, &[1])]]; }"
+      , "fn f(h: fn(), s: &[i32]) { let t = [([(h, s); 2], 1), ([(h, &[1]); 2], 1)]; }"
+      ] `shouldBe`
+      [ Right ["[(i32, (general fn() -> (), &[i32])); 2]", "(i32, (general fn() -> (), &[i32]))", "i32", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "(i32, (general fn() -> (), &[i32]))", "i32", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+      , Right ["[[(general fn() -> (), &[i32]); 2]; 2]", "[(general fn() -> (), &[i32]); 2]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "[(general fn() -> (), &[i32]); 2]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 2] (ArrayToSlice 2)", "[i32; 2]", "i32", "i32"]
+      , Right ["[[(general fn() -> (), &[i32]); 2]; 2]", "[(general fn() -> (), &[i32]); 2]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "[(general fn() -> (), &[i32]); 2]", "!", "()", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+      , Right ["[([(general fn() -> (), &[i32]); 2], i32); 2]", "([(general fn() -> (), &[i32]); 2], i32)", "[(general fn() -> (), &[i32]); 2]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "usize", "i32", "([(general fn() -> (), &[i32]); 2], i32)", "[(general fn() -> (), &[i32]); 2]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "usize", "i32"]
+      ]
+
+  test "the parts expected of a loop are expected of each break value and of its branches" $
+    map typesAndCoercionsInBody
+      [ "fn f(c: bool, m: &mut i32, r: &i32) { let mut y = ([], r); y = loop { if c { break return; } break ([1; 0], m); }; }"
+      , "fn f(c: bool, m: &mut i32, r: &i32) { let mut y = ([], r); y = loop { break { ([1; 0], m) }; }; }"
+      , "fn f(c: bool, m: &mut i32, r: &i32) { let mut y = ([], r); y = loop { break if c { ([1; 0], m) } else { ([1; 0], r) }; }; }"
+      ] `shouldBe`
+      [ Right ["([i32; 0], &i32)", "[i32; 0]", "&i32", "([i32; 0], &i32)", "([i32; 0], &i32)", "()", "()", "bool", "!", "!", "()", "!", "([i32; 0], &i32)", "[i32; 0]", "i32", "usize", "&mut i32 (Reborrow, MutableToSharedReference)"]
+      , Right ["([i32; 0], &i32)", "[i32; 0]", "&i32", "([i32; 0], &i32)", "([i32; 0], &i32)", "!", "([i32; 0], &i32)", "([i32; 0], &i32)", "[i32; 0]", "i32", "usize", "&mut i32 (Reborrow, MutableToSharedReference)"]
+      , Right ["([i32; 0], &i32)", "[i32; 0]", "&i32", "([i32; 0], &i32)", "([i32; 0], &i32)", "!", "([i32; 0], &i32)", "bool", "([i32; 0], &i32)", "[i32; 0]", "i32", "usize", "&mut i32 (Reborrow, MutableToSharedReference)", "([i32; 0], &i32)", "[i32; 0]", "i32", "usize", "&i32"]
+      ]
+
+  test "the parts expected of a borrow are expected of the operand, whatever its form" $
+    map typesAndCoercionsInBody
+      [ "fn f(m: &mut i32, r: &i32) { let mut y = &([], r); y = &{ ([1; 0], m) }; }"
+      , "fn f(c: bool, m: &mut i32, r: &i32) { let mut y = &([], r); y = &if c { ([1; 0], m) } else { ([1; 0], r) }; }"
+      , "fn f(m: &mut i32, r: &i32) { let mut y = &([], r); y = &loop { break ([1; 0], m); }; }"
+      , "fn f(m: &mut i32, r: &i32) { let mut y = &[([], r)]; y = &[([1; 0], m)]; }"
+      , "fn f(m: &mut i32, r: &i32) { let mut y = &[([], r); 1]; y = &[([1; 0], m); 1]; }"
+      , "fn f(m: &mut i32, r: &i32) { let mut y = & &([], r); y = & &([1; 0], m); }"
+      ] `shouldBe`
+      [ Right ["&([i32; 0], &i32)", "([i32; 0], &i32)", "[i32; 0]", "&i32", "&([i32; 0], &i32)", "&([i32; 0], &i32)", "([i32; 0], &i32)", "([i32; 0], &i32)", "[i32; 0]", "i32", "usize", "&mut i32 (Reborrow, MutableToSharedReference)"]
+      , Right ["&([i32; 0], &i32)", "([i32; 0], &i32)", "[i32; 0]", "&i32", "&([i32; 0], &i32)", "&([i32; 0], &i32)", "([i32; 0], &i32)", "bool", "([i32; 0], &i32)", "[i32; 0]", "i32", "usize", "&mut i32 (Reborrow, MutableToSharedReference)", "([i32; 0], &i32)", "[i32; 0]", "i32", "usize", "&i32"]
+      , Right ["&([i32; 0], &i32)", "([i32; 0], &i32)", "[i32; 0]", "&i32", "&([i32; 0], &i32)", "&([i32; 0], &i32)", "([i32; 0], &i32)", "!", "([i32; 0], &i32)", "[i32; 0]", "i32", "usize", "&mut i32 (Reborrow, MutableToSharedReference)"]
+      , Right ["&[([i32; 0], &i32); 1]", "[([i32; 0], &i32); 1]", "([i32; 0], &i32)", "[i32; 0]", "&i32", "&[([i32; 0], &i32); 1]", "&[([i32; 0], &i32); 1]", "[([i32; 0], &i32); 1]", "([i32; 0], &i32)", "[i32; 0]", "i32", "usize", "&mut i32 (Reborrow, MutableToSharedReference)"]
+      , Right ["&[([i32; 0], &i32); 1]", "[([i32; 0], &i32); 1]", "([i32; 0], &i32)", "[i32; 0]", "&i32", "usize", "&[([i32; 0], &i32); 1]", "&[([i32; 0], &i32); 1]", "[([i32; 0], &i32); 1]", "([i32; 0], &i32)", "[i32; 0]", "i32", "usize", "&mut i32 (Reborrow, MutableToSharedReference)", "usize"]
+      , Right ["& &([i32; 0], &i32)", "&([i32; 0], &i32)", "([i32; 0], &i32)", "[i32; 0]", "&i32", "& &([i32; 0], &i32)", "& &([i32; 0], &i32)", "&([i32; 0], &i32)", "([i32; 0], &i32)", "[i32; 0]", "i32", "usize", "&mut i32 (Reborrow, MutableToSharedReference)"]
+      ]
+
+  test "a borrowed array of any length fits an expected slice with an open part" $
+    map typesAndCoercionsInBody
+      [ "fn f() { let mut y = &[[]][0..1]; y = &[[1; 0], [1; 0]]; }"
+      , "fn f(m: &mut i32, r: &i32) { let mut y = &[([], r)][0..1]; y = &[([1; 0], m)]; }"
+      , "fn f(c: bool) { let mut y = &[[]][0..1]; y = if c { &[[1; 0]] } else { &[[1; 0], [1; 0]] }; }"
+      ] `shouldBe`
+      [ Right ["&[[i32; 0]]", "[[i32; 0]; 1]", "[i32; 0]", "[[i32; 0]]", "usize", "Range<a..b, usize>", "usize", "&[[i32; 0]]", "&[[i32; 0]; 2] (ArrayToSlice 2)", "[[i32; 0]; 2]", "[i32; 0]", "i32", "usize", "[i32; 0]", "i32", "usize"]
+      , Right ["&[([i32; 0], &i32)]", "[([i32; 0], &i32); 1]", "([i32; 0], &i32)", "[i32; 0]", "&i32", "[([i32; 0], &i32)]", "usize", "Range<a..b, usize>", "usize", "&[([i32; 0], &i32)]", "&[([i32; 0], &i32); 1] (ArrayToSlice 1)", "[([i32; 0], &i32); 1]", "([i32; 0], &i32)", "[i32; 0]", "i32", "usize", "&mut i32 (Reborrow, MutableToSharedReference)"]
+      , Right ["&[[i32; 0]]", "[[i32; 0]; 1]", "[i32; 0]", "[[i32; 0]]", "usize", "Range<a..b, usize>", "usize", "&[[i32; 0]]", "&[[i32; 0]]", "bool", "&[[i32; 0]; 1] (ArrayToSlice 1)", "[[i32; 0]; 1]", "[i32; 0]", "i32", "usize", "&[[i32; 0]; 2] (ArrayToSlice 2)", "[[i32; 0]; 2]", "[i32; 0]", "i32", "usize", "[i32; 0]", "i32", "usize"]
+      ]
+
+  test "an element that never finishes does not hide what is expected of the later ones" $
+    map typesAndCoercionsInBody
+      [ "fn f(h: fn(), s: &[i32]) { let t = [[(h, s), (h, s)], [{ return }, (h, &[1])]]; }"
+      , "fn f(c: bool, h: fn(), s: &[i32]) { let t = [[(h, s), (h, s)], [if c { return } else { return }, (h, &[1])]]; }"
+      , "fn f(h: fn(), s: &[i32]) { let t = [[(h, s), (h, s)], [loop { break return; }, (h, &[1])]]; }"
+      , "fn f(h: fn(), s: &[i32]) { let t = [[(h, s), (h, s), (h, s)], [{ return }, return, (h, &[1])]]; }"
+      , "fn f(h: fn(), s: &[i32]) { let t = [[((h, s), 1), ((h, s), 1)], [(return, 1), ((h, &[1]), 1)]]; }"
+      , "fn f(h: fn(), s: &[i32]) { let t = [[((h, s), 1), ((h, s), 1)], [({ return }, 1), ((h, &[1]), 1)]]; }"
+      , "fn f(h: fn(), s: &[i32]) { let t = [{ return }, (h, s), (h, &[1])]; }"
+      ] `shouldBe`
+      [ Right ["[[(general fn() -> (), &[i32]); 2]; 2]", "[(general fn() -> (), &[i32]); 2]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "[(general fn() -> (), &[i32]); 2]", "(general fn() -> (), &[i32])", "!", "()", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+      , Right ["[[(general fn() -> (), &[i32]); 2]; 2]", "[(general fn() -> (), &[i32]); 2]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "[(general fn() -> (), &[i32]); 2]", "(general fn() -> (), &[i32])", "bool", "!", "()", "!", "()", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+      , Right ["[[(general fn() -> (), &[i32]); 2]; 2]", "[(general fn() -> (), &[i32]); 2]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "[(general fn() -> (), &[i32]); 2]", "(general fn() -> (), &[i32])", "!", "!", "()", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+      , Right ["[[(general fn() -> (), &[i32]); 3]; 2]", "[(general fn() -> (), &[i32]); 3]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "[(general fn() -> (), &[i32]); 3]", "(general fn() -> (), &[i32])", "!", "()", "!", "()", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+      , Right ["[[((general fn() -> (), &[i32]), i32); 2]; 2]", "[((general fn() -> (), &[i32]), i32); 2]", "((general fn() -> (), &[i32]), i32)", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "i32", "((general fn() -> (), &[i32]), i32)", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "i32", "[((general fn() -> (), &[i32]), i32); 2]", "((general fn() -> (), &[i32]), i32)", "!", "()", "i32", "((general fn() -> (), &[i32]), i32)", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "i32"]
+      , Right ["[[((general fn() -> (), &[i32]), i32); 2]; 2]", "[((general fn() -> (), &[i32]), i32); 2]", "((general fn() -> (), &[i32]), i32)", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "i32", "((general fn() -> (), &[i32]), i32)", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "i32", "[((general fn() -> (), &[i32]), i32); 2]", "((general fn() -> (), &[i32]), i32)", "(general fn() -> (), &[i32])", "!", "()", "i32", "((general fn() -> (), &[i32]), i32)", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "i32"]
+      , Right ["[(general fn() -> (), &[i32]); 3]", "(general fn() -> (), &[i32])", "!", "()", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+      ]
+
+  test "an element of open type does not hide what is expected of the later ones" $
+    map typesAndCoercionsInBody
+      [ "fn f(h: fn(), s: &[i32], i: usize) { let mut v = []; let t = [[(h, s), (h, s)], [v[i], (h, &[1])]]; }"
+      , "fn f(h: fn(), s: &[i32], i: usize) { let mut v = []; let t = [[((h, s), 1), ((h, s), 1)], [(v[i], 1), ((h, &[1]), 1)]]; }"
+      ] `shouldBe`
+      [ Right ["[(general fn() -> (), &[i32]); 0]", "[[(general fn() -> (), &[i32]); 2]; 2]", "[(general fn() -> (), &[i32]); 2]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "[(general fn() -> (), &[i32]); 2]", "[(general fn() -> (), &[i32]); 0]", "(general fn() -> (), &[i32])", "usize", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+      , Right ["[(general fn() -> (), &[i32]); 0]", "[[((general fn() -> (), &[i32]), i32); 2]; 2]", "[((general fn() -> (), &[i32]), i32); 2]", "((general fn() -> (), &[i32]), i32)", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "i32", "((general fn() -> (), &[i32]), i32)", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "i32", "[((general fn() -> (), &[i32]), i32); 2]", "((general fn() -> (), &[i32]), i32)", "[(general fn() -> (), &[i32]); 0]", "(general fn() -> (), &[i32])", "usize", "i32", "((general fn() -> (), &[i32]), i32)", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "i32"]
+      ]
+
+  test "a break value that never finishes or has an open type does not hide what is expected of the later ones" $
+    map typesAndCoercionsInBody
+      [ "fn f(c: bool, m: &mut i32, r: &i32) { let mut y = ([], r); y = loop { if c { break { return }; } break ([1; 0], m); }; }"
+      , "fn f(c: bool, m: &mut i32, r: &i32) { let mut y = ([], r); y = loop { if c { break if c { return } else { return }; } break ([1; 0], m); }; }"
+      , "fn f(c: bool, m: &mut i32, r: &i32) { let mut y = (([], r), 1); y = loop { if c { break (return, 1); } break (([1; 0], m), 1); }; }"
+      , "fn f(c: bool, m: &mut i32, r: &i32) { let mut y = (([], r), 1); y = loop { if c { break ({ return }, 1); } break (([1; 0], m), 1); }; }"
+      , "fn f(c: bool, h: fn(), s: &[i32]) { let t = [(h, s), { loop { if c { break { return }; } break (h, &[1]); } }]; }"
+      , "fn f(c: bool, m: &mut i32, r: &i32, i: usize) { let mut v = []; let mut y = ([], r); y = loop { if c { break v[i]; } break ([1; 0], m); }; }"
+      ] `shouldBe`
+      [ Right ["([i32; 0], &i32)", "[i32; 0]", "&i32", "([i32; 0], &i32)", "([i32; 0], &i32)", "()", "()", "bool", "!", "([i32; 0], &i32)", "!", "()", "!", "([i32; 0], &i32)", "[i32; 0]", "i32", "usize", "&mut i32 (Reborrow, MutableToSharedReference)"]
+      , Right ["([i32; 0], &i32)", "[i32; 0]", "&i32", "([i32; 0], &i32)", "([i32; 0], &i32)", "()", "()", "bool", "!", "([i32; 0], &i32)", "bool", "!", "()", "!", "()", "!", "([i32; 0], &i32)", "[i32; 0]", "i32", "usize", "&mut i32 (Reborrow, MutableToSharedReference)"]
+      , Right ["(([i32; 0], &i32), i32)", "([i32; 0], &i32)", "[i32; 0]", "&i32", "i32", "(([i32; 0], &i32), i32)", "(([i32; 0], &i32), i32)", "()", "()", "bool", "!", "(([i32; 0], &i32), i32)", "!", "()", "i32", "!", "(([i32; 0], &i32), i32)", "([i32; 0], &i32)", "[i32; 0]", "i32", "usize", "&mut i32 (Reborrow, MutableToSharedReference)", "i32"]
+      , Right ["(([i32; 0], &i32), i32)", "([i32; 0], &i32)", "[i32; 0]", "&i32", "i32", "(([i32; 0], &i32), i32)", "(([i32; 0], &i32), i32)", "()", "()", "bool", "!", "(([i32; 0], &i32), i32)", "([i32; 0], &i32)", "!", "()", "i32", "!", "(([i32; 0], &i32), i32)", "([i32; 0], &i32)", "[i32; 0]", "i32", "usize", "&mut i32 (Reborrow, MutableToSharedReference)", "i32"]
+      , Right ["[(general fn() -> (), &[i32]); 2]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "(general fn() -> (), &[i32])", "(general fn() -> (), &[i32])", "()", "()", "bool", "!", "(general fn() -> (), &[i32])", "!", "()", "!", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+      , Right ["[([i32; 0], &i32); 0]", "([i32; 0], &i32)", "[i32; 0]", "&i32", "([i32; 0], &i32)", "([i32; 0], &i32)", "()", "()", "bool", "!", "[([i32; 0], &i32); 0]", "([i32; 0], &i32)", "usize", "!", "([i32; 0], &i32)", "[i32; 0]", "i32", "usize", "&mut i32 (Reborrow, MutableToSharedReference)"]
+      ]
+
+  test "a break value that never finishes or has an open type does not hide what a loop takes from an earlier value" $
+    map typesAndCoercionsInBody
+      [ "fn f(c: bool, h: fn(), s: &[i32]) { let t = [(h, s), loop { if c { break { return }; } break (h, &[1]); }]; }"
+      , "fn f(c: bool, h: fn(), s: &[i32], i: usize) { let mut v = []; let t = [(h, s), loop { if c { break v[i]; } break (h, &[1]); }]; }"
+      , "fn f(c: bool, h: fn(), s: &[i32]) { let t = [((h, s), 1), loop { if c { break ({ return }, 1); } break ((h, &[1]), 1); }]; }"
+      ] `shouldBe`
+      [ Right ["[(general fn() -> (), &[i32]); 2]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "(general fn() -> (), &[i32])", "()", "()", "bool", "!", "(general fn() -> (), &[i32])", "!", "()", "!", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+      , Right ["[(general fn() -> (), &[i32]); 0]", "[(general fn() -> (), &[i32]); 2]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "(general fn() -> (), &[i32])", "()", "()", "bool", "!", "[(general fn() -> (), &[i32]); 0]", "(general fn() -> (), &[i32])", "usize", "!", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+      , Right ["[((general fn() -> (), &[i32]), i32); 2]", "((general fn() -> (), &[i32]), i32)", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "i32", "((general fn() -> (), &[i32]), i32)", "()", "()", "bool", "!", "((general fn() -> (), &[i32]), i32)", "(general fn() -> (), &[i32])", "!", "()", "i32", "!", "((general fn() -> (), &[i32]), i32)", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "i32"]
+      ]
+
+  -- Nothing is expected of the open part from outside, so the first branch or `break` value decides it.
+  test "an open part that the first value decides is expected of the later ones" $
+    map typesAndCoercionsInBody
+      [ "fn f(c: bool, s: &[i32], m: &mut i32, r: &i32, i: usize) { let mut v = []; let mut y = (v[i], r); y = if c { (s, m) } else { (&[1], r) }; }"
+      , "fn f(c: bool, s: &[i32], m: &mut i32, r: &i32, i: usize) { let mut v = []; let mut y = (v[i], r); y = if c { (s, m) } else if c { (&[1], r) } else { (&[1, 2], r) }; }"
+      , "fn f(c: bool, s: &[i32], m: &mut i32, r: &i32, i: usize) { let mut v = []; let mut y = (v[i], r); y = loop { if c { break (s, m); } break (&[1], r); }; }"
+      ] `shouldBe`
+      [ Right ["[&[i32]; 0]", "(&[i32], &i32)", "[&[i32]; 0]", "&[i32]", "usize", "&i32", "(&[i32], &i32)", "(&[i32], &i32)", "bool", "(&[i32], &i32)", "&[i32]", "&mut i32 (Reborrow, MutableToSharedReference)", "(&[i32], &i32)", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "&i32"]
+      , Right ["[&[i32]; 0]", "(&[i32], &i32)", "[&[i32]; 0]", "&[i32]", "usize", "&i32", "(&[i32], &i32)", "(&[i32], &i32)", "bool", "(&[i32], &i32)", "&[i32]", "&mut i32 (Reborrow, MutableToSharedReference)", "bool", "(&[i32], &i32)", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "&i32", "(&[i32], &i32)", "&[i32; 2] (ArrayToSlice 2)", "[i32; 2]", "i32", "i32", "&i32"]
+      , Right ["[&[i32]; 0]", "(&[i32], &i32)", "[&[i32]; 0]", "&[i32]", "usize", "&i32", "(&[i32], &i32)", "(&[i32], &i32)", "()", "()", "bool", "!", "(&[i32], &i32)", "&[i32]", "&mut i32 (Reborrow, MutableToSharedReference)", "!", "(&[i32], &i32)", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "&i32"]
+      ]
+
+  test "a branch that never finishes does not hide what is expected of the other one" $
+    typesAndCoercionsInBody "fn f(c: bool, m: &mut i32, r: &i32) { let mut y = ([], r); y = if c { { return } } else { ([1; 0], m) }; }"
+      `shouldBe` Right ["([i32; 0], &i32)", "[i32; 0]", "&i32", "([i32; 0], &i32)", "([i32; 0], &i32)", "bool", "([i32; 0], &i32)", "!", "()", "([i32; 0], &i32)", "[i32; 0]", "i32", "usize", "&mut i32 (Reborrow, MutableToSharedReference)"]
+
+  test "a repetition takes what is expected from outside and what the first value decided of it" $
+    map typesAndCoercionsInBody
+      [ "fn f(h: fn(), s: &[i32]) { let t = [[[(h, s)], [(h, s)]], [{ return }, [(h, &[1]); 1]]]; }"
+      , "fn f(c: bool, h: fn(), s: &[i32]) { let t = [[(h, s)], loop { if c { break [(h, s)]; } break [(h, &[1]); 1]; }]; }"
+      , "fn f(c: bool, m: &mut i32, r: &i32) { let mut y = [([], r)]; y = loop { if c { break [([1; 0], r)]; } break [([1; 0], m); 1]; }; }"
+      , "fn f(c: bool, s: &[i32], m: &mut i32, r: &i32, i: usize) { let mut v = []; let mut y = [(v[i], r)]; y = loop { if c { break [(s, m)]; } break [(&[1], r); 1]; }; }"
+      , "fn f(c: bool, s: &[i32], m: &mut i32, r: &i32, i: usize) { let mut v = []; let mut y = [(v[i], r)]; y = if c { [(s, m)] } else { [(&[1], r); 1] }; }"
+      , "fn f(c: bool, s: &[i32], m: &mut i32, r: &i32, i: usize) { let mut v = []; let mut y = [[(v[i], r)], [(v[i], r)]]; y = if c { [[(s, m)], [(&[1], r); 1]] } else { [[(s, m)], [(s, r)]] }; }"
+      ] `shouldBe`
+      [ Right ["[[[(general fn() -> (), &[i32]); 1]; 2]; 2]", "[[(general fn() -> (), &[i32]); 1]; 2]", "[(general fn() -> (), &[i32]); 1]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "[(general fn() -> (), &[i32]); 1]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "[[(general fn() -> (), &[i32]); 1]; 2]", "[(general fn() -> (), &[i32]); 1]", "!", "()", "[(general fn() -> (), &[i32]); 1]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "usize"]
+      , Right ["[[(general fn() -> (), &[i32]); 1]; 2]", "[(general fn() -> (), &[i32]); 1]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "[(general fn() -> (), &[i32]); 1]", "()", "()", "bool", "!", "[(general fn() -> (), &[i32]); 1]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "!", "[(general fn() -> (), &[i32]); 1]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "usize"]
+      , Right ["[([i32; 0], &i32); 1]", "([i32; 0], &i32)", "[i32; 0]", "&i32", "[([i32; 0], &i32); 1]", "[([i32; 0], &i32); 1]", "()", "()", "bool", "!", "[([i32; 0], &i32); 1]", "([i32; 0], &i32)", "[i32; 0]", "i32", "usize", "&i32", "!", "[([i32; 0], &i32); 1]", "([i32; 0], &i32)", "[i32; 0]", "i32", "usize", "&mut i32 (Reborrow, MutableToSharedReference)", "usize"]
+      , Right ["[&[i32]; 0]", "[(&[i32], &i32); 1]", "(&[i32], &i32)", "[&[i32]; 0]", "&[i32]", "usize", "&i32", "[(&[i32], &i32); 1]", "[(&[i32], &i32); 1]", "()", "()", "bool", "!", "[(&[i32], &i32); 1]", "(&[i32], &i32)", "&[i32]", "&mut i32 (Reborrow, MutableToSharedReference)", "!", "[(&[i32], &i32); 1]", "(&[i32], &i32)", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "&i32", "usize"]
+      , Right ["[&[i32]; 0]", "[(&[i32], &i32); 1]", "(&[i32], &i32)", "[&[i32]; 0]", "&[i32]", "usize", "&i32", "[(&[i32], &i32); 1]", "[(&[i32], &i32); 1]", "bool", "[(&[i32], &i32); 1]", "(&[i32], &i32)", "&[i32]", "&mut i32 (Reborrow, MutableToSharedReference)", "[(&[i32], &i32); 1]", "(&[i32], &i32)", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "&i32", "usize"]
+      , Right ["[&[i32]; 0]", "[[(&[i32], &i32); 1]; 2]", "[(&[i32], &i32); 1]", "(&[i32], &i32)", "[&[i32]; 0]", "&[i32]", "usize", "&i32", "[(&[i32], &i32); 1]", "(&[i32], &i32)", "[&[i32]; 0]", "&[i32]", "usize", "&i32", "[[(&[i32], &i32); 1]; 2]", "[[(&[i32], &i32); 1]; 2]", "bool", "[[(&[i32], &i32); 1]; 2]", "[(&[i32], &i32); 1]", "(&[i32], &i32)", "&[i32]", "&mut i32 (Reborrow, MutableToSharedReference)", "[(&[i32], &i32); 1]", "(&[i32], &i32)", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "&i32", "usize", "[[(&[i32], &i32); 1]; 2]", "[(&[i32], &i32); 1]", "(&[i32], &i32)", "&[i32]", "&mut i32 (Reborrow, MutableToSharedReference)", "[(&[i32], &i32); 1]", "(&[i32], &i32)", "&[i32]", "&i32"]
+      ]
+
+  test "a repetition takes nothing from the first element of an array of which nothing is expected" $
+    signaturesAndBodiesOutcome "fn f(h: fn(), s: &[i32]) { let t = [[(h, s)], [(h, &[1]); 1]]; }"
+      `shouldBe` rejectedWith (TypeMismatch (array (tuple [fnType EffectGeneral [] unit, ref (slice i32)]) 1) (array (tuple [fnType EffectGeneral [] unit, ref (array i32 1)]) 1) (spanAt 1 47))
+
+  test "a later value that does not fit what is expected from outside or what the first value decided is a mismatch at its part" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(h: fn(), s: &[i32]) { let t = [[(h, s), (h, s)], [{ return }, (h, 5)]]; }"
+      , "fn f(c: bool, r: &i32) { let mut y = ([], r); y = loop { if c { break { return }; } break ([1; 0], 5); }; }"
+      , "fn f(c: bool, s: &[i32], m: &mut i32, r: &i32, i: usize) { let mut v = []; let mut y = (v[i], r); y = if c { (&[1], m) } else { (s, r) }; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (ref (slice i32)) i32 (spanAt 1 72))
+      , rejectedWith (TypeMismatch (ref i32) i32 (spanAt 1 100))
+      , rejectedWith (TypeMismatch (ref (array i32 1)) (ref (slice i32)) (spanAt 1 130))
+      ]
+
+  -- `m` is used again after the assignment, so it must not have been moved.
+  test "an if reborrows an exclusive reference in a branch when only a reference is known to be expected" $
+    typesAndCoercionsInBody "fn f(c: bool, m: &mut i32, r: &i32) { let mut v = []; let mut i = 0; let mut y = &v[i]; y = if c { m } else { r }; let z: &mut i32 = m; }"
+      `shouldBe` Right ["[i32; 0]", "usize", "&i32", "[i32; 0]", "i32", "usize", "&i32", "&i32", "bool", "&mut i32 (Reborrow, MutableToSharedReference)", "&i32", "&mut i32 (Reborrow)"]
+
+  test "each element of an array of another length than the expected one must fit the expected element type" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let e: [i32; 2] = [true]; }"
+      , "fn f(r: &i32) { let e = [[r, r], [true]]; }"
+      , "fn f(a: &[i32; 2], b: &[i32; 3]) { let e: [&[i32]; 3] = [a, b]; }"
+      , "fn f(a: &[i32; 2]) { let e: [&[i32]; 2] = [a]; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch i32 bool (spanAt 1 29))
+      , rejectedWith (TypeMismatch (ref i32) bool (spanAt 1 35))
+      , rejectedWith (TypeMismatch (array (ref (slice i32)) 3) (array (ref (slice i32)) 2) (spanAt 1 57))
+      , rejectedWith (TypeMismatch (array (ref (slice i32)) 2) (array (ref (slice i32)) 1) (spanAt 1 43))
+      ]
+
+  test "each component of a tuple with another number of components than expected must fit the type at its position" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let e: (i32, i32) = (true, 1, 2); }"
+      , "fn f() { let e: (i32, i32, i32) = (1, true); }"
+      , "fn f(r: &i32) { let e = [(r, 1), (true, 1, 2)]; }"
+      , "fn f() { let e: &(i32, i32) = &(true, 1, 2); }"
+      , "fn f(a: &[i32; 2]) { let e: (&[i32], i32, i32) = (a, 1); }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch i32 bool (spanAt 1 31))
+      , rejectedWith (TypeMismatch i32 bool (spanAt 1 39))
+      , rejectedWith (TypeMismatch (ref i32) bool (spanAt 1 35))
+      , rejectedWith (TypeMismatch i32 bool (spanAt 1 33))
+      , rejectedWith (TypeMismatch (tuple [ref (slice i32), i32, i32]) (tuple [ref (slice i32), i32]) (spanAt 1 50))
+      ]
+
 -- Reborrows (spec section 51). An exclusive reference that is not reborrowed is moved. As in Rust, the
 -- place a value is used in decides which, not its type.
 elementsRecordAReborrowBeforeTheirCoercions : TypeTables -> Bool
@@ -11488,6 +11892,7 @@ runBodyCheckTests =
     , coercionBoundaryTests
     , referenceJoinTests
     , constructSituationTests
+    , partlyKnownExpectedTypeTests
     , reborrowTests
     , callTests
     , functionValueTests
@@ -11508,4 +11913,6 @@ runBodyCheckTests =
     , qubitAllocationTests
     , builtinTests
     , usizeTests
+    -- The group below waits for step 11b (expected types that are known only in part).
+    -- , expectedTypeWithHolesTests
     ]

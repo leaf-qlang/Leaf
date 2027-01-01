@@ -62,11 +62,20 @@ data TcType
 ||| What the code around an expression expects its type to be. As in Rust, this only guides
 ||| how the expression is typed: the expression keeps its own type, and the code around it
 ||| decides whether that type must fit.
+|||
+||| TupleExpected, ArrayExpected and ReferenceExpected stand for a type that is expected only in
+||| part, with NoTypeExpected for each part of which nothing is expected. Such a type reaches
+||| the parts of a value that builds a tuple, an array or a reference, and each part of which a
+||| type is expected must fit it. The value as a whole is not compared with such a type: the code
+||| around the value checks its type, which is made of the types of its parts.
 public export
 data TypeExpectation
   = NoTypeExpected                           -- the expression is typed by itself
   | TypeExpected TcType                      -- each part of the value must fit its own part of this type, which may be or hold an open variable
   | ConditionExpected                        -- the value of a condition: a `bool` or a `bit`; an open type becomes `bool`
+  | TupleExpected (List1 TypeExpectation)    -- a tuple, by what is expected of the component at each position
+  | ArrayExpected TypeExpectation            -- an array of any length, by what is expected of each element
+  | ReferenceExpected TypeExpectation        -- a reference, by what is expected of the operand of a borrow
 
 ||| What is known about a general type variable, one with the GeneralTypeDomain, while it is open.
 public export

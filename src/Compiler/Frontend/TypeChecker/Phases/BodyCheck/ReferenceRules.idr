@@ -81,7 +81,8 @@ operandTypeFromExpectedReferencedType resolvedReferencedType operand@(MkAstNode 
 ||| Nothing is expected of any other operand, a place above all, nor of an operand whose
 ||| expected type holds an open general variable, which the operand's first part would fix,
 ||| or an owned qubit, whose quantum usage no referenced type states. In a condition, nothing is
-||| expected of the operand either, since no reference is a condition.
+||| expected of the operand either, since no reference is a condition, nor where a tuple or an
+||| array is expected.
 export
 typeExpectationOfBorrowedOperand : (expected : TypeExpectation) -> (operand : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
 typeExpectationOfBorrowedOperand expected operand =
@@ -94,8 +95,11 @@ typeExpectationOfBorrowedOperand expected operand =
             then NoTypeExpected
             else maybe NoTypeExpected TypeExpected (operandTypeFromExpectedReferencedType resolvedReferencedType operand)
         _ => NoTypeExpected
+    ReferenceExpected expectedOfOperand => pure expectedOfOperand
     NoTypeExpected => pure NoTypeExpected
     ConditionExpected => pure NoTypeExpected
+    TupleExpected _ => pure NoTypeExpected
+    ArrayExpected _ => pure NoTypeExpected
 
 --------------------------------------------------------------------------------
 -- Pass B: places reached through references

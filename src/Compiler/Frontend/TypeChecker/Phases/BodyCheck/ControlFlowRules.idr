@@ -88,7 +88,9 @@ checkValueWhereConditionIsExpected valueSpan valueType = do
 ||| No operation has the type of a tuple, an array or a reference, but an operand that builds one
 ||| still hands the expected type on to its parts, so an error in a part comes before that of the
 ||| operation: `let t: (i32, bool) = !(x, b);` with `x: i64` is a TypeMismatch at `x`, and
-||| InvalidUnaryOperand with `x: i32`.
+||| InvalidUnaryOperand with `x: i32`. Where such a type is expected only in part, the operand as
+||| a whole is not compared with it: the code around the operation finds that the operation has
+||| another type.
 |||
 ||| A `loop` hands an expected type that is still open to its first `break` value, which decides
 ||| it, as LoopContext says. A later one may still change the type of the `loop`, and the
@@ -114,6 +116,9 @@ checkOperandOfNegationOrLogicalNot expectedOfOperation (MkAstNode operandInfo _ 
         NoTypeExpected => pure ()
         TypeExpected expectedType => checkValueFitsOrDecidesExpectedType operandInfo.span operandInfo.nodeId expectedType operandType
         ConditionExpected => giveExpectedTypeToOpenType operandInfo.span (TcPrimitiveType TypPrimBool) operandType
+        TupleExpected _ => pure ()
+        ArrayExpected _ => pure ()
+        ReferenceExpected _ => pure ()
     -- Each branch was checked against the expected type, or that type has an open part and is
     -- expected of no branch.
     ExprIf _ =>
@@ -123,6 +128,9 @@ checkOperandOfNegationOrLogicalNot expectedOfOperation (MkAstNode operandInfo _ 
         ConditionExpected => do
           checkValueWhereConditionIsExpected operandInfo.span operandType
           giveExpectedTypeToOpenType operandInfo.span (TcPrimitiveType TypPrimBool) operandType
+        TupleExpected _ => pure ()
+        ArrayExpected _ => pure ()
+        ReferenceExpected _ => pure ()
     -- The first `break` value was checked against the expected type, or decided its open part.
     ExprLoop _ =>
       case expectedOfOperation of
@@ -131,6 +139,9 @@ checkOperandOfNegationOrLogicalNot expectedOfOperation (MkAstNode operandInfo _ 
         ConditionExpected => do
           checkValueWhereConditionIsExpected operandInfo.span operandType
           giveExpectedTypeToOpenType operandInfo.span (TcPrimitiveType TypPrimBool) operandType
+        TupleExpected _ => pure ()
+        ArrayExpected _ => pure ()
+        ReferenceExpected _ => pure ()
     -- The value of any other operand is its own, so only the operator's rule checks its type.
     ExprLiteral _ => pure ()
     ExprPlace _ => pure ()
@@ -168,7 +179,8 @@ checkOperandOfNegationOrLogicalNot expectedOfOperation (MkAstNode operandInfo _ 
 ||| suggested type, of which `expected` is expected. A type that still holds an open general
 ||| variable is not expected of them: checking them in turn would fix that variable to the first
 ||| one's type, where a join finds the type they share (for functions, with the least effect that
-||| allows them all).
+||| allows them all). A type that is expected only in part is expected of them, and they are then
+||| joined too.
 export
 typeExpectationOfBranches : (expected : TypeExpectation) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
 typeExpectationOfBranches expected =
@@ -178,11 +190,15 @@ typeExpectationOfBranches expected =
       pure (if expectedTypeIsKnown then expected else NoTypeExpected)
     NoTypeExpected => pure NoTypeExpected
     ConditionExpected => pure ConditionExpected
+    TupleExpected _ => pure expected
+    ArrayExpected _ => pure expected
+    ReferenceExpected _ => pure expected
 
 ||| The type that is suggested to a `loop` of which `expected` is expected, if any: the first
 ||| `break` value must fit it, as LoopContext says. A known type is suggested, and, as in Rust,
 ||| so is a reference type with an open part. Any other type with an open part is not: that part,
 ||| or the type itself where it is open as a whole, may be a function, and functions are joined.
+||| Nor is one that is expected only in part.
 export
 suggestedTypeOfLoop : (expected : TypeExpectation) -> StateT TypeCheckerState (Either CheckFailure) (Maybe TcType)
 suggestedTypeOfLoop expected =
@@ -194,6 +210,9 @@ suggestedTypeOfLoop expected =
         _ => if resolvedTypeHoldsOpenGeneralVariable resolvedExpectedType then Nothing else Just resolvedExpectedType
     NoTypeExpected => pure Nothing
     ConditionExpected => pure Nothing
+    TupleExpected _ => pure Nothing
+    ArrayExpected _ => pure Nothing
+    ReferenceExpected _ => pure Nothing
 
 ||| Whether a `break` value must fit `expectedType`, the type that its `loop` expects of it as
 ||| it was when the `loop` began, so that the value cannot change the type of the `loop`. As in
@@ -219,6 +238,9 @@ expectedTypeIsOpenAsAWhole expected =
         _ => False
     NoTypeExpected => pure False
     ConditionExpected => pure False
+    TupleExpected _ => pure False
+    ArrayExpected _ => pure False
+    ReferenceExpected _ => pure False
 
 ||| What is expected of the final expression of a block of which `expectedOfBlock` is expected,
 ||| once the statements of the block are checked. A statement may decide a type that was open as
@@ -235,6 +257,9 @@ typeExpectationOfBlockTail expectedOfBlock expectedTypeWasOpenBeforeBlock =
       pure (if expectedTypeWasOpenBeforeBlock && resolvedTypeHoldsFunctionValue resolvedExpectedType then NoTypeExpected else expectedOfBlock)
     NoTypeExpected => pure NoTypeExpected
     ConditionExpected => pure ConditionExpected
+    TupleExpected _ => pure expectedOfBlock
+    ArrayExpected _ => pure expectedOfBlock
+    ReferenceExpected _ => pure expectedOfBlock
 
 --------------------------------------------------------------------------------
 -- Pass B: where the value of a block or a branch comes from

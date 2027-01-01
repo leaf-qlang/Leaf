@@ -23,7 +23,7 @@ import Compiler.Frontend.TypeChecker.TypeError
 --------------------------------------------------------------------------------
 
 ||| The primitive that is expected of a literal, if any. That a condition is expected gives a
-||| literal no type.
+||| literal no type, and a type that is expected only in part is no primitive.
 export
 expectedPrimitiveOfLiteral : (expected : TypeExpectation) -> StateT TypeCheckerState (Either CheckFailure) (Maybe TypPrimName)
 expectedPrimitiveOfLiteral expected =
@@ -35,6 +35,9 @@ expectedPrimitiveOfLiteral expected =
         _ => Nothing
     NoTypeExpected => pure Nothing
     ConditionExpected => pure Nothing
+    TupleExpected _ => pure Nothing
+    ArrayExpected _ => pure Nothing
+    ReferenceExpected _ => pure Nothing
 
 ||| Types an integer literal: its suffix type, else the type that is expected of it when that
 ||| is an integer type or `bit`, else a fresh {integer} variable. Its range is checked at

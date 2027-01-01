@@ -160,7 +160,8 @@ completePendingOperationsAfterExpression expected typedExpressionNode =
   case expected of
     NoTypeExpected => completePendingOperations
     ConditionExpected => completePendingOperations
-    TypeExpected _ =>
+    -- A type is expected of the expression, as a whole or only in part.
+    _ =>
       case typedExpressionNode of
         ExprTuple _ => pure ()
         ExprArray _ => pure ()

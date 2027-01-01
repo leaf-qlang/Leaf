@@ -26,7 +26,9 @@ import Compiler.Frontend.TypeChecker.TypeError
 
 ||| What is expected of each component of a tuple expression: the component types of an
 ||| expected tuple type with as many components. Any other expected type says nothing about
-||| them, and the whole tuple is then the TypeMismatch.
+||| them, and the whole tuple is then the TypeMismatch. Where a tuple is expected only in part,
+||| each component takes what is expected at its position, as in Rust also when the tuple has
+||| another number of components, and nothing is expected of a component beyond them.
 export
 typeExpectationsOfTupleComponents : (expected : TypeExpectation) -> (components : List1 ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) (List1 TypeExpectation)
 typeExpectationsOfTupleComponents expected components = do
@@ -40,15 +42,20 @@ typeExpectationsOfTupleComponents expected components = do
             then map TypeExpected expectedComponentTypes
             else noTypeExpectedOfAnyComponent
         _ => noTypeExpectedOfAnyComponent
+    TupleExpected expectedOfComponents =>
+      pure (zipWith (\expectedOfComponent, _ => expectedOfComponent) (expectedOfComponents ++ noTypeExpectedOfAnyComponent) components)
     NoTypeExpected => pure noTypeExpectedOfAnyComponent
     ConditionExpected => pure noTypeExpectedOfAnyComponent
+    ArrayExpected _ => pure noTypeExpectedOfAnyComponent
+    ReferenceExpected _ => pure noTypeExpectedOfAnyComponent
 
 ||| What is expected of every element of an array expression: the element type of an expected
 ||| array type of the same length. As in Rust, an element type that is still open expects
 ||| nothing of the elements: checking them in turn would fix it to the first one's type, where
 ||| a join finds the type they share. With a `k` whose type is open, `a: &[i32; 1]` and
 ||| `s: &[i32]`, `[[k; 2], [a, s]]` makes `k` a `&[i32]`. An element type with only an open
-||| part is still expected of them: `a` is coerced in `[[(s, k)], [(a, k)]]`.
+||| part is still expected of them: `a` is coerced in `[[(s, k)], [(a, k)]]`. An array that is
+||| expected only in part has no length to compare.
 export
 typeExpectationOfArrayElements : (expected : TypeExpectation) -> (elementCount : Nat) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
 typeExpectationOfArrayElements expected elementCount =
@@ -59,8 +66,11 @@ typeExpectationOfArrayElements expected elementCount =
         TcArrayType (TcVariable GeneralTypeDomain _) _ => NoTypeExpected
         TcArrayType expectedElementType expectedLength => if expectedLength == elementCount then TypeExpected expectedElementType else NoTypeExpected
         _ => NoTypeExpected
+    ArrayExpected expectedOfElements => pure expectedOfElements
     NoTypeExpected => pure NoTypeExpected
     ConditionExpected => pure NoTypeExpected
+    TupleExpected _ => pure NoTypeExpected
+    ReferenceExpected _ => pure NoTypeExpected
 
 ||| What is expected of the element of a repetition `[element; count]`: the element type of an
 ||| expected array type of any length, also when that type is still open.
@@ -73,8 +83,11 @@ typeExpectationOfRepeatedElement expected =
       pure $ case resolvedExpectedType of
         TcArrayType expectedElementType _ => TypeExpected expectedElementType
         _ => NoTypeExpected
+    ArrayExpected expectedOfElement => pure expectedOfElement
     NoTypeExpected => pure NoTypeExpected
     ConditionExpected => pure NoTypeExpected
+    TupleExpected _ => pure NoTypeExpected
+    ReferenceExpected _ => pure NoTypeExpected
 
 --------------------------------------------------------------------------------
 -- Pass B: indexing and tuple projection
