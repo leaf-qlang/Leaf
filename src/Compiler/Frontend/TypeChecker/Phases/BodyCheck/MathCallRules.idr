@@ -85,12 +85,12 @@ typeTurnsArgument argumentSpan integerTypes argumentType = do
       unify argumentSpan defaultIntegerType resolvedArgumentType
       pure (GivesType defaultIntegerType)
 
-||| The type of an expression that is checked against a type, given the type it has where none
-||| is expected. A direct call of `turns` returns the `angle32` or `angle64` that is expected of
-||| it, and an `angle32` where neither is. It was thus inferred as an `angle32`, so where an
-||| `angle64` is expected, that is recorded as the type of the call and as the result type of
-||| its callee. Any other expression keeps its type: `let a = turns(1, 4); let b: angle64 = a;`
-||| is a TypeMismatch.
+||| The type of an expression that is checked against a type, or joined with a first value of
+||| that type, given the type it has where none is expected. A direct call of `turns` returns the
+||| `angle32` or `angle64` that is expected of it, and an `angle32` where neither is. It was thus
+||| inferred as an `angle32`, so where an `angle64` is expected, that is recorded as the type of
+||| the call and as the result type of its callee. Any other expression keeps its type: `let a =
+||| turns(1, 4); let b: angle64 = a;` is a TypeMismatch.
 export
 giveTurnsCallItsExpectedAngleType : (expectedType : TcType) ->
                                     (inferredExpression : ResolvedExpr) ->

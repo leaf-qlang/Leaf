@@ -1099,15 +1099,19 @@ mutual
   ||| `[r, -x]` at the negation. The first value's type counts even when a later value has
   ||| changed the common type, but a value of type `!` does not count as one.
   |||
-  ||| The first value's type is not expected of a later one when it holds neither a reference
-  ||| nor an open part, since nothing then coerces. A function in it is a hole, since a join finds
-  ||| the least effect that allows all the functions: with `h: fn()`, `[(h, s), (h, &[1])]` is
-  ||| accepted, and so is `[(k, s), (h, &[1])]` with `k: classical fn()`, which makes the array one
-  ||| of general functions. An open part may be a reference by the time a later value's own part is
-  ||| checked: with `a: [&[i32]; 1]` and a `k` whose type is open, the `u` in `[(k, a[k]), (u,
-  ||| &[1])]` decides the type of `a[k]`. The join of the value before may have decided the operand
-  ||| types of earlier operations, so these are completed before the first value's type is read, as
-  ||| checkExpression does before it reads an expected type with an open part.
+  ||| The first value's type is expected of a later one also when nothing in it can coerce, since
+  ||| it may still decide the operand of a `-` or a `!` and the angle type of a call of `turns`,
+  ||| also one that is itself the later value: with `let w = [];` and `x: angle64`, `[1i32, { -{
+  ||| w[i] } }]` and `[x, turns(1, 4)]` are accepted. A function in that type is a hole, since a
+  ||| join finds the least effect that allows all the functions: with `h: fn()`, `[(h, s), (h,
+  ||| &[1])]` is accepted, and so is `[(k, s), (h, &[1])]` with `k: classical fn()`, which makes the
+  ||| array one of general functions.
+  |||
+  ||| An open part may be a reference by the time a later value's own part is checked: with `a:
+  ||| [&[i32]; 1]` and a `k` whose type is open, the `u` in `[(k, a[k]), (u, &[1])]` decides the
+  ||| type of `a[k]`. The join of the value before may have decided the operand types of earlier
+  ||| operations, so these are completed before the first value's type is read, as checkExpression
+  ||| does before it reads an expected type with an open part.
   |||
   ||| To a `loop`, the first value's type is suggested as well, as inferLoopType says, also
   ||| where it is not expected of the `break` values. A `!` suggests nothing, so the `loop` is
@@ -1129,9 +1133,9 @@ mutual
     resolvedFirstValueType <- resolveTcTypeThroughFixedVariables firstValueType
     let expectedOfLaterValue : TypeExpectation
         expectedOfLaterValue =
-          if resolvedTypeHoldsReference resolvedFirstValueType || resolvedTypeHoldsOpenGeneralVariable resolvedFirstValueType
-            then typeExpectationWithHoles resolvedTypeHoldsFunctionValue resolvedFirstValueType
-            else NoTypeExpected
+          case resolvedFirstValueType of
+            TcNeverType => NoTypeExpected
+            _ => typeExpectationWithHoles resolvedTypeHoldsFunctionValue resolvedFirstValueType
     case valueNode of
       ExprLoop loopBody =>
         case resolvedFirstValueType of
@@ -1172,6 +1176,9 @@ mutual
             pure laterValueType
           -- The first value's type is expected only in part, since it holds a function.
           (_, Just _) => inferExpressionWhereOpenTypeIsExpected laterValue
+          (TypeExpected expectedType, Nothing) => do
+            laterValueType <- inferExpression expectedOfLaterValue laterValue
+            giveTurnsCallItsExpectedAngleType expectedType laterValue laterValueType
           (_, Nothing) => inferExpression expectedOfLaterValue laterValue
 
   ||| Checks an expression against an expected type and records the expression's own type.

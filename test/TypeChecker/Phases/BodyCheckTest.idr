@@ -1175,7 +1175,7 @@ operatorTests = Test.do
     , signaturesAndBodiesOutcome "fn f(r: &i32) { let b: &i32 = &-{ r }; }"
     ) `shouldBe`
       ( rejectedWith (TypeMismatch (ref i32) i32 (spanAt 1 26))
-      , rejectedWith (TypeMismatch (ref i32) i32 (spanAt 1 29))
+      , rejectedWith (TypeMismatch i32 (ref i32) (spanAt 1 32))
       , rejectedWith (TypeMismatch (ref i32) i32 (spanAt 1 29))
       , rejectedWith (TypeMismatch (ref i32) i32 (spanAt 1 37))
       , rejectedWith (TypeMismatch (ref i32) i32 (spanAt 1 30))
@@ -4693,7 +4693,7 @@ conditionalTests = Test.do
       , rejectedWith (TypeMismatch bool bit (spanAt 1 32))
       , rejectedWith (TypeMismatch bool bit (spanAt 1 46))
       , rejectedWith (TypeMismatch bool bit (spanAt 1 43))
-      , rejectedWith (TypeMismatch bool bit (spanAt 1 31))
+      , rejectedWith (TypeMismatch bool bit (spanAt 1 33))
       , rejectedWith (TypeMismatch bool bit (spanAt 1 44))
       , rejectedWith (TypeMismatch bool bit (spanAt 1 35))
       ]
@@ -8984,7 +8984,7 @@ referenceJoinTests = Test.do
 
   test "a break value under a - in a loop that is joined with earlier values must not be a reference" $
     signaturesAndBodiesOutcome "fn f(r: &i32) { let a = [1, loop { break -{ r }; }]; }"
-      `shouldBe` rejectedWith (TypeMismatch (ref i32) i32 (spanAt 1 42))
+      `shouldBe` rejectedWith (TypeMismatch i32 (ref i32) (spanAt 1 45))
 
   test "a reference to an array and a mutable slice reference do not join" $
     signaturesAndBodiesOutcome "fn f(a: &[i32; 2], m: &mut [i32]) { let xs = [a, m]; }"
@@ -9562,7 +9562,7 @@ constructSituationTests = Test.do
     signaturesAndBodiesOutcome "fn f(c: bool) { let t = [1, loop { if c { break 2; } 3 }]; }"
       `shouldBe` rejectedWith (TypeMismatch unit i32 (spanAt 1 54))
 
-  test "a later element that does not fit is a mismatch as a whole when the first one holds no reference, and at the part that does not fit when it does" $
+  test "a later element that does not fit is a mismatch at the part that does not fit, and at a repetition as a whole, whether or not the first one holds a reference" $
     map signaturesAndBodiesOutcome
       [ "fn f() { let t = [1i32, { 2i64 }]; }"
       , "fn f(r: &i32) { let t = [r, { 2i64 }]; }"
@@ -9575,13 +9575,13 @@ constructSituationTests = Test.do
       , "fn f() { let t = [[1i32; 2], [3i64; 2]]; }"
       , "fn f(r: &i32) { let t = [([r; 2], 1), ([3i64; 2], 1)]; }"
       ] `shouldBe`
-      [ rejectedWith (TypeMismatch i32 i64 (spanAt 1 25))
+      [ rejectedWith (TypeMismatch i32 i64 (spanAt 1 27))
       , rejectedWith (TypeMismatch (ref i32) i64 (spanAt 1 31))
-      , rejectedWith (TypeMismatch i32 i64 (spanAt 1 32))
+      , rejectedWith (TypeMismatch i32 i64 (spanAt 1 39))
       , rejectedWith (TypeMismatch (ref i32) i64 (spanAt 1 56))
-      , rejectedWith (TypeMismatch (tuple [i32, i32]) (tuple [i64, i32]) (spanAt 1 30))
+      , rejectedWith (TypeMismatch i32 i64 (spanAt 1 31))
       , rejectedWith (TypeMismatch i32 i64 (spanAt 1 41))
-      , rejectedWith (TypeMismatch (array i32 2) (array i64 2) (spanAt 1 30))
+      , rejectedWith (TypeMismatch i32 i64 (spanAt 1 31))
       , rejectedWith (TypeMismatch (ref i32) i64 (spanAt 1 35))
       , rejectedWith (TypeMismatch (array i32 2) (array i64 2) (spanAt 1 30))
       , rejectedWith (TypeMismatch (ref i32) i64 (spanAt 1 41))
@@ -9900,7 +9900,7 @@ constructSituationTests = Test.do
       , "fn f(x: i32) { let t = [&x, &loop { break return; }]; }"
       ] `shouldBe` replicate 6 accepted
 
-  test "a slice that a break takes by value is a mismatch where a known type is expected of the loop, and an unsized value elsewhere" $
+  test "a slice that a break takes by value is a mismatch where a known type is expected of the loop or is that of an earlier element, and an unsized value elsewhere" $
     map signaturesAndBodiesOutcome
       [ "fn f(a: [i32; 5]) { let t: &[i32] = loop { break a[1..3]; }; }"
       , "fn f(a: [i32; 5]) { let t: i32 = loop { break a[1..3]; }; }"
@@ -9915,7 +9915,7 @@ constructSituationTests = Test.do
       , rejectedWith (TypeMismatch (ref (slice i32)) (slice i32) (spanAt 1 57))
       , rejectedWith (TypeMismatch (tuple [ref (slice i32), i32]) (slice i32) (spanAt 1 62))
       , rejectedWith (UnsizedValue (slice i32) (spanAt 1 42))
-      , rejectedWith (UnsizedValue (slice i32) (spanAt 1 46))
+      , rejectedWith (TypeMismatch i32 (slice i32) (spanAt 1 46))
       , rejectedWith (UnsizedValue (slice i32) (spanAt 1 65))
       ]
 
@@ -10484,6 +10484,166 @@ elementsRecordAReborrowBeforeTheirCoercions typeTables =
   case values typeTables.coercions of
     [[Reborrow, MutableToSharedReference, ArrayToSlice 2], [Reborrow, MutableToSharedReference, ArrayToSlice 2]] => True
     _ => False
+
+-- The type of a first value that holds neither a reference nor an open part. Nothing coerces to
+-- such a type, but, as in Rust, a later value takes it, so it may decide an open type in that
+-- value, and an error is reported at the part that does not fit.
+firstValueWithoutReferencesTests : List TestResult
+firstValueWithoutReferencesTests = Test.do
+  test "the type of the first value decides the operand of a - or a ! in a later value" $
+    map typesAndCoercionsInBody
+      [ "fn f(i: usize) { let w = []; let t = [1i32, { -{ w[i] } }]; }"
+      , "fn f(i: usize) { let w = []; let t = [1i32, loop { break -{ w[i] }; }]; }"
+      , "fn f(c: bool, i: usize) { let w = []; let t = [true, if c { !{ w[i] } } else { c }]; }"
+      , "fn f(i: usize) { let w = []; let t = [(1i32, 1), (-{ w[i] }, 1)]; }"
+      , "fn f(i: usize) { let w = []; let t = [[1i32, 2], [-{ w[i] }, 2]]; }"
+      , "fn f(c: bool, i: usize) { let w = []; let t = loop { if c { break 1i32; } break -{ w[i] }; }; }"
+      ] `shouldBe`
+      [ Right ["[i32; 0]", "[i32; 2]", "i32", "i32", "i32", "i32", "[i32; 0]", "i32", "usize"]
+      , Right ["[i32; 0]", "[i32; 2]", "i32", "i32", "!", "i32", "i32", "[i32; 0]", "i32", "usize"]
+      , Right ["[bool; 0]", "[bool; 2]", "bool", "bool", "bool", "bool", "bool", "[bool; 0]", "bool", "usize", "bool"]
+      , Right ["[i32; 0]", "[(i32, i32); 2]", "(i32, i32)", "i32", "i32", "(i32, i32)", "i32", "i32", "[i32; 0]", "i32", "usize", "i32"]
+      , Right ["[i32; 0]", "[[i32; 2]; 2]", "[i32; 2]", "i32", "i32", "[i32; 2]", "i32", "i32", "[i32; 0]", "i32", "usize", "i32"]
+      , Right ["[i32; 0]", "i32", "()", "()", "bool", "!", "i32", "!", "i32", "i32", "[i32; 0]", "i32", "usize"]
+      ]
+
+  test "the type of the first value decides the angle type of a call of turns in a part of a later value" $
+    map typesAndCoercionsInBody
+      [ "fn f(x: angle64) { let t = [x, { turns(1, 4) }]; }"
+      , "fn f(x: angle64) { let t = [x, loop { break turns(1, 4); }]; }"
+      , "fn f(x: angle64, c: bool) { let t = [x, if c { turns(1, 4) } else { x }]; }"
+      , "fn f(x: angle64) { let t = [(x, 1), (turns(1, 4), 1)]; }"
+      , "fn f(x: angle64) { let t = [x, -{ turns(1, 4) }]; }"
+      ] `shouldBe`
+      [ Right ["[angle64; 2]", "angle64", "angle64", "classical fn(i64, i64) -> angle64", "angle64", "i64", "i64"]
+      , Right ["[angle64; 2]", "angle64", "angle64", "!", "classical fn(i64, i64) -> angle64", "angle64", "i64", "i64"]
+      , Right ["[angle64; 2]", "angle64", "angle64", "bool", "classical fn(i64, i64) -> angle64", "angle64", "i64", "i64", "angle64"]
+      , Right ["[(angle64, i32); 2]", "(angle64, i32)", "angle64", "i32", "(angle64, i32)", "classical fn(i64, i64) -> angle64", "angle64", "i64", "i64", "i32"]
+      , Right ["[angle64; 2]", "angle64", "angle64", "angle64", "classical fn(i64, i64) -> angle64", "angle64", "i64", "i64"]
+      ]
+
+  test "a call of turns that is itself a later value takes the angle type of the first value" $
+    map typesAndCoercionsInBody
+      [ "fn f(x: angle64) { let t = [x, turns(1, 4)]; }"
+      , "fn f(x: angle64) { let t = [return, x, turns(1, 4)]; }"
+      , "fn f(x: angle64, c: bool) { let t = loop { if c { break x; } break turns(1, 4); }; }"
+      , "fn f(x: angle32) { let t = [x, turns(1, 4)]; }"
+      ] `shouldBe`
+      [ Right ["[angle64; 2]", "angle64", "classical fn(i64, i64) -> angle64", "angle64", "i64", "i64"]
+      , Right ["[angle64; 3]", "!", "()", "angle64", "classical fn(i64, i64) -> angle64", "angle64", "i64", "i64"]
+      , Right ["angle64", "()", "()", "bool", "!", "angle64", "!", "classical fn(i64, i64) -> angle64", "angle64", "i64", "i64"]
+      , Right ["[angle32; 2]", "angle32", "classical fn(i64, i64) -> angle32", "angle32", "i64", "i64"]
+      ]
+
+  test "a call of turns behind a borrow or a -, before the angle, in a let or in a repetition stays an angle32" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(x: angle64) { let t = [x, &turns(1, 4)]; }"
+      , "fn f(x: angle64) { let t = [&x, &turns(1, 4)]; }"
+      , "fn f(x: angle64) { let t = [x, -turns(1, 4)]; }"
+      , "fn f(x: angle64) { let t = [turns(1, 4), x]; }"
+      , "fn f(x: angle64) { let t = [x, { let y = turns(1, 4); y }]; }"
+      , "fn f(x: angle64) { let t = [[x; 2], [turns(1, 4); 2]]; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch angle64 (ref angle32) (spanAt 1 32))
+      , rejectedWith (TypeMismatch (ref angle64) (ref angle32) (spanAt 1 33))
+      , rejectedWith (TypeMismatch angle64 angle32 (spanAt 1 32))
+      , rejectedWith (TypeMismatch angle32 angle64 (spanAt 1 42))
+      , rejectedWith (TypeMismatch angle64 angle32 (spanAt 1 55))
+      , rejectedWith (TypeMismatch (array angle64 2) (array angle32 2) (spanAt 1 37))
+      ]
+
+  test "the type of the first value reaches the branches of an if under a - or a !, which then cannot be references" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, r: &bool) { let t = [true, !if c { r } else { r }]; }"
+      , "fn f(c: bool, r: &i32) { let t = [1, -if c { r } else { r }]; }"
+      , "fn f(c: bool, r: &bool) { let t = [true, { !if c { r } else { r } }]; }"
+      , "fn f(c: bool, r: &bool) { let t = [(true, 1), (!if c { r } else { r }, 1)]; }"
+      , "fn f(c: bool, r: &bool) { let t = [true, loop { break !if c { r } else { r }; }]; }"
+      , "fn f(c: bool, r: &bool) { let t = loop { if c { break true; } break !if c { r } else { r }; }; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch bool (ref bool) (spanAt 1 50))
+      , rejectedWith (TypeMismatch i32 (ref i32) (spanAt 1 46))
+      , rejectedWith (TypeMismatch bool (ref bool) (spanAt 1 52))
+      , rejectedWith (TypeMismatch bool (ref bool) (spanAt 1 56))
+      , rejectedWith (TypeMismatch bool (ref bool) (spanAt 1 63))
+      , rejectedWith (TypeMismatch bool (ref bool) (spanAt 1 77))
+      ]
+
+  test "a - or a ! in a later value reads through a reference in its own operand, and through one in an if that comes first or follows a value that never finishes" $
+    map typesAndCoercionsInBody
+      [ "fn f(c: bool, r: &bool) { let t = [true, !r]; }"
+      , "fn f(c: bool, r: &bool) { let t = [true, !if c { *r } else { *r }]; }"
+      , "fn f(c: bool, r: &bool) { let t = [!if c { r } else { r }, true]; }"
+      , "fn f(c: bool, r: &bool) { let t = [return, !if c { r } else { r }]; }"
+      , "fn f(c: bool, r: &bool) { let t = [{ return }, !if c { r } else { r }]; }"
+      , "fn f(c: bool, r: &bool) { let t = loop { if c { break !if c { r } else { r }; } break true; }; }"
+      ] `shouldBe`
+      [ Right ["[bool; 2]", "bool", "bool", "&bool"]
+      , Right ["[bool; 2]", "bool", "bool", "bool", "bool", "bool", "&bool", "bool", "&bool"]
+      , Right ["[bool; 2]", "bool", "&bool", "bool", "&bool", "&bool", "bool"]
+      , Right ["[bool; 2]", "!", "()", "bool", "&bool", "bool", "&bool", "&bool"]
+      , Right ["[bool; 2]", "bool", "!", "()", "bool", "&bool", "bool", "&bool", "&bool"]
+      , Right ["bool", "()", "()", "bool", "!", "bool", "&bool", "bool", "&bool", "&bool", "!", "bool"]
+      ]
+
+  test "a slice in a part of a later value is a mismatch with the type of the first value, and a later value that is a slice is an unsized value" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(b: [i32; 5]) { let t = [1, { b[1..3] }]; }"
+      , "fn f(b: [i32; 5], c: bool) { let t = [1, if c { b[1..3] } else { 2 }]; }"
+      , "fn f(b: [i32; 5]) { let t = [1, b[1..3]]; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch i32 (slice i32) (spanAt 1 35))
+      , rejectedWith (TypeMismatch i32 (slice i32) (spanAt 1 49))
+      , rejectedWith (UnsizedValue (slice i32) (spanAt 1 33))
+      ]
+
+  test "functions are joined beside a part that the type of the first value decides" $
+    map typesAndCoercionsInBody
+      [ "fn f(k: classical fn(), h: fn(), i: usize) { let w = []; let t = [(k, 1i32), (h, { -{ w[i] } })]; }"
+      , "fn f(k: classical fn(), h: fn(), c: bool) { let t = loop { if c { break (k, 1); } break (h, 2u8); }; }"
+      , "fn f(k: classical fn(), h: fn()) { let t = [k, { h }]; }"
+      ] `shouldBe`
+      [ Right ["[i32; 0]", "[(general fn() -> (), i32); 2]", "(classical fn() -> (), i32)", "classical fn() -> ()", "i32", "(general fn() -> (), i32)", "general fn() -> ()", "i32", "i32", "i32", "[i32; 0]", "i32", "usize"]
+      , Right ["(general fn() -> (), u8)", "()", "()", "bool", "!", "(classical fn() -> (), u8)", "classical fn() -> ()", "u8", "!", "(general fn() -> (), u8)", "general fn() -> ()", "u8"]
+      , Right ["[general fn() -> (); 2]", "classical fn() -> ()", "general fn() -> ()", "general fn() -> ()"]
+      ]
+
+  test "a part beside a function that does not fit the type of the first value is a mismatch at that part" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(h: fn()) { let t = [(h, 1i32), (h, { 2i64 })]; }"
+      , "fn f(h: fn(), c: bool, r: &bool) { let t = [(h, true), (h, !if c { r } else { r })]; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch i32 i64 (spanAt 1 43))
+      , rejectedWith (TypeMismatch bool (ref bool) (spanAt 1 68))
+      ]
+
+  test "a later value decides the type of a number literal in the first value" $
+    map typesAndCoercionsInBody
+      [ "fn f() { let t = [1, { 2u8 }, { 3 }]; }"
+      , "fn f(c: bool) { let t = [1.5, if c { 2.5f32 } else { 3.5 }]; }"
+      , "fn f() { let t = [(1, 2), (1u8, 2i64), (1, 2)]; }"
+      , "fn f(c: bool) { let t = loop { if c { break 1; } break { 2u8 }; }; }"
+      ] `shouldBe`
+      [ Right ["[u8; 3]", "u8", "u8", "u8", "u8", "u8"]
+      , Right ["[f32; 2]", "f32", "f32", "bool", "f32", "f32"]
+      , Right ["[(u8, i64); 3]", "(u8, i64)", "u8", "i64", "(u8, i64)", "u8", "i64", "(u8, i64)", "u8", "i64"]
+      , Right ["u8", "()", "()", "bool", "!", "u8", "!", "u8", "u8"]
+      ]
+
+  test "a later value that does not fit the type of the first value is a mismatch at the innermost value" $
+    map signaturesAndBodiesOutcome
+      [ "fn f() { let t = [1i32, -{ true }]; }"
+      , "fn f() { let t = [1i32, -loop { break 2i64; }]; }"
+      , "fn f(c: bool) { let t = loop { if c { break 1i32; } break { 2i64 }; }; }"
+      , "fn f(c: bool) { let t = loop { if c { break (1i32, 1); } break (2i64, 1); }; }"
+      , "fn f(c: bool) { let t = [1i32, { if c { 2 } else { { 3i64 } } }]; }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch i32 bool (spanAt 1 28))
+      , rejectedWith (TypeMismatch i32 i64 (spanAt 1 39))
+      , rejectedWith (TypeMismatch i32 i64 (spanAt 1 61))
+      , rejectedWith (TypeMismatch i32 i64 (spanAt 1 65))
+      , rejectedWith (TypeMismatch i32 i64 (spanAt 1 54))
+      ]
 
 reborrowTests : List TestResult
 reborrowTests = Test.do
@@ -12048,6 +12208,7 @@ runBodyCheckTests =
     , constructSituationTests
     , partlyKnownExpectedTypeTests
     , expectedTypeWithHolesTests
+    , firstValueWithoutReferencesTests
     , reborrowTests
     , callTests
     , functionValueTests
