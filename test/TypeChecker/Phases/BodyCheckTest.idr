@@ -10903,7 +10903,7 @@ openPartsDecidedByPartsOfFirstValueTests = Test.do
       , rejectedWith (TypeMismatch (fnType EffectClassical [] unit) (fnType EffectGeneral [] unit) (spanAt 1 89))
       ]
 
-  -- The parts of a variable are typed before, so the two values are joined. Rust rejects both programs.
+  -- The parts of a variable are typed before, so the two values are joined. Rust rejects all three programs.
   test "a variable that holds functions of different effects is joined with a first value that repeats an open type" $
     map signaturesAndBodiesOutcome
       [ "fn f(c: bool, h: fn(), k: classical fn()) { for y in [] { let p = (h, h, k); let t = [(h, y, y), p]; } }"

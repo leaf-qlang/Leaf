@@ -72,12 +72,14 @@ data TcType
 ||| A part that is still open is either an OpenTypeExpected or a TypeExpected. The value's part
 ||| decides both, but a function, a gate or an owned qubit there decides only a TypeExpected, as
 ||| partLeavesExpectedTypeOpen says:
-|||   - An OpenTypeExpected comes from outside the values that are joined, and functions are joined:
-|||     with `k: classical fn()`, `h: fn()` and a `y` whose type is open, after `let mut t = (y,
-|||     1);`, `t = if c { (k, 1) } else { (h, 1) };` is accepted.
-|||   - A TypeExpected comes from the first value, for a later one. As in Rust, each part with that
-|||     type must fit what the part before decided: after `(h, y, y)`, the array element `(h, h, k)`
-|||     is accepted and `(h, k, h)` is a TypeMismatch.
+|||   - An OpenTypeExpected is used where the code around several joined values, or around a borrow,
+|||     expects a type of them, also for a part that a later value takes from the first one. The
+|||     functions there are joined: with `k: classical fn()`, `h: fn()` and a `y` whose type is open,
+|||     after `let mut t = (y, 1);`, `t = if c { (k, 1) } else { (h, 1) };` is accepted.
+|||   - A TypeExpected is any other open part, such as one that a later value takes from the first
+|||     one where the code around them expects nothing. As in Rust, each part with that type must fit
+|||     what the part before decided: after `(h, y, y)`, the array element `(h, h, k)` is accepted
+|||     and `(h, k, h)` is a TypeMismatch.
 ||| An OpenTypeExpected is only ever expected of a part. The expression that is the part is itself
 ||| given a TypeExpected.
 |||
@@ -296,9 +298,9 @@ typeExpectationWithHoles typeNeedsHole resolvedType =
     recur : TcType -> TypeExpectation
     recur partType = typeExpectationWithHoles typeNeedsHole (assert_smaller resolvedType partType)
 
-||| What is expected of the first of several values that are joined, such as the first branch of an
-||| `if`, where `resolvedType` is expected of all of them: as typeExpectationWithHoles says, but a
-||| part that is still open is an OpenTypeExpected. As in Rust, the value's own part decides it while
+||| What is expected of a value that may decide the open parts of `resolvedType`, such as the first
+||| branch of an `if` or the operand of a borrow: as typeExpectationWithHoles says, but a part that
+||| is still open is an OpenTypeExpected. As in Rust, the value's own part decides it while
 ||| the rest of the value is checked: with `b: [&[i32]; 1]`, `i: usize` and a `k` whose type is open,
 ||| after `let mut t = (k, b[k]);`, the first `i` in `t = if c { (i, &[1]) } else { (i, &[1, 2]) };`
 ||| decides the type of `k`, and so the one expected of `&[1]`.

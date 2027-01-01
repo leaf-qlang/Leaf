@@ -121,8 +121,8 @@ checkOperandOfNegationOrLogicalNot expectedOfOperation (MkAstNode operandInfo _ 
         TupleExpected _ => pure ()
         ArrayExpected _ => pure ()
         SliceElementsExpected _ => pure ()
-    -- Each branch was checked against the expected type, or against the parts of it that are not
-    -- open.
+    -- Each branch was checked against the expected type, as a whole or part by part, unless that
+    -- type is open as a whole.
     ExprIf _ =>
       case expectedOfOperation of
         NoTypeExpected => pure ()

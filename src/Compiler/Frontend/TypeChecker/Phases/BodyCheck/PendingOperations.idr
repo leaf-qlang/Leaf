@@ -117,9 +117,9 @@ completeOperationOrKeepItPending pendingOperation = do
 ||| completed operation may decide the operand types of another, so the operations are gone
 ||| through until none is completed. It runs after every statement, after the expressions and the
 ||| joins that completePendingOperationsAfterExpression names, before an expression is checked
-||| against a type with an open part or joined with the values before it, and at writeback. So a
-||| rule or an expression that needs a type sees it as soon as other code has decided it, as in
-||| Rust.
+||| against a type with an open part or joined with the values before it, before a component or an
+||| element of which a type is expected only in part, and at writeback. So a rule or an expression
+||| that needs a type sees it as soon as other code has decided it, as in Rust.
 export
 completePendingOperations : StateT TypeCheckerState (Either CheckFailure) ()
 completePendingOperations = do
