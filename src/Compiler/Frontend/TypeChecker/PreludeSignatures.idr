@@ -1,6 +1,5 @@
 module Compiler.Frontend.TypeChecker.PreludeSignatures
 
-import Data.List
 import Derive.Prelude
 
 import Compiler.Frontend.Prelude

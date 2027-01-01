@@ -29,6 +29,7 @@ import Compiler.Frontend.TypeChecker.InferenceVariables
 import Compiler.Frontend.TypeChecker.Numeric
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.AggregateRules
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Assignability
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.AssignmentRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.BindingRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.BuiltinCallRules
@@ -36,6 +37,7 @@ import Compiler.Frontend.TypeChecker.Phases.BodyCheck.CallRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.CastRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ControlAndAdjointRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ControlFlowRules
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ExpressionCoercions
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ExpressionsAndStatements
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.GateCallRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.JoinRules
@@ -45,12 +47,14 @@ import Compiler.Frontend.TypeChecker.Phases.BodyCheck.OperatorRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.PendingOperations
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.QbitArgumentRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ReferenceRules
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.TypeExpectations
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Unification
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Writeback
 import Compiler.Frontend.TypeChecker.Phases.EffectsCheck
 import Compiler.Frontend.TypeChecker.Phases.KnownValuesCheck
 import Compiler.Frontend.TypeChecker.Phases.OwnershipCheck
 import Compiler.Frontend.TypeChecker.Phases.SignatureCheck
+import Compiler.Frontend.TypeChecker.Phases.TurnsDenominatorsCheck
 import Compiler.Frontend.TypeChecker.Phases.TypedAstTranslation
 import Compiler.Frontend.TypeChecker.PreludeSignatures
 import Compiler.Frontend.TypeChecker.State

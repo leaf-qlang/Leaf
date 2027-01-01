@@ -8,12 +8,12 @@ import Data.SortedSet
 
 import Compiler.Frontend.Resolver.Data
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck                -- pass B
-import Compiler.Frontend.TypeChecker.Phases.BodyCheck.MathCallRules
 import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.Phases.EffectsCheck             -- pass E
 import Compiler.Frontend.TypeChecker.Phases.OwnershipCheck           -- pass C
 import Compiler.Frontend.TypeChecker.Phases.KnownValuesCheck         -- pass K
 import Compiler.Frontend.TypeChecker.Phases.SignatureCheck           -- pass A
+import Compiler.Frontend.TypeChecker.Phases.TurnsDenominatorsCheck
 import Compiler.Frontend.TypeChecker.PreludeSignatures
 import Compiler.Frontend.TypeChecker.ConstEval.Values
 import Compiler.Frontend.TypeChecker.State

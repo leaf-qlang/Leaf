@@ -53,6 +53,19 @@ operandTypeReadThroughSharedReference operandType = do
     TcReferenceType SharedBorrow referencedType => pure (fromMaybe operandType (primitiveReadThroughReference referencedType))
     _ => pure operandType
 
+||| Whether an operand's type is known well enough for an operation to apply its rule: False
+||| for a general variable that is still open, and for a reference to one, since an operator
+||| may read through a reference. An open `{integer}` or `{float}` variable counts as known.
+||| A comparison and a unary operator need more, as
+||| decideOpenOperandTypesAndReturnWhetherBothAreKnown and unaryOperandTypeIsKnown say.
+operandTypeIsKnown : (operandType : TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
+operandTypeIsKnown operandType = do
+  resolvedOperandType <- resolveTcTypeThroughFixedVariables operandType
+  pure $ case resolvedOperandType of
+    TcVariable GeneralTypeDomain _ => False
+    TcReferenceType _ (TcVariable GeneralTypeDomain _) => False
+    _ => True
+
 ||| Whether `-` or `!` can apply its rule to an operand: False for one typed by a general
 ||| variable that is still open, or by a reference to one. As in Rust, a shared reference to an
 ||| unsuffixed literal is not known either, though a binary operator takes it: after `let r =

@@ -46,53 +46,6 @@ typeBorrow borrowSpan borrowKind borrowedType = do
           borrowedTypeIsKnown <- typeHoldsNoOpenGeneralVariable resolvedBorrowedType
           pure (if borrowedTypeIsKnown then GivesType referenceType else GivesTypeToConfirm referenceType)
 
-||| What is expected of a borrow's operand where `expected` is expected of the borrow.
-||| As in Rust, the operand is not coerced itself and keeps its own type, but an operand that
-||| builds a new value takes the expected types of its parts, so that each part may be
-||| coerced: with `&[&[i32]]` expected, both elements of `&[&[1, 2], &[3]]` become `&[i32]`.
-||| An inner borrow does the same for its own operand: `& &[1, 2]` is a `& &[i32; 2]`, and no
-||| `& &[i32]`. Nothing is expected of any other operand, a place above all.
-|||
-||| An owned qubit is a hole, since no referenced type states its quantum usage. An open part is
-||| decided by the operand's own part, as typeExpectationWithOpenParts says, and so is a referenced
-||| type that is open as a whole: with `a: &[i32; 2]` and a `y` whose type is open, after `let mut t =
-||| &y;`, `t = &loop { if c { break a; } let w: &[i32] = *t; break a; };` is accepted. The elements of
-||| a slice are expected of an array of any length, as SliceElementsExpected says.
-|||
-||| In a condition, nothing is expected of the operand, since no reference is a condition, nor
-||| where a tuple or an array is expected.
-export
-typeExpectationOfBorrowedOperand : (expected : TypeExpectation) -> (operand : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
-typeExpectationOfBorrowedOperand expected (MkAstNode _ _ operandNode) =
-  case expected of
-    TypeExpected expectedType => do
-      resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
-      pure $ case resolvedExpectedType of
-        TcReferenceType _ resolvedReferencedType =>
-          let expectedOfNewValue : TypeExpectation
-              expectedOfNewValue =
-                case resolvedReferencedType of
-                  TcSliceType elementType => SliceElementsExpected (typeExpectationWithOpenParts resolvedTypeHoldsOwnedQbit elementType)
-                  TcVariable GeneralTypeDomain _ => TypeExpected resolvedReferencedType
-                  _ => typeExpectationWithOpenParts resolvedTypeHoldsOwnedQbit resolvedReferencedType
-          in case operandNode of
-            ExprTuple _ => expectedOfNewValue
-            ExprArray _ => expectedOfNewValue
-            ExprRepeatedArray _ _ => expectedOfNewValue
-            ExprBlock _ => expectedOfNewValue
-            ExprIf _ => expectedOfNewValue
-            ExprLoop _ => expectedOfNewValue
-            ExprUnary _ _ => expectedOfNewValue
-            ExprMatch _ => notImplemented __FILE__ {function = "typeExpectationOfBorrowedOperand"} {feature = "match"}
-            _ => NoTypeExpected
-        _ => NoTypeExpected
-    OpenTypeExpected _ => pure NoTypeExpected
-    NoTypeExpected => pure NoTypeExpected
-    ConditionExpected => pure NoTypeExpected
-    TupleExpected _ => pure NoTypeExpected
-    ArrayExpected _ _ => pure NoTypeExpected
-    SliceElementsExpected _ => pure NoTypeExpected
-
 --------------------------------------------------------------------------------
 -- Pass B: places reached through references
 --------------------------------------------------------------------------------
@@ -101,7 +54,6 @@ mutual
   ||| The reference types an element or a component of `placeObject` is reached through:
   ||| every reference around the object, which indexing and tuple indexing read through, then
   ||| the references the object's own place is reached through.
-  export
   referenceTypesToReachPartOf : (placeObject : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) (List TcType)
   referenceTypesToReachPartOf placeObject = do
     objectType <- recordedResolvedExpressionType placeObject

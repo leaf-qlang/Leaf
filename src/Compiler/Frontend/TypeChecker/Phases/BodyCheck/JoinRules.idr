@@ -14,6 +14,7 @@ import Compiler.Frontend.TypeChecker.TcType
 import Compiler.Frontend.Syntax.Common
 import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Unification
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Assignability
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ReferenceRules
 
 %default total

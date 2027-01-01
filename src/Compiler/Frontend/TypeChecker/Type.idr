@@ -1,10 +1,6 @@
 module Compiler.Frontend.TypeChecker.Type
 
-import Data.List
-import Data.List1
-import Data.String
 import Derive.Prelude
-import Language.Reflection
 
 import Compiler.Frontend.ASTData
 import Compiler.Frontend.Token
@@ -96,7 +92,6 @@ implementation Show LeafType where
 -- qbit then both have type `&qbit`, and compare equal structurally.
 --------------------------------------------------------------------------------
 
-export
 removeQuantumUsage : LeafType -> LeafType
 removeQuantumUsage leafType =
   case leafType of

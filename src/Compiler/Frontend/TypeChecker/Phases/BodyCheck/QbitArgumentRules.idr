@@ -17,6 +17,7 @@ import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Token
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.ReferenceRules
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Unification
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Assignability
 
 %default total
 
