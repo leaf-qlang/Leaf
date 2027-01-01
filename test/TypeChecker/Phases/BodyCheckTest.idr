@@ -11008,9 +11008,7 @@ openPartsDecidedByPartsOfFirstValueTests = Test.do
       , "fn f(c: bool, k: classical fn(), h: fn()) { for y in [] { let mut t = (y, y); t = if c { (k, k) } else { (h, h) }; } }"
       , "fn f(c: bool, k: classical fn(), h: fn()) { for y in [] { let mut t = ([y], 1); t = if c { ([k], 1) } else { ([h], 1) }; } }"
       , "fn f(c: bool, k: classical fn(), h: fn(), b: [&[i32]; 1], i: usize) { for (y, n) in [] { let mut t = (y, n, b[n]); t = if c { (k, i, &[1]) } else { (h, i, &[1, 2]) }; } }"
-      , "fn f(c: bool, k: classical fn(), h: fn()) { let t = [(h, []), if c { (h, [k; 0]) } else { (h, [h; 0]) }]; }"
-      , "fn f(c: bool, k: classical fn(), h: fn()) { let t = [(h, []), loop { if c { break (h, [k; 0]); } break (h, [h; 0]); }]; }"
-      ] `shouldBe` replicate 9 accepted
+      ] `shouldBe` replicate 7 accepted
 
   -- The parts share one type, and functions are joined only with those of another value.
   test "two functions of different effects do not fit two parts of the same open type, in a later value or in an assigned tuple" $

@@ -127,20 +127,6 @@ decideOpenTypeExpectedOfPart openExpectedType typedPart partType = do
       coerceExpressionToExpectedType openExpectedType typedPart partType
       pure openExpectedType
 
-||| What is expected of the next `break` value of a `loop`, where `expectedOfBreakValues` is expected
-||| of all of them only in part, as typeExpectationOfNextJoinedValue says. It is NoTypeExpected where
-||| a type is expected of them as a whole or not at all. An array type that the first value gives to a
-||| hole is hidden from a repetition, as hideArrayTypesInFilledHolesFromRepetitions says.
-partialTypeExpectationOfNextBreakValue : (breakValueSpan : SourceSpan) -> (expectedOfBreakValues : TypeExpectation) -> (earlierBreakValues : ValuesJoinedSoFar) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
-partialTypeExpectationOfNextBreakValue breakValueSpan expectedOfBreakValues earlierBreakValues =
-  case expectedOfBreakValues of
-    NoTypeExpected => pure NoTypeExpected
-    ConditionExpected => pure NoTypeExpected
-    TypeExpected _ => pure NoTypeExpected
-    _ => do
-      expectedWithFilledHoles <- typeExpectationOfNextJoinedValue expectedOfBreakValues earlierBreakValues.typeOfFirstValue
-      hideArrayTypesInFilledHolesFromRepetitions breakValueSpan expectedOfBreakValues expectedWithFilledHoles
-
 --------------------------------------------------------------------------------
 -- Pass B: expressions and statements
 --------------------------------------------------------------------------------

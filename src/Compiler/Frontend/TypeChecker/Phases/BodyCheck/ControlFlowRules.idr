@@ -18,6 +18,7 @@ import Compiler.Frontend.Syntax.Literal
 import Compiler.Frontend.Syntax.Operator
 import Compiler.Frontend.Token
 import Compiler.Frontend.TypeChecker.Phases.BodyCheck.Unification
+import Compiler.Frontend.TypeChecker.Phases.BodyCheck.AggregateRules
 import Compiler.Frontend.TypeChecker.TypeError
 
 %default total
@@ -365,6 +366,21 @@ typeExpectationOfBreakValues expected =
   case expected of
     SliceElementsExpected _ => pure NoTypeExpected
     _ => typeExpectationOfBranches expected
+
+||| What is expected of the next `break` value of a `loop`, where `expectedOfBreakValues` is expected
+||| of all of them only in part, as typeExpectationOfNextJoinedValue says. It is NoTypeExpected where
+||| a type is expected of them as a whole or not at all. An array type that the first value gives to a
+||| hole is hidden from a repetition, as hideArrayTypesInFilledHolesFromRepetitions says.
+export
+partialTypeExpectationOfNextBreakValue : (breakValueSpan : SourceSpan) -> (expectedOfBreakValues : TypeExpectation) -> (earlierBreakValues : ValuesJoinedSoFar) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
+partialTypeExpectationOfNextBreakValue breakValueSpan expectedOfBreakValues earlierBreakValues =
+  case expectedOfBreakValues of
+    NoTypeExpected => pure NoTypeExpected
+    ConditionExpected => pure NoTypeExpected
+    TypeExpected _ => pure NoTypeExpected
+    _ => do
+      expectedWithFilledHoles <- typeExpectationOfNextJoinedValue expectedOfBreakValues earlierBreakValues.typeOfFirstValue
+      hideArrayTypesInFilledHolesFromRepetitions breakValueSpan expectedOfBreakValues expectedWithFilledHoles
 
 ||| The type that is suggested to a `loop` of which `expected` is expected, if any: the first
 ||| `break` value must fit it, as LoopContext says. A known type is suggested, and, as in Rust,
