@@ -12,15 +12,15 @@ import TypeChecker.Helper
 --------------------------------------------------------------------------------
 -- Pass B: bodies and inference, constructs not yet supported
 --------------------------------------------------------------------------------
--- The BodyCheckTest tests of constructs that the type checker does not
+-- The pass B tests of constructs that the type checker does not
 -- support yet: `affine` and `weaken`, `adjoint`, control blocks, `scratch`,
 -- `:=`, `uncompute` and clean ancilla disposal. No runner includes these
--- groups yet; each group is added to runBodyCheckTests once the type checker
--- supports its constructs.
+-- groups yet; each group is added to a suite in the BodyCheck folder once the
+-- type checker supports its constructs.
 --------------------------------------------------------------------------------
 
 -- `affine` qualifiers and `weaken`. Left out of
--- runBodyCheckTests until the type checker supports these constructs.
+-- the suites in the BodyCheck folder until the type checker supports these constructs.
 export
 affineBetaReleaseTests : List TestResult
 affineBetaReleaseTests = Test.do
@@ -86,7 +86,7 @@ affineBetaReleaseTests = Test.do
     signaturesAndBodiesOutcome "fn f(q: affine qbit) -> affine qbit { reset(q) }" `shouldBe` accepted
 
 -- `adjoint(f)` and `adjoint { … }`. Left out of
--- runBodyCheckTests until the type checker supports these constructs.
+-- the suites in the BodyCheck folder until the type checker supports these constructs.
 export
 adjointBetaReleaseTests : List TestResult
 adjointBetaReleaseTests = Test.do
@@ -119,7 +119,7 @@ adjointBetaReleaseTests = Test.do
       `shouldBe` accepted
 
 -- Control blocks `ctrl(…) { … }`. Left out of
--- runBodyCheckTests until the type checker supports these constructs.
+-- the suites in the BodyCheck folder until the type checker supports these constructs.
 export
 controlBlockBetaReleaseTests : List TestResult
 controlBlockBetaReleaseTests = Test.do
@@ -132,7 +132,7 @@ controlBlockBetaReleaseTests = Test.do
       `shouldBe` rejectedWith (TypeMismatch qbitRef linearQbit (spanAt 1 42))
 
 -- `scratch`, `:=`, `uncompute` and clean ancilla disposal. Left out of
--- runBodyCheckTests until the type checker supports these constructs.
+-- the suites in the BodyCheck folder until the type checker supports these constructs.
 export
 uncomputationBetaReleaseTests : List TestResult
 uncomputationBetaReleaseTests = Test.do

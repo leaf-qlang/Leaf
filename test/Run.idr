@@ -34,9 +34,21 @@ import TypeChecker.ConstEvalTest
 import TypeChecker.EffectLatticeTest
 import TypeChecker.InferenceVariableTest
 import TypeChecker.NumericTest
-import TypeChecker.Phases.BodyCheckTest
+import TypeChecker.Phases.BodyCheck.AggregateTest
+import TypeChecker.Phases.BodyCheck.BindingTest
+import TypeChecker.Phases.BodyCheck.ConstructSituationTest
+import TypeChecker.Phases.BodyCheck.ControlFlowTest
+import TypeChecker.Phases.BodyCheck.FunctionTest
+import TypeChecker.Phases.BodyCheck.JoinTest
+import TypeChecker.Phases.BodyCheck.LiteralAndNameTest
+import TypeChecker.Phases.BodyCheck.OperatorAndCastTest
+import TypeChecker.Phases.BodyCheck.PendingOperationTest
+import TypeChecker.Phases.BodyCheck.QuantumOperationTest
+import TypeChecker.Phases.BodyCheck.ReferenceTest
+import TypeChecker.Phases.BodyCheck.TypeExpectationTest
 import TypeChecker.Phases.KnownValuesCheckTest
 import TypeChecker.Phases.SignatureCheckTest
+import TypeChecker.Phases.TurnsDenominatorsCheckTest
 import TypeChecker.TcTypeTest
 import TypeChecker.TypeTranslationTest
 import Utils.ASTDebugPrinterTest
@@ -66,7 +78,19 @@ suites =
   , ("TypeChecker.EffectLatticeTest", runEffectLatticeTests)
   , ("TypeChecker.TypeTranslationTest", runTypeTranslationTests)
   , ("TypeChecker.Phases.SignatureCheckTest", runSignatureCheckTests)
-  , ("TypeChecker.Phases.BodyCheckTest", runBodyCheckTests)
+  , ("TypeChecker.Phases.BodyCheck.LiteralAndNameTest", runLiteralAndNameTests)
+  , ("TypeChecker.Phases.BodyCheck.BindingTest", runBindingTests)
+  , ("TypeChecker.Phases.BodyCheck.OperatorAndCastTest", runOperatorAndCastTests)
+  , ("TypeChecker.Phases.BodyCheck.PendingOperationTest", runPendingOperationTests)
+  , ("TypeChecker.Phases.BodyCheck.AggregateTest", runAggregateTests)
+  , ("TypeChecker.Phases.BodyCheck.ReferenceTest", runReferenceTests)
+  , ("TypeChecker.Phases.BodyCheck.ControlFlowTest", runControlFlowTests)
+  , ("TypeChecker.Phases.BodyCheck.JoinTest", runJoinTests)
+  , ("TypeChecker.Phases.BodyCheck.TypeExpectationTest", runTypeExpectationTests)
+  , ("TypeChecker.Phases.BodyCheck.ConstructSituationTest", runConstructSituationTests)
+  , ("TypeChecker.Phases.BodyCheck.FunctionTest", runFunctionTests)
+  , ("TypeChecker.Phases.BodyCheck.QuantumOperationTest", runQuantumOperationTests)
+  , ("TypeChecker.Phases.TurnsDenominatorsCheckTest", runTurnsDenominatorsCheckTests)
   , ("TypeChecker.ConstEligibilityTest", runConstEligibilityTests)
   , ("TypeChecker.ArrayValueTest", runArrayValueTests)
   , ("TypeChecker.ConstEvalMachineTest", runConstEvalMachineTests)

@@ -15,7 +15,7 @@ import TypeChecker.Helper
 -- including the nodes desugaring generated: default effects and result
 -- types, returns, unit else blocks, ctrl selectors, moved and default
 -- qualifiers and attribute arguments. Named members never reach translation:
--- pass B rejects them first, and `BodyCheckTest` checks those diagnostics.
+-- pass B rejects them first, and `LiteralAndNameTest` checks those diagnostics.
 --------------------------------------------------------------------------------
 
 -- Items and generated nodes
