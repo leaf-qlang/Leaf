@@ -1,7 +1,6 @@
 module Compiler.Frontend.TypeChecker.Phases.BodyCheck.ReferenceRules
 
 import Compiler.Helper
-import Data.List1
 import Data.SortedMap
 
 import Control.Monad.State
@@ -71,8 +70,8 @@ typeExpectationOfBorrowedOperand expected (MkAstNode _ _ operandNode) =
           let expectedOfNewValue : TypeExpectation
               expectedOfNewValue =
                 case resolvedReferencedType of
-                  TcSliceType elementType => SliceElementsExpected (typeExpectationWithHoles typeIsOpenOrOwnedQbitInPart elementType)
-                  _ => typeExpectationWithHoles typeIsOpenOrOwnedQbitInPart resolvedReferencedType
+                  TcSliceType elementType => SliceElementsExpected (typeExpectationWithHoles typeHoldsOpenPartOrOwnedQbit elementType)
+                  _ => typeExpectationWithHoles typeHoldsOpenPartOrOwnedQbit resolvedReferencedType
           in case operandNode of
             ExprTuple _ => expectedOfNewValue
             ExprArray _ => expectedOfNewValue
@@ -90,8 +89,8 @@ typeExpectationOfBorrowedOperand expected (MkAstNode _ _ operandNode) =
     ArrayExpected _ => pure NoTypeExpected
     SliceElementsExpected _ => pure NoTypeExpected
   where
-    typeIsOpenOrOwnedQbitInPart : (resolvedType : TcType) -> Bool
-    typeIsOpenOrOwnedQbitInPart resolvedType =
+    typeHoldsOpenPartOrOwnedQbit : (resolvedType : TcType) -> Bool
+    typeHoldsOpenPartOrOwnedQbit resolvedType =
       resolvedTypeHoldsOpenGeneralVariable resolvedType || resolvedTypeHoldsOwnedQbit resolvedType
 
 --------------------------------------------------------------------------------
