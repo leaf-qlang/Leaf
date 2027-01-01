@@ -90,7 +90,7 @@ typeExpectationOfBorrowedOperand expected (MkAstNode _ _ operandNode) =
     NoTypeExpected => pure NoTypeExpected
     ConditionExpected => pure NoTypeExpected
     TupleExpected _ => pure NoTypeExpected
-    ArrayExpected _ => pure NoTypeExpected
+    ArrayExpected _ _ => pure NoTypeExpected
     SliceElementsExpected _ => pure NoTypeExpected
 
 --------------------------------------------------------------------------------

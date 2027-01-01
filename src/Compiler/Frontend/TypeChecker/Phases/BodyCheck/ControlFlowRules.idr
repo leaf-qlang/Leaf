@@ -119,7 +119,7 @@ checkOperandOfNegationOrLogicalNot expectedOfOperation (MkAstNode operandInfo _ 
         OpenTypeExpected _ => pure ()
         ConditionExpected => giveExpectedTypeToOpenType operandInfo.span (TcPrimitiveType TypPrimBool) operandType
         TupleExpected _ => pure ()
-        ArrayExpected _ => pure ()
+        ArrayExpected _ _ => pure ()
         SliceElementsExpected _ => pure ()
     -- Each branch was checked against the expected type, as a whole or part by part, unless that
     -- type is open as a whole.
@@ -132,7 +132,7 @@ checkOperandOfNegationOrLogicalNot expectedOfOperation (MkAstNode operandInfo _ 
           checkValueWhereConditionIsExpected operandInfo.span operandType
           giveExpectedTypeToOpenType operandInfo.span (TcPrimitiveType TypPrimBool) operandType
         TupleExpected _ => pure ()
-        ArrayExpected _ => pure ()
+        ArrayExpected _ _ => pure ()
         SliceElementsExpected _ => pure ()
     -- The first `break` value was checked against the expected type, or decided its open part.
     ExprLoop _ =>
@@ -144,7 +144,7 @@ checkOperandOfNegationOrLogicalNot expectedOfOperation (MkAstNode operandInfo _ 
           checkValueWhereConditionIsExpected operandInfo.span operandType
           giveExpectedTypeToOpenType operandInfo.span (TcPrimitiveType TypPrimBool) operandType
         TupleExpected _ => pure ()
-        ArrayExpected _ => pure ()
+        ArrayExpected _ _ => pure ()
         SliceElementsExpected _ => pure ()
     -- The value of any other operand is its own, so only the operator's rule checks its type.
     ExprLiteral _ => pure ()
@@ -189,7 +189,7 @@ expectedTypeIsOpenAsAWhole expected =
     NoTypeExpected => pure False
     ConditionExpected => pure False
     TupleExpected _ => pure False
-    ArrayExpected _ => pure False
+    ArrayExpected _ _ => pure False
     SliceElementsExpected _ => pure False
   where
     typeIsOpenAsAWhole : (expectedType : TcType) -> StateT TypeCheckerState (Either CheckFailure) Bool
@@ -222,7 +222,9 @@ typeExpectationOfBranches expected = do
         ConditionExpected => pure ConditionExpected
         TupleExpected expectedOfComponents =>
           TupleExpected <$> traverse (\expectedOfComponent => typeExpectationOfPart (assert_smaller expectedOfComponents expectedOfComponent)) expectedOfComponents
-        ArrayExpected expectedOfElements => ArrayExpected <$> typeExpectationOfPart expectedOfElements
+        ArrayExpected expectedOfElements arrayLength => do
+          expectedOfElementsOfBranches <- typeExpectationOfPart expectedOfElements
+          pure (ArrayExpected expectedOfElementsOfBranches arrayLength)
         SliceElementsExpected expectedOfElements => SliceElementsExpected <$> typeExpectationOfPart expectedOfElements
 
 ||| `expected` with a hole for each part that is still open. With `k: classical fn()` and `h: fn()`,
@@ -239,14 +241,17 @@ typeExpectationWithHolesForOpenParts expected =
     ConditionExpected => pure ConditionExpected
     TupleExpected expectedOfComponents =>
       TupleExpected <$> traverse (\expectedOfComponent => typeExpectationWithHolesForOpenParts (assert_smaller expectedOfComponents expectedOfComponent)) expectedOfComponents
-    ArrayExpected expectedOfElements => ArrayExpected <$> typeExpectationWithHolesForOpenParts expectedOfElements
+    ArrayExpected expectedOfElements arrayLength => do
+      expectedOfElementsWithHoles <- typeExpectationWithHolesForOpenParts expectedOfElements
+      pure (ArrayExpected expectedOfElementsWithHoles arrayLength)
     SliceElementsExpected expectedOfElements => SliceElementsExpected <$> typeExpectationWithHolesForOpenParts expectedOfElements
 
 ||| What is expected of the next one of several joined values, where `expectedOfValues` is expected
 ||| of all of them, only in part, and `typeOfFirstValue` is the type of the first one, or `!` before
 ||| it. A first value decides the open parts, except one where it holds a function, which is a hole
-||| for a later value, as fillHolesWithTypeOfFirstValue says. A first value of type `!` or of an open
-||| type decides nothing, so the next one counts as the first.
+||| for a later value, as fillHolesWithTypeOfFirstValue says. A first value of type `!`, or of a type
+||| that is still open as a whole, as that of `{ return }` is, decides nothing, so the next one counts
+||| as the first.
 export
 typeExpectationOfNextJoinedValue : (expectedOfValues : TypeExpectation) -> (typeOfFirstValue : TcType) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
 typeExpectationOfNextJoinedValue expectedOfValues typeOfFirstValue = do
@@ -280,12 +285,34 @@ partLeavesExpectedTypeOpen partType = do
   resolvedPartType <- resolveTcTypeThroughFixedVariables partType
   pure (resolvedTypeHoldsFunctionValue resolvedPartType || resolvedTypeHoldsOwnedQbit resolvedPartType)
 
+||| The type that is made of the parts of `expected`, with a new variable for each part of which nothing
+||| is expected.
+typeMadeOfExpectedParts : (valueSpan : SourceSpan) -> (expected : TypeExpectation) -> StateT TypeCheckerState (Either CheckFailure) TcType
+typeMadeOfExpectedParts valueSpan expected =
+  case expected of
+    NoTypeExpected => freshTypeVariable valueSpan GeneralTypeDomain
+    TypeExpected expectedType => pure expectedType
+    OpenTypeExpected expectedType => pure expectedType
+    TupleExpected expectedOfComponents =>
+      TcTupleType <$> traverse (\expectedOfComponent => typeMadeOfExpectedParts valueSpan (assert_smaller expectedOfComponents expectedOfComponent)) expectedOfComponents
+    ArrayExpected expectedOfElements arrayLength => do
+      elementType <- typeMadeOfExpectedParts valueSpan expectedOfElements
+      pure (TcArrayType elementType arrayLength)
+    ConditionExpected => unreachable __FILE__ {function = "typeMadeOfExpectedParts"} {reason = "a condition is not expected of a part of a tuple or an array"}
+    SliceElementsExpected _ => unreachable __FILE__ {function = "typeMadeOfExpectedParts"} {reason = "the elements of a slice are expected only of a borrow's operand, not of a part of a tuple or an array"}
+
 ||| Lets a value that is typed decide the open parts of a type that is expected of it only in part,
 ||| for the code after it: with `p: [usize; 1]`, `b: [&[i32]; 1]` and a `k` whose type is open, after
 ||| `let mut t = ([k], b[k]);`, the `p` in `t = if c { (p, &[1]) } else { (p, &[1, 2]) };` decides
 ||| the type of `k`, and so the one expected of `&[1]`. As in Rust, a part that does not fit is a
 ||| TypeMismatch at the value. A part of type `!` decides nothing, and neither does a function or an
 ||| owned qubit, as partLeavesExpectedTypeOpen says.
+|||
+||| A value whose type is open as a whole takes the type that is made of the expected parts, as in Rust.
+||| The code after the value then finds these parts: with `y` and `z` of open type, after `let mut e =
+||| [y];`, `e = if c { z } else { let w: &[i32] = z[0]; [&[1]] };` is accepted. A part of which nothing is
+||| expected, such as a function, is left to the join with the other values. Where the elements of a slice
+||| are expected, the length of the array is not known, so the type of the value stays open.
 export
 decideOpenPartsOfExpectedType : (valueSpan : SourceSpan) -> (expected : TypeExpectation) -> (valueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
 decideOpenPartsOfExpectedType valueSpan expected valueType = do
@@ -294,14 +321,21 @@ decideOpenPartsOfExpectedType valueSpan expected valueType = do
     (_, TcNeverType) => pure ()
     (TypeExpected expectedType, _) => decideOpenPartsOfType expectedType resolvedValueType
     (OpenTypeExpected expectedType, _) => decideOpenPartsOfType expectedType resolvedValueType
+    (TupleExpected _, TcVariable GeneralTypeDomain _) => giveExpectedPartsToOpenType resolvedValueType
+    (ArrayExpected _ _, TcVariable GeneralTypeDomain _) => giveExpectedPartsToOpenType resolvedValueType
     (TupleExpected expectedOfComponents, TcTupleType componentTypes) =>
       when (length expectedOfComponents == length componentTypes) $
         traverse_
           (\(expectedOfComponent, componentType) => decideOpenPartsOfExpectedType valueSpan (assert_smaller expected expectedOfComponent) componentType)
           (zip expectedOfComponents componentTypes)
-    (ArrayExpected expectedOfElements, TcArrayType elementType _) => decideOpenPartsOfExpectedType valueSpan (assert_smaller expected expectedOfElements) elementType
+    (ArrayExpected expectedOfElements _, TcArrayType elementType _) => decideOpenPartsOfExpectedType valueSpan (assert_smaller expected expectedOfElements) elementType
     _ => pure ()
   where
+    giveExpectedPartsToOpenType : (openValueType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
+    giveExpectedPartsToOpenType openValueType = do
+      typeOfExpectedParts <- typeMadeOfExpectedParts valueSpan expected
+      unify valueSpan typeOfExpectedParts openValueType
+
     decideOpenPartsOfType : (expectedType : TcType) -> (resolvedTypeOfPart : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
     decideOpenPartsOfType expectedType resolvedTypeOfPart = do
       expectedTypeIsKnown <- typeHoldsNoOpenGeneralVariable expectedType
@@ -311,8 +345,8 @@ decideOpenPartsOfExpectedType valueSpan expected valueType = do
 
 ||| The type of the first branch of an `if` for the branches after a `then` block of type
 ||| `thenType`. `typeOfFirstBranch` is that type before the block, or `!` when there is none. It
-||| stays, unless it tells nothing: when it is `!`, or still open as a whole, as that of
-||| `{ { return } }` is, the `then` block counts as the first branch.
+||| stays, unless it tells nothing: when it is `!`, or still open as a whole, as that of `{ return }`
+||| is, the `then` block counts as the first branch.
 export
 typeOfFirstBranchAfterThenBlock : (typeOfFirstBranch : TcType) -> (thenType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
 typeOfFirstBranchAfterThenBlock typeOfFirstBranch thenType = do
@@ -350,7 +384,7 @@ suggestedTypeOfLoop expected =
     NoTypeExpected => pure Nothing
     ConditionExpected => pure Nothing
     TupleExpected _ => pure Nothing
-    ArrayExpected _ => pure Nothing
+    ArrayExpected _ _ => pure Nothing
     SliceElementsExpected _ => pure Nothing
 
 ||| Whether a `break` value must fit `expectedType`, the type that its `loop` expects of it as
@@ -382,7 +416,7 @@ typeExpectationOfBlockTail expectedOfBlock expectedTypeWasOpenBeforeBlock =
     NoTypeExpected => pure NoTypeExpected
     ConditionExpected => pure ConditionExpected
     TupleExpected _ => pure expectedOfBlock
-    ArrayExpected _ => pure expectedOfBlock
+    ArrayExpected _ _ => pure expectedOfBlock
     SliceElementsExpected _ => pure expectedOfBlock
 
 --------------------------------------------------------------------------------

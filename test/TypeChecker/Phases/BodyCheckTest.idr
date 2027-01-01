@@ -8349,6 +8349,33 @@ referenceJoinTests = Test.do
       , rejectedWith (TypeMismatch (fnType EffectClassical [] unit) (fnType EffectGeneral [] unit) (spanAt 1 124))
       )
 
+  -- The loop may return `z`, so `g` has the type that the annotation gives to `z`. A function inside an array is not
+  -- coerced to a greater effect, so the loop that gives `[k]` does not fit that type.
+  test "a variable initialized with a loop has the function type that later code decided a first break value of open type to be" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, k: classical fn()) { for z in [] { let g = loop { if c { break z; } if c { break k; } let _: fn() = z; }; let _: classical fn() = g; } }"
+      , "fn f(c: bool, k: classical fn()) { for z in [] { let g = loop { if c { break return; } if c { break z; } if c { break k; } let _: fn() = z; }; let _: classical fn() = g; } }"
+      , "fn f(c: bool, k: classical fn()) { for z in [] { let g = loop { if c { break z; } if c { break k; } let _: &fn() = &z; }; let _: classical fn() = g; } }"
+      , "fn f(c: bool, k: classical fn()) { for z in [] { let g = (loop { if c { break z; } if c { break k; } let _: fn() = z; }, 1); let _: (classical fn(), i32) = g; } }"
+      , "fn f(c: bool, k: classical fn()) { for z in [] { let g = [loop { if c { break z; } if c { break k; } let _: fn() = z; }]; let _: [classical fn(); 1] = g; } }"
+      , "fn f(c: bool, k: classical fn()) { for z in [] { let g = loop { if c { break z; } if c { break X; } let _: unitary fn(q: qbit) -> qbit = z; }; let _: uncompsafe fn(q: qbit) -> qbit = g; } }"
+      , "fn f(c: bool, k: classical fn()) { for z in [] { let g = loop { if c { break z; } if c { break [k]; } let _: [fn(); 1] = z; }; } }"
+      , "fn f(c: bool, k: classical fn()) { for z in [] { let g = loop { if c { break z; } if c { break k; } let _: fn() = z; }; let _: fn() = g; } }"
+      , "fn f(c: bool, k: classical fn()) { for z in [] { let g = loop { if c { break z; } if c { break k; } let _: classical fn() = z; }; let _: classical fn() = g; } }"
+      , "fn f(c: bool, k: classical fn()) { for z in [] { let g = loop { if c { break z; } if c { break k; } }; let _: classical fn() = g; } }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (fnType EffectClassical [] unit) (fnType EffectGeneral [] unit) (spanAt 1 145))
+      , rejectedWith (TypeMismatch (fnType EffectClassical [] unit) (fnType EffectGeneral [] unit) (spanAt 1 168))
+      , rejectedWith (TypeMismatch (fnType EffectClassical [] unit) (fnType EffectGeneral [] unit) (spanAt 1 147))
+      , rejectedWith (TypeMismatch (tuple [(fnType EffectClassical [] unit), i32]) (tuple [(fnType EffectGeneral [] unit), i32]) (spanAt 1 157))
+      , rejectedWith (TypeMismatch (array (fnType EffectClassical [] unit) 1) (array (fnType EffectGeneral [] unit) 1) (spanAt 1 152))
+      , rejectedWith (TypeMismatch (fnType EffectUncompsafe [linearQbit] linearQbit) (fnType EffectUnitary [linearQbit] linearQbit) (spanAt 1 184))
+      , rejectedWith (TypeMismatch (array (fnType EffectGeneral [] unit) 1) (array (fnType EffectClassical [] unit) 1) (spanAt 1 58))
+      , accepted
+      , accepted
+      , accepted
+      ]
+
   test "a type that has met a ! may still fall back to ! after a break value of another open type takes its place" $
     map signaturesAndBodiesOutcome
       [ "fn f(c: bool, i: usize) { let v = []; loop { if c { break return; } break loop { break v[i]; }; }; }"
@@ -10262,6 +10289,125 @@ expectedTypeWithHolesTests = Test.do
       [ "fn f(c: bool, i: usize, k: classical fn(), h: fn()) { let v = []; let w = []; let mut y = (v[i], 1); y = if c { (w[i], 1) } else if c { (k, 1) } else { (h, 1) }; }"
       , "fn f(c: bool, i: usize, k: classical fn(), h: fn()) { let v = []; let w = []; let mut y = &(v[i], 1); y = &if c { (w[i], 1) } else if c { (k, 1) } else { (h, 1) }; }"
       ] `shouldBe` replicate 2 accepted
+
+  test "a first value of open type takes at once the type that is expected only in part of an if, a loop and a later array element" $
+    map typesAndCoercionsInBody
+      [ "fn f(c: bool) { for (y, z) in [] { let mut e = [y]; e = if c { z } else { let w: &[i32] = z[0]; [&[1]] }; } }"
+      , "fn f(c: bool) { for (y, z) in [] { let mut e = &[y]; e = &loop { if c { break z; } let w: &[i32] = z[0]; break [&[1]]; }; } }"
+      , "fn f(c: bool) { for (y, z) in [] { let mut e = (y, 1); e = if c { z } else { let w: &[i32] = z.0; (&[1], 1) }; } }"
+      , "fn f(c: bool, h: fn(), s: &[i32]) { for (y, z) in [] { let t = [(h, s), if c { z } else { let w: &[i32] = z.1; (h, &[1]) }]; let _: i32 = y; } }"
+      , "fn f(c: bool, h: fn(), s: &[i32]) { for (y, z) in [] { let t = [(h, s), if c { (h, s) } else { loop { if c { break z; } let w: &[i32] = z.1; break (h, &[1]); } }]; let _: i32 = y; } }"
+      ] `shouldBe`
+      [ Right ["[(&[i32], [&[i32]; 1]); 0]", "[&[i32]; 1]", "&[i32]", "[&[i32]; 1]", "[&[i32]; 1]", "bool", "[&[i32]; 1]", "[&[i32]; 1]", "&[i32]", "usize", "[&[i32]; 1]", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+      , Right ["[(&[i32], [&[i32]; 1]); 0]", "&[&[i32]; 1]", "[&[i32]; 1]", "&[i32]", "&[&[i32]; 1]", "&[&[i32]; 1]", "[&[i32]; 1]", "()", "()", "bool", "!", "[&[i32]; 1]", "[&[i32]; 1]", "&[i32]", "usize", "!", "[&[i32]; 1]", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32"]
+      , Right ["[(&[i32], (&[i32], i32)); 0]", "(&[i32], i32)", "&[i32]", "i32", "(&[i32], i32)", "(&[i32], i32)", "bool", "(&[i32], i32)", "(&[i32], i32)", "&[i32]", "(&[i32], i32)", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "i32"]
+      , Right ["[(i32, (general fn() -> (), &[i32])); 0]", "[(general fn() -> (), &[i32]); 2]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "(general fn() -> (), &[i32])", "bool", "(general fn() -> (), &[i32])", "(general fn() -> (), &[i32])", "&[i32]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "i32"]
+      , Right ["[(i32, (general fn() -> (), &[i32])); 0]", "[(general fn() -> (), &[i32]); 2]", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "(general fn() -> (), &[i32])", "bool", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32]", "(general fn() -> (), &[i32])", "()", "()", "bool", "!", "(general fn() -> (), &[i32])", "(general fn() -> (), &[i32])", "&[i32]", "!", "(general fn() -> (), &[i32])", "general fn() -> ()", "&[i32; 1] (ArrayToSlice 1)", "[i32; 1]", "i32", "i32"]
+      ]
+
+  test "a first value of open type takes the type that is expected only in part, also behind a borrow, in a chain of ifs, in a nested if, in a part of a tuple and in an array" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool) { for (y, z) in [] { let mut e = [y]; e = if c { z } else { let _: [&[i32]; 1] = z; [&[1]] }; } }"
+      , "fn f(c: bool) { for (y, z) in [] { let mut e = &[y]; e = &if c { z } else { let _: [&[i32]; 1] = z; [&[1]] }; } }"
+      , "fn f(c: bool) { for (y, z) in [] { let mut e = &[y]; e = &if c { z } else { let w: &[i32] = z[0]; [&[1]] }; } }"
+      , "fn f(c: bool) { for (y, z) in [] { let mut e = [y]; e = if c { z } else if c { let _: [&[i32]; 1] = z; [&[1]] } else { [&[1, 2]] }; } }"
+      , "fn f(c: bool) { for (y, z) in [] { let mut e = [y]; e = if c { z } else { let _: [&[i32]; 1] = e; let n: i32 = z[0][0]; [&[1]] }; } }"
+      , "fn f(c: bool) { for (y, z) in [] { let mut e = [y]; e = if c { return } else if c { z } else { let w: &[i32] = z[0]; [&[1]] }; } }"
+      , "fn f(c: bool) { for (y, z) in [] { let mut e = [y]; e = if c { if c { { z } } else { z } } else { let w: &[i32] = z[0]; [&[1]] }; } }"
+      , "fn f(c: bool) { for (y, z) in [] { let mut e = [[y]]; e = if c { z } else { let w: [&[i32]; 1] = z[0]; [[&[1]]] }; } }"
+      , "fn f(c: bool) { for (y, z) in [] { let mut e = (1, [y]); e = (1, if c { z } else { let w: &[i32] = z[0]; [&[1]] }); } }"
+      , "fn f(c: bool) { for (y, z) in [] { let mut e = [[y]]; e = if c { [z] } else { let w: &[i32] = z[0]; [[&[1]]] }; } }"
+      , "fn f(c: bool) { for (y, z) in [] { let mut e = [[y]]; e = if c { [z; 1] } else { let w: &[i32] = z[0]; [[&[1]]] }; } }"
+      , "fn f(c: bool) { for (y, z) in [] { let mut e = &(y, 1); e = &loop { if c { break z; } let w: &[i32] = z.0; break (&[1], 1); }; } }"
+      , "fn f() { for (y, z) in [] { let mut e = &[([y], 1), ([y], 1)]; e = &[(z, { let w: &[i32] = z[0]; 1 }), ([&[1]], 1)]; } }"
+      , "fn f(c: bool, h: fn(), s: &[i32]) { for (y, z) in [] { let t = [[(h, s)], if c { z } else { let w: &[i32] = z[0].1; [(h, &[1])] }]; let _: i32 = y; } }"
+      , "fn f(c: bool, h: fn(), s: &[i32]) { for (y, z) in [] { let t = [[(h, s)], loop { if c { break z; } let w: &[i32] = z[0].1; break [(h, &[1])]; }]; let _: i32 = y; } }"
+      ] `shouldBe` replicate 15 accepted
+
+  -- The effect of a function depends on all the joined values, so Leaf accepts these programs in any order of the
+  -- functions, except the last one: its inner `if` decides the function before the outer `if` joins the other one.
+  test "functions are joined after a first value of open type that takes the type expected only in part" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, k: classical fn(), h: fn()) { for (y, z) in [] { let mut e = [y]; e = if c { z } else if c { [k] } else { [h] }; } }"
+      , "fn f(c: bool, k: classical fn(), h: fn()) { for (y, z) in [] { let mut e = &[y]; e = &if c { z } else if c { [k] } else { [h] }; } }"
+      , "fn f(c: bool, k: classical fn(), h: fn()) { for (y, z) in [] { let mut e = [y]; e = loop { if c { break z; } if c { break [k]; } break [h]; }; } }"
+      , "fn f(c: bool, k: classical fn(), h: fn()) { for (y, z) in [] { let mut e = &[y]; e = &loop { if c { break z; } if c { break [k]; } break [h]; }; } }"
+      , "fn f(c: bool, k: classical fn(), h: fn(), s: &[i32]) { for (y, z) in [] { let t = [(k, s), if c { z } else if c { (k, &[1]) } else { (h, &[1]) }]; let _: i32 = y; } }"
+      , "fn f(c: bool, k: classical fn(), h: fn(), s: &[i32]) { for (y, z) in [] { let t = [(k, s), loop { if c { break z; } if c { break (k, &[1]); } break (h, &[1]); }]; let _: i32 = y; } }"
+      , "fn f(c: bool, k: classical fn(), h: fn()) { for (y, z) in [] { let mut e = [y]; e = if c { if c { z } else { [h] } } else { [k] }; } }"
+      ] `shouldBe` replicate 7 accepted
+
+  -- Nothing is expected of the function's part, so the loop decides the type that it has in `z`, unless an
+  -- annotation does, as in the last program.
+  test "a loop decides the function in a break value of open type when it ends" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, k: classical fn(), h: fn()) { for (y, z) in [] { let mut e = &(y, 1); e = &if c { (h, 1) } else { loop { if c { break z; } break { (k, 1) }; } }; } }"
+      , "fn f(c: bool, k: classical fn(), h: fn(), s: &[i32]) { for (y, z) in [] { let t = [(h, s), if c { (h, s) } else { loop { if c { break z; } break (k, &[1]); } }]; let _: i32 = y; } }"
+      , "fn f(c: bool, h: fn(), s: &[i32]) { for (y, z) in [] { let t = [(h, s), if c { (h, s) } else { loop { if c { break z; } let _: classical fn() = z.0; break (h, &[1]); } }]; let _: i32 = y; } }"
+      ] `shouldBe` replicate 3 accepted
+
+  -- Rust reports each of these programs at the annotation.
+  test "a loop must fit what later code decided of a first break value of open type after a function was joined" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, h: fn()) { for z in [] { let t = [[h], { loop { if c { break z; } if c { break [h]; } let _: i32 = z[0]; } }]; } }"
+      , "fn f(c: bool, h: fn()) { for z in [] { let t = [(h, 1), { loop { if c { break z; } if c { break (h, 1); } let _: i32 = z.0; } }]; } }"
+      , "fn f(c: bool, h: fn(), s: &[i32]) { for z in [] { let t = [(h, s), if c { (h, s) } else { loop { if c { break z; } if c { break (h, s); } let _: bool = z.0; } }]; } }"
+      , "fn f(c: bool, h: fn()) { for z in [] { let t = [[h], { loop { if c { break z; } if c { break [h]; } let _: [i32; 1] = z; } }]; } }"
+      , "fn f(c: bool, h: fn()) { for z in [] { loop { if c { break z; } if c { break h; } let _: i32 = z; }; } }"
+      , "fn f(c: bool, h: fn()) { for z in [] { let t = (&loop { if c { break z; } if c { break h; } let _: i32 = z; }, 1); } }"
+      , "fn f(c: bool, h: fn()) { for z in [] { loop { if c { break return; } if c { break z; } if c { break h; } let _: i32 = z; }; } }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (array i32 1) (array (fnType EffectGeneral [] unit) 1) (spanAt 1 56))
+      , rejectedWith (TypeMismatch (tuple [i32, i32]) (tuple [(fnType EffectGeneral [] unit), i32]) (spanAt 1 59))
+      , rejectedWith (TypeMismatch (tuple [bool, ref (slice i32)]) (tuple [(fnType EffectGeneral [] unit), ref (slice i32)]) (spanAt 1 91))
+      , rejectedWith (TypeMismatch (array i32 1) (array (fnType EffectGeneral [] unit) 1) (spanAt 1 56))
+      , rejectedWith (TypeMismatch i32 (fnType EffectGeneral [] unit) (spanAt 1 40))
+      , rejectedWith (TypeMismatch i32 (fnType EffectGeneral [] unit) (spanAt 1 50))
+      , rejectedWith (TypeMismatch i32 (fnType EffectGeneral [] unit) (spanAt 1 40))
+      ]
+
+  -- In Leaf, the annotation decides the function type of `z` itself, and the value of the loop may be `z`.
+  test "the effect of a loop allows the function that later code decided a first break value of open type to be" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool, k: classical fn()) { for z in [] { let t = [[k], { loop { if c { break z; } if c { break [k]; } let _: fn() = z[0]; } }]; let _: [[classical fn(); 1]; 2] = t; } }"
+      , "fn f(c: bool, k: classical fn()) { for z in [] { let t = (&loop { if c { break z; } if c { break k; } let _: fn() = z; }, 1); let _: &classical fn() = t.0; } }"
+      , "fn f(c: bool, k: classical fn()) { for z in [] { let t = [[k], { loop { if c { break z; } if c { break [k]; } let _: fn() = z[0]; } }]; let _: [[fn(); 1]; 2] = t; } }"
+      , "fn f(c: bool, k: classical fn()) { for z in [] { let t = (&loop { if c { break z; } if c { break k; } let _: fn() = z; }, 1); let _: &fn() = t.0; } }"
+      , "fn f(c: bool, h: fn()) { for z in [] { let t = (&loop { if c { break z; } if c { break h; } let _: classical fn() = z; }, 1); let _: &fn() = t.0; } }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (array (array (fnType EffectClassical [] unit) 1) 2) (array (array (fnType EffectGeneral [] unit) 1) 2) (spanAt 1 171))
+      , rejectedWith (TypeMismatch (ref (fnType EffectClassical [] unit)) (ref (fnType EffectGeneral [] unit)) (spanAt 1 152))
+      , accepted
+      , accepted
+      , accepted
+      ]
+
+  -- The elements of a slice tell no length, so `z` takes no type from them, and `z[0]` is CannotInferType.
+  -- The last three programs give `z` a classical function, which the type expected of the later value then holds.
+  test "a later use or value must fit the type that a first value of open type took from the one expected only in part" $
+    map signaturesAndBodiesOutcome
+      [ "fn f(c: bool) { for (y, z) in [] { let mut e = [y]; e = if c { z } else { let _: [&[i32]; 2] = z; [&[1]] }; } }"
+      , "fn f(c: bool) { for (y, z) in [] { let mut e = [y]; e = if c { z } else { let _: i32 = z; [&[1]] }; } }"
+      , "fn f(c: bool) { for (y, z) in [] { let mut e = &[y]; e = &if c { z } else { let _: i32 = z; [&[1]] }; } }"
+      , "fn f(c: bool) { for (y, z) in [] { let mut e = (y, 1); e = loop { if c { break z; } let _: (i32, bool) = z; break (1, 1); }; } }"
+      , "fn f(c: bool) { for (y, z) in [] { let mut e = &(y, 1); e = &loop { if c { break z; } let _: (i32, bool) = z; break (1, 1); }; } }"
+      , "fn f(c: bool) { for (y, z) in [] { let mut e = [y]; e = if c { z } else { let w: &[i32] = z[0]; [&1] }; } }"
+      , "fn f(c: bool, s: &[i32]) { for (y, z) in [] { let mut e: &[&[i32]] = &[s]; e = &if c { z } else { let w: &[i32] = z[0]; [s] }; let _: i32 = y; } }"
+      , "fn f(c: bool, k: classical fn(), h: fn()) { for (y, z) in [] { let mut e = [y]; e = if c { if c { z } else { [k] } } else { [h] }; } }"
+      , "fn f(k: classical fn(), h: fn()) { for (y, z) in [] { let mut e = &[(y, 1), (y, 1), (y, 1)]; e = &[z, (k, 1), (h, 1)]; } }"
+      , "fn f(c: bool, h: fn()) { for (y, z) in [] { let mut e = [y]; e = if c { z } else { let _: [classical fn(); 1] = z; [h] }; } }"
+      ] `shouldBe`
+      [ rejectedWith (TypeMismatch (array (ref (slice i32)) 2) (array (ref (slice i32)) 1) (spanAt 1 96))
+      , rejectedWith (TypeMismatch i32 (array unknown 1) (spanAt 1 88))
+      , rejectedWith (TypeMismatch i32 (array unknown 1) (spanAt 1 90))
+      , rejectedWith (TypeMismatch (tuple [i32, bool]) (tuple [i32, i32]) (spanAt 1 106))
+      , rejectedWith (TypeMismatch (tuple [i32, bool]) (tuple [i32, i32]) (spanAt 1 108))
+      , rejectedWith (TypeMismatch (ref (slice i32)) (ref i32) (spanAt 1 98))
+      , rejectedWith (CannotInferType (spanAt 1 32))
+      , rejectedWith (TypeMismatch (fnType EffectClassical [] unit) (fnType EffectGeneral [] unit) (spanAt 1 126))
+      , rejectedWith (TypeMismatch (fnType EffectClassical [] unit) (fnType EffectGeneral [] unit) (spanAt 1 112))
+      , rejectedWith (TypeMismatch (fnType EffectClassical [] unit) (fnType EffectGeneral [] unit) (spanAt 1 117))
+      ]
 
   -- `(h, [])` leaves a hole for its function, and the element type of its `[]` is open.
   test "the effect of functions that fill an open part of a type expected only in part does not depend on their order" $

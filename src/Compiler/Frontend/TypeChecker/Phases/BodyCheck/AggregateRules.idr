@@ -44,7 +44,7 @@ typeExpectationsOfTupleComponents expected components = do
       OpenTypeExpected _ => pure []
       NoTypeExpected => pure []
       ConditionExpected => pure []
-      ArrayExpected _ => pure []
+      ArrayExpected _ _ => pure []
       SliceElementsExpected _ => pure []
   -- There may be fewer expected positions than components, so the list is extended until it is at
   -- least as long as the tuple. `zipWith` leaves out what is beyond the last component.
@@ -70,7 +70,7 @@ typeExpectationOfArrayElements expected =
         TcArrayType (TcVariable GeneralTypeDomain _) _ => NoTypeExpected
         TcArrayType expectedElementType _ => TypeExpected expectedElementType
         _ => NoTypeExpected
-    ArrayExpected expectedOfElements => typeExpectationUnlessOpenAsAWhole expectedOfElements
+    ArrayExpected expectedOfElements _ => typeExpectationUnlessOpenAsAWhole expectedOfElements
     SliceElementsExpected expectedOfElements => typeExpectationUnlessOpenAsAWhole expectedOfElements
     OpenTypeExpected _ => pure NoTypeExpected
     NoTypeExpected => pure NoTypeExpected
@@ -102,7 +102,7 @@ typeExpectationOfRepeatedElement expected =
     TypeExpected (TcArrayType expectedElementType _) => TypeExpected expectedElementType
     TypeExpected _ => NoTypeExpected
     OpenTypeExpected _ => NoTypeExpected
-    ArrayExpected expectedOfElement => expectedOfElement
+    ArrayExpected expectedOfElement _ => expectedOfElement
     NoTypeExpected => NoTypeExpected
     ConditionExpected => NoTypeExpected
     TupleExpected _ => NoTypeExpected
@@ -125,7 +125,9 @@ hideArrayTypesInFilledHolesFromRepetitions valueSpan expected expectedWithFilled
     (OpenTypeExpected _, TypeExpected arrayType@(TcArrayType _ _)) => expectVariableFixedTo arrayType
     (TupleExpected expectedOfComponents, TupleExpected filledExpectedOfComponents) =>
       TupleExpected <$> traverse (\(expectedOfComponent, filledExpectedOfComponent) => recur expectedOfComponent filledExpectedOfComponent) (zip expectedOfComponents filledExpectedOfComponents)
-    (ArrayExpected expectedOfElements, ArrayExpected filledExpectedOfElements) => ArrayExpected <$> recur expectedOfElements filledExpectedOfElements
+    (ArrayExpected expectedOfElements _, ArrayExpected filledExpectedOfElements arrayLength) => do
+      expectedOfElementsForRepetitions <- recur expectedOfElements filledExpectedOfElements
+      pure (ArrayExpected expectedOfElementsForRepetitions arrayLength)
     (SliceElementsExpected expectedOfElements, SliceElementsExpected filledExpectedOfElements) => SliceElementsExpected <$> recur expectedOfElements filledExpectedOfElements
     _ => pure expectedWithFilledHoles
   where

@@ -157,7 +157,9 @@ resolveTypeExpectationThroughFixedVariables expected =
     ConditionExpected => pure ConditionExpected
     TupleExpected expectedOfComponents =>
       TupleExpected <$> traverse (\expectedOfComponent => resolveTypeExpectationThroughFixedVariables (assert_smaller expectedOfComponents expectedOfComponent)) expectedOfComponents
-    ArrayExpected expectedOfElements => ArrayExpected <$> resolveTypeExpectationThroughFixedVariables expectedOfElements
+    ArrayExpected expectedOfElements arrayLength => do
+      resolvedExpectedOfElements <- resolveTypeExpectationThroughFixedVariables expectedOfElements
+      pure (ArrayExpected resolvedExpectedOfElements arrayLength)
     SliceElementsExpected expectedOfElements => SliceElementsExpected <$> resolveTypeExpectationThroughFixedVariables expectedOfElements
 
 export

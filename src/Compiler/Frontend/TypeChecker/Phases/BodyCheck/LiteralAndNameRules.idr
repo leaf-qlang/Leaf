@@ -37,7 +37,7 @@ expectedPrimitiveOfLiteral expected =
     NoTypeExpected => pure Nothing
     ConditionExpected => pure Nothing
     TupleExpected _ => pure Nothing
-    ArrayExpected _ => pure Nothing
+    ArrayExpected _ _ => pure Nothing
     SliceElementsExpected _ => pure Nothing
 
 ||| Types an integer literal: its suffix type, else the type that is expected of it when that

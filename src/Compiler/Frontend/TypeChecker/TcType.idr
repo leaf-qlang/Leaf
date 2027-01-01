@@ -67,7 +67,9 @@ data TcType
 ||| in part. Each part of which nothing is expected is a hole, a NoTypeExpected. Such a type
 ||| reaches the parts of a value that builds a tuple or an array, and each part of which a type is
 ||| expected must fit it. The value as a whole is not compared with such a type: the code around
-||| the value checks its type, which is made of the types of its parts.
+||| the value checks its type, which is made of the types of its parts. A value whose type is open
+||| as a whole takes the tuple or array type that is made of the expected parts, as
+||| decideOpenPartsOfExpectedType says.
 |||
 ||| A part that is still open is either an OpenTypeExpected or a TypeExpected. The value's part
 ||| decides both, but a function, a gate or an owned qubit there decides only a TypeExpected, as
@@ -94,7 +96,7 @@ data TypeExpectation
   | OpenTypeExpected TcType                  -- a part that was still open when it was looked up; the value's part decides it, unless it is a function, a gate or an owned qubit
   | ConditionExpected                        -- the value of a condition: a `bool` or a `bit`; an open type becomes `bool`
   | TupleExpected (List1 TypeExpectation)    -- a tuple, by what is expected of the component at each position
-  | ArrayExpected TypeExpectation            -- an array of any length, by what is expected of each element
+  | ArrayExpected TypeExpectation Nat        -- an array, by what is expected of each element, and its length, which only a value whose type is open as a whole takes
   | SliceElementsExpected TypeExpectation    -- an array literal where a slice is expected, by what is expected of each element of the slice
 
 ||| What is known about a general type variable, one with the GeneralTypeDomain, while it is open.
@@ -291,7 +293,7 @@ typeExpectationWithHoles typeNeedsHole resolvedType =
       if typeNeedsHole resolvedType
         then case resolvedType of
           TcTupleType componentTypes => TupleExpected (map recur componentTypes)
-          TcArrayType elementType _ => ArrayExpected (recur elementType)
+          TcArrayType elementType arrayLength => ArrayExpected (recur elementType) arrayLength
           _ => NoTypeExpected
         else TypeExpected resolvedType
   where
@@ -314,7 +316,7 @@ typeExpectationWithOpenParts typeNeedsHole resolvedType =
       if typeNeedsHole resolvedType || resolvedTypeHoldsOpenGeneralVariable resolvedType
         then case resolvedType of
           TcTupleType componentTypes => TupleExpected (map recur componentTypes)
-          TcArrayType elementType _ => ArrayExpected (recur elementType)
+          TcArrayType elementType arrayLength => ArrayExpected (recur elementType) arrayLength
           _ => if typeNeedsHole resolvedType then NoTypeExpected else TypeExpected resolvedType
         else TypeExpected resolvedType
   where
@@ -343,7 +345,7 @@ fillHolesWithTypeOfFirstValue expected resolvedTypeOfFirstValue =
       if length expectedOfComponents == length componentTypes
         then TupleExpected (zipWith recur expectedOfComponents componentTypes)
         else expected
-    (ArrayExpected expectedOfElements, TcArrayType elementType _) => ArrayExpected (recur expectedOfElements elementType)
+    (ArrayExpected expectedOfElements arrayLength, TcArrayType elementType _) => ArrayExpected (recur expectedOfElements elementType) arrayLength
     (SliceElementsExpected expectedOfElements, TcArrayType elementType _) => SliceElementsExpected (recur expectedOfElements elementType)
     _ => expected
   where

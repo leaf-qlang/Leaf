@@ -8,6 +8,7 @@ import Compiler.Frontend.TypeChecker.Data
 import Compiler.Frontend.TypeChecker.EffectOrder
 import Compiler.Frontend.TypeChecker.InferenceVariables
 import Compiler.Frontend.TypeChecker.State
+import Compiler.Frontend.ASTData
 import Compiler.Frontend.Source
 import Compiler.Frontend.TypeChecker.TcType
 import Compiler.Frontend.Syntax.Common
@@ -311,7 +312,7 @@ joinBreakValueToInnermostLoop breakValue breakValueType = do
         case (expectedOfBreakValues, aBreakHasBeenSeen, earlierBreakValues.typeOfFirstValue) of
           -- Every earlier `break` value has type `!` or an open type, or there is none.
           (TupleExpected _, _, TcNeverType) => joinBreakValueToTypeWithOpenPart earlierBreakValues breakValue resolvedBreakValueType
-          (ArrayExpected _, _, TcNeverType) => joinBreakValueToTypeWithOpenPart earlierBreakValues breakValue resolvedBreakValueType
+          (ArrayExpected _ _, _, TcNeverType) => joinBreakValueToTypeWithOpenPart earlierBreakValues breakValue resolvedBreakValueType
           (_, True, _) => joinLaterBreakValue earlierBreakValues breakValue resolvedBreakValueType
           -- The `loop` has no suggested type.
           (_, False, TcNeverType) => joinFirstBreakValueToOpenType earlierBreakValues breakValue resolvedBreakValueType
@@ -322,6 +323,44 @@ joinBreakValueToInnermostLoop breakValue breakValueType = do
           {aBreakHasBeenSeen = True}
           {aBreakLetsItFinish = anEarlierBreakLetsItFinish || thisBreakLetsTheLoopFinish}
     _ => unreachable __FILE__ {function = "joinBreakValueToInnermostLoop"} {reason = "a break value belongs to a loop, whose entry stays the innermost one while the value is typed"}
+
+||| The type of a `loop` of which `openExpectedType` is expected, a type that was open when the `loop`
+||| began. `loopType` is the type that its `break` values join to. While the expected type is open, a
+||| function or a gate does not decide it, but an earlier `break` value of open type shares it, and other
+||| code may decide that value's type later. The `loop` must then fit the expected type and has it, as the
+||| value of a block does: with `k: classical fn()` and a `z` whose type is open, `let g = loop { if c {
+||| break z; } if c { break k; } let _: fn() = z; };` makes `g` a general function, as `z` is one.
+export
+typeOfLoopWhereOpenTypeIsExpected : (loopSpan : SourceSpan) -> (loopNodeId : NodeId) -> (openExpectedType : TcType) -> (loopType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
+typeOfLoopWhereOpenTypeIsExpected loopSpan loopNodeId openExpectedType loopType = do
+  resolvedExpectedType <- resolveTcTypeThroughFixedVariables openExpectedType
+  resolvedLoopType <- resolveTcTypeThroughFixedVariables loopType
+  case resolvedExpectedType of
+    TcVariable GeneralTypeDomain _ => pure loopType
+    _ =>
+      if resolvedTypeHoldsFunctionValue resolvedLoopType
+        then do
+          checkAssignabilityAndRecordCoercions loopSpan loopNodeId openExpectedType loopType
+          pure openExpectedType
+        else pure loopType
+
+||| The type of a `loop` of which no type is expected, or one only in part. `typeOfFirstBreakValue` was
+||| a new type when the `loop` began, and `loopType` is the type that the `break` values join to. A `loop`
+||| without a `break` leaves the new type open, and so does one whose first `break` value holds a function
+||| or a gate. The new type is then that of the `loop`, since every type must be known in the end.
+|||
+||| Other code may have decided the type of a first value of open type after a later value was joined, so
+||| that type is joined with the type of the `loop`: with `h: fn()` and a `z` whose type is open, `loop {
+||| if c { break z; } if c { break h; } let _: i32 = z; };` is a TypeMismatch. With `k: classical fn()` and
+||| `let _: fn() = z;` in place of `h` and that annotation, the `loop` is a general function.
+export
+joinTypeOfFirstBreakValueWithTypeOfLoop : (loopSpan : SourceSpan) -> (typeOfFirstBreakValue : TcType) -> (loopType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TcType
+joinTypeOfFirstBreakValueWithTypeOfLoop loopSpan typeOfFirstBreakValue loopType = do
+  giveExpectedTypeToOpenType loopSpan loopType typeOfFirstBreakValue
+  let firstBreakValue = MkValuesJoinedSoFar {commonType = typeOfFirstBreakValue} {typeOfFirstValue = typeOfFirstBreakValue} {values = []}
+  let allBreakValues = MkValuesJoinedSoFar {commonType = loopType} {typeOfFirstValue = loopType} {values = []}
+  rejoinedBreakValues <- joinValues loopSpan firstBreakValue allBreakValues
+  pure rejoinedBreakValues.commonType
 
 --------------------------------------------------------------------------------
 -- Pass B: reborrows of joined values

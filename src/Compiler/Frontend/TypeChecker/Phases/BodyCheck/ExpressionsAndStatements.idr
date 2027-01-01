@@ -129,10 +129,8 @@ decideOpenTypeExpectedOfPart openExpectedType typedPart partType = do
 
 ||| What is expected of the next `break` value of a `loop`, where `expectedOfBreakValues` is expected
 ||| of all of them only in part, as typeExpectationOfNextJoinedValue says. It is NoTypeExpected where
-||| a type is expected of them as a whole or not at all. While no earlier value counts as the first
-||| one, what is known of the type of the `loop` decides the open parts first: a value of open type
-||| has that type, which other code may have decided since. An array type that the first value gives
-||| to a hole is hidden from a repetition, as hideArrayTypesInFilledHolesFromRepetitions says.
+||| a type is expected of them as a whole or not at all. An array type that the first value gives to a
+||| hole is hidden from a repetition, as hideArrayTypesInFilledHolesFromRepetitions says.
 partialTypeExpectationOfNextBreakValue : (breakValueSpan : SourceSpan) -> (expectedOfBreakValues : TypeExpectation) -> (earlierBreakValues : ValuesJoinedSoFar) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
 partialTypeExpectationOfNextBreakValue breakValueSpan expectedOfBreakValues earlierBreakValues =
   case expectedOfBreakValues of
@@ -140,9 +138,6 @@ partialTypeExpectationOfNextBreakValue breakValueSpan expectedOfBreakValues earl
     ConditionExpected => pure NoTypeExpected
     TypeExpected _ => pure NoTypeExpected
     _ => do
-      case earlierBreakValues.typeOfFirstValue of
-        TcNeverType => decideOpenPartsOfExpectedType breakValueSpan expectedOfBreakValues earlierBreakValues.commonType
-        _ => pure ()
       expectedWithFilledHoles <- typeExpectationOfNextJoinedValue expectedOfBreakValues earlierBreakValues.typeOfFirstValue
       hideArrayTypesInFilledHolesFromRepetitions breakValueSpan expectedOfBreakValues expectedWithFilledHoles
 
@@ -497,17 +492,15 @@ mutual
               TypeExpected openExpectedType => do
                 let noBreakValues = MkValuesJoinedSoFar {commonType = openExpectedType} {typeOfFirstValue = TcNeverType} {values = []}
                 let loopContext = ValueLoop noBreakValues expectedOfBreakValues {aBreakHasBeenSeen = False} {aBreakLetsItFinish = False}
-                inferLoopType loopContext expressionInfo.span loopBody
+                loopType <- inferLoopType loopContext expressionInfo.span loopBody
+                typeOfLoopWhereOpenTypeIsExpected expressionInfo.span expressionInfo.nodeId openExpectedType loopType
               -- Nothing is expected of the `loop`, or a condition, or a type only in part.
               _ => do
                 typeOfFirstBreakValue <- freshTypeVariableThatMayBecomeSlice expressionInfo.span
                 let noBreakValues = MkValuesJoinedSoFar {commonType = typeOfFirstBreakValue} {typeOfFirstValue = TcNeverType} {values = []}
                 let loopContext = ValueLoop noBreakValues expectedOfBreakValues {aBreakHasBeenSeen = False} {aBreakLetsItFinish = False}
                 loopType <- inferLoopType loopContext expressionInfo.span loopBody
-                -- A `loop` without a `break` leaves the new type open, and so does one whose first
-                -- `break` value holds a function or a gate, but every type must be known in the end.
-                giveExpectedTypeToOpenType expressionInfo.span loopType typeOfFirstBreakValue
-                pure loopType
+                joinTypeOfFirstBreakValueWithTypeOfLoop expressionInfo.span typeOfFirstBreakValue loopType
       -- As in Rust, a `while` never makes the path after it diverge, not even when its
       -- condition diverges: `fn f() -> i32 { while return 1 { }; }` is rejected. Its body must
       -- be `()` or `!`, and a `break` inside it takes no value.
@@ -765,10 +758,10 @@ mutual
   |||   - Where that is a type only in part, the values are joined as well. It is expected of each
   |||     value. The first one decides its open parts, unless other code did, and a later one takes
   |||     the type of the first one where nothing else is expected, as
-  |||     typeExpectationOfNextJoinedValue says. While every earlier value has type `!` or an open
-  |||     type, what is known by now of the type of the loop decides the open parts first: with `y`
-  |||     and `z` of open type, after `let mut e = &[y];`, `e = &loop { if c { break z; } let _:
-  |||     [&[i32]; 1] = z; break [&[1]]; };` is accepted.
+  |||     typeExpectationOfNextJoinedValue says. A value of open type takes the expected type, so
+  |||     what the code after it decides of its type is expected of the later values: with `y` and `z`
+  |||     of open type, after `let mut e = &[y];`, `e = &loop { if c { break z; } let _: [&[i32]; 1] =
+  |||     z; break [&[1]]; };` is accepted.
   |||   - In a condition, checkValueWhereConditionIsExpected checks each value, and the values are
   |||     then joined. Once the earlier ones are `bool`, a later one can only be a `bool` too, so it
   |||     is checked against that type, as in Rust: `if loop { if c { break true; } break loop {
