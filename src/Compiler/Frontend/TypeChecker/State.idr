@@ -80,9 +80,11 @@ record ValuesJoinedSoFar where
 |||
 ||| `expectedOfBreakValues` is what inferBreakType expects of each `break` value. It holds the
 ||| suggested type as it was when the `loop` began, so a part that was open then is still seen to
-||| be one. It is `NoTypeExpected` when the `loop` has no suggested type, and when the type of the
-||| values before it says nothing about the parts of a value, as when it is still open as a whole
-||| (see inferLaterJoinedValue). It is `ConditionExpected` for a `loop` in a condition.
+||| be one. It is `NoTypeExpected` when nothing is expected of the `loop`, and when the type that is
+||| expected, or that of the values before it, says nothing about the parts of a value, as when it
+||| is still open as a whole (see inferLaterJoinedValue). It is a type only in part when that type
+||| has parts that are not expected of a value, such as an open part or a function. It is
+||| `ConditionExpected` for a `loop` in a condition.
 |||
 ||| `aBreakLetsItFinish` is True once the `loop` has had a break that lets it finish: as in
 ||| Rust, any break whose own value finishes, even one after a `return`. A `while` or a `for`

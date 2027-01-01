@@ -47,59 +47,52 @@ typeBorrow borrowSpan borrowKind borrowedType = do
           borrowedTypeIsKnown <- typeHoldsNoOpenGeneralVariable resolvedBorrowedType
           pure (if borrowedTypeIsKnown then GivesType referenceType else GivesTypeToConfirm referenceType)
 
--- The type that typeExpectationOfBorrowedOperand expects of the operand, if any, once it knows
--- the expected referenced type.
-operandTypeFromExpectedReferencedType : (resolvedReferencedType : TcType) -> (operand : ResolvedExpr) -> Maybe TcType
-operandTypeFromExpectedReferencedType resolvedReferencedType operand@(MkAstNode _ _ operandNode) =
-  if resolvedTypeHoldsOwnedQbit resolvedReferencedType
-    then Nothing
-    else case (operandNode, resolvedReferencedType) of
-      (ExprTuple elements, TcTupleType expectedComponentTypes) =>
-        if length expectedComponentTypes == length elements then Just resolvedReferencedType else Nothing
-      (ExprArray elements, TcArrayType expectedElementType _) => Just (TcArrayType expectedElementType (length elements))
-      (ExprArray elements, TcSliceType expectedElementType) => Just (TcArrayType expectedElementType (length elements))
-      (ExprRepeatedArray _ _, TcArrayType _ _) => Just resolvedReferencedType
-      (ExprUnary (MkAstNode _ _ (UnaryBorrow innerBorrowKind)) innerOperand, TcReferenceType _ innerReferencedType) =>
-        TcReferenceType innerBorrowKind <$> operandTypeFromExpectedReferencedType innerReferencedType (assert_smaller operand innerOperand)
-      (_, TcSliceType _) => Nothing
-      (ExprBlock _, _) => Just resolvedReferencedType
-      (ExprIf _, _) => Just resolvedReferencedType
-      (ExprLoop _, _) => Just resolvedReferencedType
-      (ExprUnary (MkAstNode _ _ UnaryNegate) _, _) => Just resolvedReferencedType
-      (ExprUnary (MkAstNode _ _ UnaryLogicalNot) _, _) => Just resolvedReferencedType
-      (ExprMatch _, _) => notImplemented __FILE__ {function = "operandTypeFromExpectedReferencedType"} {feature = "match"}
-      _ => Nothing
-
 ||| What is expected of a borrow's operand where `expected` is expected of the borrow.
 ||| As in Rust, the operand is not coerced itself and keeps its own type, but an operand that
 ||| builds a new value takes the expected types of its parts, so that each part may be
 ||| coerced: with `&[&[i32]]` expected, both elements of `&[&[1, 2], &[3]]` become `&[i32]`.
-||| A tuple takes its component types, and an array the element type of an array or a slice
-||| type, whatever its length. A repetition, a block, an `if`, a `loop`, a `-` and a `!` take
-||| the whole type, unless it is a slice type, which none of them can have. An inner borrow
-||| does the same for its own operand: `& &[1, 2]` is a `& &[i32; 2]`, and no `& &[i32]`.
-||| Nothing is expected of any other operand, a place above all, nor of an operand whose
-||| expected type holds an open general variable, which the operand's first part would fix,
-||| or an owned qubit, whose quantum usage no referenced type states. In a condition, nothing is
-||| expected of the operand either, since no reference is a condition, nor where a tuple or an
-||| array is expected.
+||| An inner borrow does the same for its own operand: `& &[1, 2]` is a `& &[i32; 2]`, and no
+||| `& &[i32]`. Nothing is expected of any other operand, a place above all.
+|||
+||| Two kinds of parts are holes: an open part, which the operand's first part would fix, and an
+||| owned qubit, whose quantum usage no referenced type states. The elements of a slice are
+||| expected of an array of any length, as SliceElementsExpected says.
+|||
+||| In a condition, nothing is expected of the operand, since no reference is a condition, nor
+||| where a tuple or an array is expected.
 export
 typeExpectationOfBorrowedOperand : (expected : TypeExpectation) -> (operand : ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
-typeExpectationOfBorrowedOperand expected operand =
+typeExpectationOfBorrowedOperand expected (MkAstNode _ _ operandNode) =
   case expected of
     TypeExpected expectedType => do
       resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
       pure $ case resolvedExpectedType of
         TcReferenceType _ resolvedReferencedType =>
-          if resolvedTypeHoldsOpenGeneralVariable resolvedReferencedType
-            then NoTypeExpected
-            else maybe NoTypeExpected TypeExpected (operandTypeFromExpectedReferencedType resolvedReferencedType operand)
+          let expectedOfNewValue : TypeExpectation
+              expectedOfNewValue =
+                case resolvedReferencedType of
+                  TcSliceType elementType => SliceElementsExpected (typeExpectationWithHoles typeIsOpenOrOwnedQbitInPart elementType)
+                  _ => typeExpectationWithHoles typeIsOpenOrOwnedQbitInPart resolvedReferencedType
+          in case operandNode of
+            ExprTuple _ => expectedOfNewValue
+            ExprArray _ => expectedOfNewValue
+            ExprRepeatedArray _ _ => expectedOfNewValue
+            ExprBlock _ => expectedOfNewValue
+            ExprIf _ => expectedOfNewValue
+            ExprLoop _ => expectedOfNewValue
+            ExprUnary _ _ => expectedOfNewValue
+            ExprMatch _ => notImplemented __FILE__ {function = "typeExpectationOfBorrowedOperand"} {feature = "match"}
+            _ => NoTypeExpected
         _ => NoTypeExpected
-    ReferenceExpected expectedOfOperand => pure expectedOfOperand
     NoTypeExpected => pure NoTypeExpected
     ConditionExpected => pure NoTypeExpected
     TupleExpected _ => pure NoTypeExpected
     ArrayExpected _ => pure NoTypeExpected
+    SliceElementsExpected _ => pure NoTypeExpected
+  where
+    typeIsOpenOrOwnedQbitInPart : (resolvedType : TcType) -> Bool
+    typeIsOpenOrOwnedQbitInPart resolvedType =
+      resolvedTypeHoldsOpenGeneralVariable resolvedType || resolvedTypeHoldsOwnedQbit resolvedType
 
 --------------------------------------------------------------------------------
 -- Pass B: places reached through references

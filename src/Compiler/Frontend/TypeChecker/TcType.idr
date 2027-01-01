@@ -63,11 +63,16 @@ data TcType
 ||| how the expression is typed: the expression keeps its own type, and the code around it
 ||| decides whether that type must fit.
 |||
-||| TupleExpected, ArrayExpected and ReferenceExpected stand for a type that is expected only in
-||| part, with NoTypeExpected for each part of which nothing is expected. Such a type reaches
-||| the parts of a value that builds a tuple, an array or a reference, and each part of which a
-||| type is expected must fit it. The value as a whole is not compared with such a type: the code
-||| around the value checks its type, which is made of the types of its parts.
+||| TupleExpected, ArrayExpected and SliceElementsExpected stand for a type that is expected only
+||| in part. Each part of which nothing is expected is a hole, a NoTypeExpected. Such a type
+||| reaches the parts of a value that builds a tuple or an array, and each part of which a type is
+||| expected must fit it. The value as a whole is not compared with such a type: the code around
+||| the value checks its type, which is made of the types of its parts.
+|||
+||| SliceElementsExpected is what a borrow expects of its operand where a slice reference is
+||| expected. As in Rust, it reaches an array literal, also through a block and an `if`, but no
+||| repetition and no `loop`, while ArrayExpected reaches these too: `&{ [&[1]; 2] }` is a
+||| TypeMismatch where `&[&[i32]]` is expected, and accepted where `&[&[i32]; 2]` is.
 public export
 data TypeExpectation
   = NoTypeExpected                           -- the expression is typed by itself
@@ -75,7 +80,7 @@ data TypeExpectation
   | ConditionExpected                        -- the value of a condition: a `bool` or a `bit`; an open type becomes `bool`
   | TupleExpected (List1 TypeExpectation)    -- a tuple, by what is expected of the component at each position
   | ArrayExpected TypeExpectation            -- an array of any length, by what is expected of each element
-  | ReferenceExpected TypeExpectation        -- a reference, by what is expected of the operand of a borrow
+  | SliceElementsExpected TypeExpectation    -- an array literal where a slice is expected, by what is expected of each element of the slice
 
 ||| What is known about a general type variable, one with the GeneralTypeDomain, while it is open.
 public export
@@ -267,6 +272,55 @@ resolvedTypeHoldsOpenGeneralVariable resolvedType =
   where
     recur : TcType -> Bool
     recur componentType = resolvedTypeHoldsOpenGeneralVariable (assert_smaller resolvedType componentType)
+
+||| What is expected of a value where `resolvedType` is expected of it except for some parts,
+||| which become holes: a part that `typeNeedsHole` holds for is one, unless it is a tuple or an
+||| array, whose own parts are then looked at. A reference type is always expected whole, as in
+||| Rust: after `let mut y = &[[]][0..1];`, `y = if c { &[[1; 0]] } else { &[[1; 0], [1; 0]] };`
+||| is accepted, since each branch is checked against the slice reference and they are not joined.
+export
+typeExpectationWithHoles : (typeNeedsHole : TcType -> Bool) -> (resolvedType : TcType) -> TypeExpectation
+typeExpectationWithHoles typeNeedsHole resolvedType =
+  case resolvedType of
+    TcReferenceType _ _ => TypeExpected resolvedType
+    _ =>
+      if typeNeedsHole resolvedType
+        then case resolvedType of
+          TcTupleType componentTypes => TupleExpected (map recur componentTypes)
+          TcArrayType elementType _ => ArrayExpected (recur elementType)
+          _ => NoTypeExpected
+        else TypeExpected resolvedType
+  where
+    recur : TcType -> TypeExpectation
+    recur partType = typeExpectationWithHoles typeNeedsHole (assert_smaller resolvedType partType)
+
+||| What is expected of a value that is joined with the values before it, where a type is expected
+||| of all of them only in part. As in Rust, each hole takes the type that the first value has
+||| there: after `let mut y = (v[i], r);`, where the type of `v[i]` is open, `y = if c { (s, r) }
+||| else { (&[1], r) };` with `s: &[i32]` is accepted. A function in that type stays a hole, since
+||| functions are joined. So does a part that is `!`, which tells nothing: a first value that never
+||| finishes, such as `{ return }`, leaves `expected` as it is.
+|||
+||| A part of the first value that is still open fills its hole with that open type, so that a part
+||| of a later value may decide it: with `b: [&[i32]; 1]`, `i: usize` and a `k` whose type is open,
+||| after `let mut t = (k, b[k]);`, the `i` in `t = loop { if c { break (k, b[k]); } break (i,
+||| &[1]); };` decides the type of `k`, and so the one expected of `&[1]`.
+export
+fillHolesWithTypeOfFirstValue : (expected : TypeExpectation) -> (resolvedTypeOfFirstValue : TcType) -> TypeExpectation
+fillHolesWithTypeOfFirstValue expected resolvedTypeOfFirstValue =
+  case (expected, resolvedTypeOfFirstValue) of
+    (NoTypeExpected, TcNeverType) => NoTypeExpected
+    (NoTypeExpected, _) => typeExpectationWithHoles resolvedTypeHoldsFunctionValue resolvedTypeOfFirstValue
+    (TupleExpected expectedOfComponents, TcTupleType componentTypes) =>
+      if length expectedOfComponents == length componentTypes
+        then TupleExpected (zipWith recur expectedOfComponents componentTypes)
+        else expected
+    (ArrayExpected expectedOfElements, TcArrayType elementType _) => ArrayExpected (recur expectedOfElements elementType)
+    (SliceElementsExpected expectedOfElements, TcArrayType elementType _) => SliceElementsExpected (recur expectedOfElements elementType)
+    _ => expected
+  where
+    recur : TypeExpectation -> TcType -> TypeExpectation
+    recur expectedOfPart partType = fillHolesWithTypeOfFirstValue expectedOfPart (assert_smaller resolvedTypeOfFirstValue partType)
 
 --------------------------------------------------------------------------------
 -- The function types of a gate

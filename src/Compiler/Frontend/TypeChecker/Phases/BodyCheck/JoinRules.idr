@@ -138,32 +138,6 @@ recordCoercionsAndMarkAsReborrowed commonBorrowKind coercionsOfValues values = d
     traverse_ (recordCoercion value.nodeId) coercionsOfValues.coercions
   pure reborrowedValues
 
-||| Checks that a value of type `actualType` fits `expectedType`, to which a reference may be
-||| coerced, but leaves it to other code to record the coercions of the value. joinValues does so
-||| for an `if` that is joined with the values before it, and must fit the type of the first one:
-||| after `let v = []; let a: [i32; 0] = [];`, the `if` in `[&v, if c { &&a } else { &&a }]` is a
-||| `& &[i32; 0]` from which only one reference is removed.
-|||
-||| A coercion to a `&mut` that passes a shared reference is still an error, and its borrow check
-||| is recorded here. The type that the values share may already be a shared reference, and
-||| joinValues then finds nothing to check: after `let mut v = []; let w = [];`, with `a: &mut
-||| &[i32; 0]`, `[&mut v, &w, if c { a } else { a }]` is a MutableBorrowThroughSharedReference at
-||| the `if`.
-export
-checkTypeFitsWithoutRecordingCoercions : SourceSpan -> (expectedType : TcType) -> (actualType : TcType) -> StateT TypeCheckerState (Either CheckFailure) ()
-checkTypeFitsWithoutRecordingCoercions sourceSpan expectedType actualType = do
-  resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
-  resolvedActualType <- resolveTcTypeThroughFixedVariables actualType
-  case (resolvedExpectedType, resolvedActualType) of
-    (TcReferenceType expectedBorrowKind expectedReferencedType, TcReferenceType actualBorrowKind actualReferencedType) => do
-      maybeCoercions <- coercionsBetweenReferences sourceSpan expectedBorrowKind expectedReferencedType actualBorrowKind actualReferencedType
-      case maybeCoercions of
-        Just coercionsOfValue =>
-          when (expectedBorrowKind == MutableBorrow && any isSharedReference coercionsOfValue.innerReferenceTypesPassed) $
-            recordAccessThroughReferencesCheck (MutableBorrowThroughReferencesCheck sourceSpan coercionsOfValue.innerReferenceTypesPassed)
-        Nothing => reportTypeMismatch sourceSpan resolvedExpectedType resolvedActualType
-    _ => unify sourceSpan resolvedExpectedType resolvedActualType
-
 ||| Joins values that are alternatives of each other: the branches of an `if`, the elements
 ||| of an array or the breaks of a `loop`. References are joined as in Rust: the later values
 ||| are coerced to the earlier ones' type when they fit it, and otherwise the earlier ones to
@@ -318,7 +292,7 @@ checkFirstBreakValueFitsExpectedTypeWithOpenPart : (loopSpan : SourceSpan) -> (e
 checkFirstBreakValueFitsExpectedTypeWithOpenPart loopSpan expectedTypeWithOpenPart typeOfFirstBreakValue loopType = do
   resolvedLoopType <- resolveTcTypeThroughFixedVariables loopType
   unless (resolvedTypeHoldsFunctionValue resolvedLoopType) $
-    checkTypeFitsWithoutRecordingCoercions loopSpan expectedTypeWithOpenPart typeOfFirstBreakValue
+    unify loopSpan expectedTypeWithOpenPart typeOfFirstBreakValue
 
 --------------------------------------------------------------------------------
 -- Pass B: reborrows of joined values

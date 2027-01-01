@@ -141,6 +141,20 @@ resolveTcTypeThroughFixedVariables tcType = do
   checkerState <- get
   resolveTcTypeWithFuel checkerState.inferenceState.nextInferenceVariableId tcType
 
+||| Resolves every type that is expected, as a whole or of a part, as
+||| resolveTcTypeThroughFixedVariables does.
+export
+resolveTypeExpectationThroughFixedVariables : (expected : TypeExpectation) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
+resolveTypeExpectationThroughFixedVariables expected =
+  case expected of
+    NoTypeExpected => pure NoTypeExpected
+    TypeExpected expectedType => TypeExpected <$> resolveTcTypeThroughFixedVariables expectedType
+    ConditionExpected => pure ConditionExpected
+    TupleExpected expectedOfComponents =>
+      TupleExpected <$> traverse (\expectedOfComponent => resolveTypeExpectationThroughFixedVariables (assert_smaller expectedOfComponents expectedOfComponent)) expectedOfComponents
+    ArrayExpected expectedOfElements => ArrayExpected <$> resolveTypeExpectationThroughFixedVariables expectedOfElements
+    SliceElementsExpected expectedOfElements => SliceElementsExpected <$> resolveTypeExpectationThroughFixedVariables expectedOfElements
+
 export
 resolveQuantumUsageThroughFixedVariables : TcQuantumUsage -> StateT TypeCheckerState (Either CheckFailure) TcQuantumUsage
 resolveQuantumUsageThroughFixedVariables quantumUsage = do

@@ -1,5 +1,6 @@
 module Compiler.Frontend.TypeChecker.Phases.BodyCheck.AggregateRules
 
+import Compiler.Helper
 import Data.List1
 
 import Control.Monad.State
@@ -24,70 +25,108 @@ import Compiler.Frontend.TypeChecker.TypeError
 -- Pass B: types expected of the parts of a tuple or an array
 --------------------------------------------------------------------------------
 
-||| What is expected of each component of a tuple expression: the component types of an
-||| expected tuple type with as many components. Any other expected type says nothing about
-||| them, and the whole tuple is then the TypeMismatch. Where a tuple is expected only in part,
-||| each component takes what is expected at its position, as in Rust also when the tuple has
-||| another number of components, and nothing is expected of a component beyond them.
+||| What is expected of each component of a tuple expression: what an expected tuple type, or a
+||| tuple that is expected only in part, has at its position. As in Rust, this holds also when the
+||| tuple has another number of components, and nothing is expected of a component beyond them:
+||| `let e: (i32, i32) = (true, 1, 2);` is a TypeMismatch at `true`, and with `1` for `true` at
+||| the whole tuple. Any other expected type says nothing about the components.
 export
 typeExpectationsOfTupleComponents : (expected : TypeExpectation) -> (components : List1 ResolvedExpr) -> StateT TypeCheckerState (Either CheckFailure) (List1 TypeExpectation)
 typeExpectationsOfTupleComponents expected components = do
+  expectedAtPositions : List TypeExpectation <-
+    case expected of
+      TypeExpected expectedType => do
+        resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
+        pure $ case resolvedExpectedType of
+          TcTupleType expectedComponentTypes => map TypeExpected (forget expectedComponentTypes)
+          _ => []
+      TupleExpected expectedOfComponents => forget <$> traverse resolveTypeExpectationThroughFixedVariables expectedOfComponents
+      NoTypeExpected => pure []
+      ConditionExpected => pure []
+      ArrayExpected _ => pure []
+      SliceElementsExpected _ => pure []
+  -- There may be fewer expected positions than components, so the list is extended until it is at
+  -- least as long as the tuple. `zipWith` leaves out what is beyond the last component.
   let noTypeExpectedOfAnyComponent = map (\_ => NoTypeExpected) components
-  case expected of
-    TypeExpected expectedType => do
-      resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
-      pure $ case resolvedExpectedType of
-        TcTupleType expectedComponentTypes =>
-          if length expectedComponentTypes == length components
-            then map TypeExpected expectedComponentTypes
-            else noTypeExpectedOfAnyComponent
-        _ => noTypeExpectedOfAnyComponent
-    TupleExpected expectedOfComponents =>
-      pure (zipWith (\expectedOfComponent, _ => expectedOfComponent) (expectedOfComponents ++ noTypeExpectedOfAnyComponent) components)
-    NoTypeExpected => pure noTypeExpectedOfAnyComponent
-    ConditionExpected => pure noTypeExpectedOfAnyComponent
-    ArrayExpected _ => pure noTypeExpectedOfAnyComponent
-    ReferenceExpected _ => pure noTypeExpectedOfAnyComponent
+  let expectedAtEnoughPositions = lappend expectedAtPositions noTypeExpectedOfAnyComponent
+  pure (zipWith (\expectedOfComponent, _ => expectedOfComponent) expectedAtEnoughPositions components)
 
 ||| What is expected of every element of an array expression: the element type of an expected
-||| array type of the same length. As in Rust, an element type that is still open expects
+||| array type of any length, as in Rust, so `let e: [i32; 2] = [true];` is a TypeMismatch at
+||| `true`, and `[1]` one at the whole array. As in Rust, an element type that is still open expects
 ||| nothing of the elements: checking them in turn would fix it to the first one's type, where
 ||| a join finds the type they share. With a `k` whose type is open, `a: &[i32; 1]` and
 ||| `s: &[i32]`, `[[k; 2], [a, s]]` makes `k` a `&[i32]`. An element type with only an open
-||| part is still expected of them: `a` is coerced in `[[(s, k)], [(a, k)]]`. An array that is
-||| expected only in part has no length to compare.
+||| part is still expected of them: `a` is coerced in `[[(s, k)], [(a, k)]]`.
 export
-typeExpectationOfArrayElements : (expected : TypeExpectation) -> (elementCount : Nat) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
-typeExpectationOfArrayElements expected elementCount =
+typeExpectationOfArrayElements : (expected : TypeExpectation) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
+typeExpectationOfArrayElements expected =
   case expected of
     TypeExpected expectedType => do
       resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
       pure $ case resolvedExpectedType of
         TcArrayType (TcVariable GeneralTypeDomain _) _ => NoTypeExpected
-        TcArrayType expectedElementType expectedLength => if expectedLength == elementCount then TypeExpected expectedElementType else NoTypeExpected
-        _ => NoTypeExpected
-    ArrayExpected expectedOfElements => pure expectedOfElements
-    NoTypeExpected => pure NoTypeExpected
-    ConditionExpected => pure NoTypeExpected
-    TupleExpected _ => pure NoTypeExpected
-    ReferenceExpected _ => pure NoTypeExpected
-
-||| What is expected of the element of a repetition `[element; count]`: the element type of an
-||| expected array type of any length, also when that type is still open.
-export
-typeExpectationOfRepeatedElement : (expected : TypeExpectation) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
-typeExpectationOfRepeatedElement expected =
-  case expected of
-    TypeExpected expectedType => do
-      resolvedExpectedType <- resolveTcTypeThroughFixedVariables expectedType
-      pure $ case resolvedExpectedType of
         TcArrayType expectedElementType _ => TypeExpected expectedElementType
         _ => NoTypeExpected
-    ArrayExpected expectedOfElement => pure expectedOfElement
+    ArrayExpected expectedOfElements => resolveTypeExpectationThroughFixedVariables expectedOfElements
+    SliceElementsExpected expectedOfElements => resolveTypeExpectationThroughFixedVariables expectedOfElements
     NoTypeExpected => pure NoTypeExpected
     ConditionExpected => pure NoTypeExpected
     TupleExpected _ => pure NoTypeExpected
-    ReferenceExpected _ => pure NoTypeExpected
+
+||| What is expected of the element of a repetition `[element; count]`: the element type of an
+||| expected array type of any length, also when that type is still open. As in Rust, the elements
+||| of an expected slice are not expected of it.
+|||
+||| The expected type is not resolved here. As in Rust, a tuple, an array, an `if`, a `loop` and a
+||| borrow look up what is known by now of the type that is expected of them, and a repetition
+||| does not: it takes nothing from a type that was open when one of them last looked it up, or
+||| when the assignment around it began. With `a: &[i32; 2]`, `s: &[i32]` and an `x` whose type is
+||| open, after `let mut y = (x, x);`, `y = ([s], [a; 1]);` is a TypeMismatch at `[a; 1]`, though
+||| `[s]` has decided the expected type, and `y = ([s], [a]);` is accepted.
+export
+typeExpectationOfRepeatedElement : (expected : TypeExpectation) -> TypeExpectation
+typeExpectationOfRepeatedElement expected =
+  case expected of
+    TypeExpected (TcArrayType expectedElementType _) => TypeExpected expectedElementType
+    TypeExpected _ => NoTypeExpected
+    ArrayExpected expectedOfElement => expectedOfElement
+    NoTypeExpected => NoTypeExpected
+    ConditionExpected => NoTypeExpected
+    TupleExpected _ => NoTypeExpected
+    SliceElementsExpected _ => NoTypeExpected
+
+||| `expectedWithFilledHoles` is `expected` after the type of the first value filled its holes, as
+||| fillHolesWithTypeOfFirstValue says. Here each array type that filled a hole is put behind a
+||| new variable that is fixed to it. A repetition then takes nothing from it, as
+||| typeExpectationOfRepeatedElement says, since that part was still open when the code around the
+||| values looked up their expected type, and every other expression finds the array type. So with
+||| `a: &[i32; 2]`, `s: &[i32]` and an `x` whose type is open, after `let mut y = [x];`, `y = if c
+||| { [[s]] } else { [[a; 1]; 1] };` is a TypeMismatch at `[a; 1]`, and `[[a]; 1]` and `[[a; 1]]`
+||| are accepted in its place. A part whose type was open as a whole counts as a hole too.
+export
+hideArrayTypesInFilledHolesFromRepetitions : (valueSpan : SourceSpan) -> (expected : TypeExpectation) -> (expectedWithFilledHoles : TypeExpectation) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
+hideArrayTypesInFilledHolesFromRepetitions valueSpan expected expectedWithFilledHoles =
+  case (expected, expectedWithFilledHoles) of
+    (NoTypeExpected, TypeExpected arrayType@(TcArrayType _ _)) => expectVariableFixedTo arrayType
+    (TypeExpected (TcVariable GeneralTypeDomain _), TypeExpected arrayType@(TcArrayType _ _)) => expectVariableFixedTo arrayType
+    (TupleExpected expectedOfComponents, TupleExpected filledExpectedOfComponents) =>
+      TupleExpected <$> traverse (\(expectedOfComponent, filledExpectedOfComponent) => recur expectedOfComponent filledExpectedOfComponent) (zip expectedOfComponents filledExpectedOfComponents)
+    (ArrayExpected expectedOfElements, ArrayExpected filledExpectedOfElements) => ArrayExpected <$> recur expectedOfElements filledExpectedOfElements
+    (SliceElementsExpected expectedOfElements, SliceElementsExpected filledExpectedOfElements) => SliceElementsExpected <$> recur expectedOfElements filledExpectedOfElements
+    _ => pure expectedWithFilledHoles
+  where
+    recur : TypeExpectation -> TypeExpectation -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
+    recur expectedOfPart filledExpectedOfPart =
+      hideArrayTypesInFilledHolesFromRepetitions valueSpan expectedOfPart (assert_smaller expectedWithFilledHoles filledExpectedOfPart)
+
+    expectVariableFixedTo : (arrayType : TcType) -> StateT TypeCheckerState (Either CheckFailure) TypeExpectation
+    expectVariableFixedTo arrayType = do
+      variableForArrayType <- freshTypeVariable valueSpan GeneralTypeDomain
+      case variableForArrayType of
+        TcVariable _ variableId => recordInferenceVariableState variableId (FixedTypeVariable arrayType)
+        _ => unreachable __FILE__ {function = "hideArrayTypesInFilledHolesFromRepetitions"} {reason = "a fresh type variable is a type variable"}
+      pure (TypeExpected variableForArrayType)
 
 --------------------------------------------------------------------------------
 -- Pass B: indexing and tuple projection
